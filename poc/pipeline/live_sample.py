@@ -48,7 +48,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cdp_nav_host import CDP, page_ws  # noqa: E402
 from detect import NudeNetClassifier  # noqa: E402
 
-STATE_EXPR = """(() => { const v = document.querySelector('video');
+# Pick the LARGEST visible <video>, not the first: the Disney+ player
+# keeps a hidden 0x0 preload <video> first in the DOM (verified live
+# 2026-12-28), whose currentTime stays 0/paused forever. Mirrors
+# findVideo() in poc/extension/content.js.
+STATE_EXPR = """(() => { const vids = [...document.querySelectorAll('video')];
+  let v = null, best = -1;
+  for (const c of vids) { const r = c.getBoundingClientRect();
+    const a = r.width * r.height; if (a > best) { best = a; v = c; } }
   return JSON.stringify({t: v && v.currentTime, dur: v && v.duration,
     paused: v && v.paused, ended: v && v.ended, title: document.title});
 })()"""
@@ -107,6 +114,13 @@ async def run(args) -> int:
                         result = classifier.classify(image)
                         record = {
                             "t": round(float(t), 3),
+                            # Segment duration at sample time: on Disney+ ad
+                            # pods play as separate timeline segments (their
+                            # own short duration), so this lets pod frames be
+                            # filtered out of content intervals later.
+                            "dur": (round(float(state["dur"]), 3)
+                                    if isinstance(state.get("dur"), (int, float))
+                                    else None),
                             "classifier": result["score"],
                             "verifier": None,
                             "hits": result["hits"],

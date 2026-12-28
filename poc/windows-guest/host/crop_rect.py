@@ -27,7 +27,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cdp_nav_host import CDP, page_ws  # noqa: E402
 
-EXPR = """JSON.stringify((()=>{ const v=document.querySelector('video');
+EXPR = """JSON.stringify((()=>{ const v=[...document.querySelectorAll('video')]
+    .sort((a,b)=>{ const ra=a.getBoundingClientRect(), rb=b.getBoundingClientRect();
+      return rb.width*rb.height - ra.width*ra.height; })[0];
   if (!v) return null;
   const r=v.getBoundingClientRect();
   return {x:r.x, y:r.y, w:r.width, h:r.height, sx:window.screenX, sy:window.screenY,
