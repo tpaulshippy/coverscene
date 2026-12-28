@@ -208,8 +208,12 @@ mitmproxy's job, never Blood's).
    Python prototype of the same pipeline is retained as fallback. Note
    tart picks a fresh VNC port + password per run — pass both to
    `stream.sh` (see `poc/blood-stream/README.md`). Broadcast is
-   live-only — segments roll-delete, nothing recorded. Audio still
-   open — viewing is muted. Extension hardening also verified live this
+   live-only — segments roll-delete, nothing recorded. Audio update:
+   guest-side solved by switching the bridge VM to QEMU/UTM (Intel HDA
+   inbox driver; tart's virtio-sound path wedges Chrome unmuted via the
+   only available community driver) — phone audio now only awaits the
+   host Microphone TCC grant for capture (`--audio-device` is wired).
+   Extension hardening also verified live this
    session via CDP DOM/state probes only (new build: PiP disabled, test
    blackout activates/restores); the ad-signal heuristic still awaits a
    real ad pod to confirm against.

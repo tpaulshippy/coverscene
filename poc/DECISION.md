@@ -19,15 +19,26 @@ trigger, not a calendar date, is the decision point. `chrome.storage`
 override already exists as the forward-compatible seam.
 
 **Windows-guest VM: personal phone/TV bridge only, not a product.**
-Playback + capture are proven, but audio through the guest is an open
-blocker, the tart fork uses private APIs on a macOS-27-only path, and
-Windows-on-Apple-silicon licensing restricts distribution to
-Parallels-authorized channels. Keep it as the experimental bridge;
-do not build the product on it. Phone viewing is a playable HLS
-stream in Safari (`poc/blood-stream/`, Blood RFB capture → ffmpeg →
-rolling HLS), **not** a noVNC remote-desktop session — a remote
-control of the box was tried and rejected. Live broadcast to the
-owner's own devices only; never recorded.
+Phone viewing is a playable HLS stream in Safari (`poc/blood-stream/`,
+Blood RFB capture → ffmpeg → rolling HLS), **not** a noVNC
+remote-desktop session — a remote control of the box was tried and
+rejected. Live broadcast to the owner's own devices only; never
+recorded.
+
+VM update 2026-12-28: **QEMU/UTM is now the primary VM**
+(`host/qemu-run.sh` boots a copy of the tart-installed disk with
+virtio-gpu + Intel HDA audio). Why: tart/VZ presents virtio-sound,
+for which only a community test-signed driver exists — installed and
+proven to wedge Chrome playback the moment audio renders (muted
+plays, unmuted freezes <1s, reproduced 3×). Intel HDA uses Windows'
+inbox driver: unmuted playback advances in real time, DRM frames
+render non-black, and the Blood RFB client captures QEMU's VNC
+server unchanged. Tart remains the muted fallback. Still open for
+phone audio: host-side capture needs the macOS Microphone TCC grant
+for the hosting app (a GUI click; no CLI grant exists), after which
+`stream.sh --audio-device "Background Music"` muxes AAC live.
+Licensing note stands: Windows-on-Apple-silicon distribution is
+Parallels-authorized only; this remains a personal bridge either way.
 
 **Gateway skip (Blood + mitmproxy): deferred.** Scaffold only. It
 skips segments rather than blacking out, needs CA/proxy setup on the
