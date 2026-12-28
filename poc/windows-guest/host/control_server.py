@@ -4,7 +4,8 @@
 Small HTTP server (binds ONE address -- pass the Mac's Tailscale IPv4)
 that drives the guest <video> element over the CDP tunnel:
 
-  GET  /state            -> {"paused", "t", "dur"}
+  GET  /state            -> {"paused", "t", "dur", "title"} (guest tab title;
+                              the player page shows it as the show name)
   POST /play  /pause  /toggle
   POST /skip?delta=10    (relative seek, seconds, may be negative)
   POST /seek?t=123       (absolute seek)
@@ -26,11 +27,19 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cdp_nav_host import CDP, page_ws  # noqa: E402
 
-STATE_EXPR = """(() => { const v = document.querySelector('video');
-  return JSON.stringify({paused: v ? v.paused : null, t: v ? v.currentTime : null,
-                         dur: v ? v.duration : null}); })()"""
+# Largest visible <video>, not the first in DOM: Disney+ keeps a hidden
+# 0x0 preload <video> first (verified live 2026-12-28), so querySelector
+# would drive/report that instead of the real player.
+_BEST = ("[...document.querySelectorAll('video')].sort((a,b)=>{"
+         "const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();"
+         "return rb.width*rb.height-ra.width*ra.height})[0]")
 
-_OPEN = "(()=>{const v=document.querySelector('video'); if(!v) return 'no-video';"
+STATE_EXPR = ("(() => { const v = " + _BEST + ";"
+              " return JSON.stringify({paused: v ? v.paused : null,"
+              " t: v ? v.currentTime : null, dur: v ? v.duration : null,"
+              " title: document.title}); })()")
+
+_OPEN = "(()=>{const v=" + _BEST + "; if(!v) return 'no-video';"
 _CLOSE = "return 'ok'})()"
 
 
@@ -38,9 +47,9 @@ def js_action(action, params):
     if action == "state":
         return STATE_EXPR
     if action == "play":
-        return "document.querySelector('video')?.play(); 'ok'"
+        return "(" + _BEST + ")?.play(); 'ok'"
     if action == "pause":
-        return "document.querySelector('video')?.pause(); 'ok'"
+        return "(" + _BEST + ")?.pause(); 'ok'"
     if action == "toggle":
         return (_OPEN + "v.paused ? v.play() : v.pause();" + _CLOSE)
     if action == "skip":

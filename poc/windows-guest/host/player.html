@@ -54,7 +54,7 @@
 <div id="stage">
   <video id="v" autoplay muted playsinline preload="auto"></video>
   <div id="topbar" class="chrome">
-    <span class="title">The Office</span>
+    <span class="title" id="showTitle">Syft Watching</span>
     <span class="live">LIVE</span>
     <span class="spacer"></span>
     <span id="status">connecting…</span>
@@ -74,6 +74,17 @@
   var v = document.getElementById('v');
   var msg = document.getElementById('status');
   var toggleBtn = document.getElementById('toggle');
+  var titleEl = document.getElementById('showTitle');
+  // Guest tab titles are "<Show> | Disney+" / "<Show> - Peacock" etc.;
+  // show just the show name. Falls back to the generic label until the
+  // control server answers (refreshState polls every 3s, so a new show
+  // updates the heading without reloading the page).
+  function cleanTitle(raw) {
+    var t = String(raw || '').trim().replace(/^watch\s+/i, '');
+    t = t.replace(/\s*\|\s*.*$/, '');
+    t = t.replace(/\s*(?:-|–|—)\s*(Disney\+|Peacock|Hulu|Netflix|Max|HBO Max|Paramount\+|Prime Video|Apple TV\+)\s*$/i, '');
+    return t.trim();
+  }
   var flash = document.getElementById('flash');
   var CONTROL = 'http://' + location.hostname + ':8081';
   var hideTimer = null;
@@ -119,6 +130,13 @@
   function refreshState() {
     fetch(CONTROL + '/state').then(function (r) { return r.json(); }).then(function (st) {
       if (st.ok === false) throw new Error('control offline');
+      if (st.title) {
+        var ct = cleanTitle(st.title);
+        if (ct && ct !== titleEl.textContent) {
+          titleEl.textContent = ct;
+          document.title = ct + ' — Syft Watching live';
+        }
+      }
       toggleBtn.textContent = st.paused ? '▶ Play' : '⏸ Pause';
       msg.textContent = fmt(st.t) + ' / ' + fmt(st.dur);
       if (lastGuestPaused !== null && st.paused !== lastGuestPaused) {
