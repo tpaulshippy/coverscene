@@ -68,7 +68,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run the deterministic rule layer over frame records."
     )
     parser.add_argument("frames", help="JSONL frame records file")
-    parser.add_argument("--asset", required=True, help="Peacock asset UUID")
+    parser.add_argument("--asset", required=True, help="asset UUID from the playback URL (Peacock/Disney+/Hulu)")
     parser.add_argument("--out", required=True, help="Output JSON asset file")
     parser.add_argument(
         "--js-fragment",

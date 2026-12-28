@@ -1,7 +1,9 @@
 # BloodClone Overlay (prototype)
 
-Chrome MV3 extension that blacks out + mutes Peacock video during
-precomputed nudity intervals. Vanilla JS, no build step, no network
+Chrome MV3 extension that blacks out + mutes streaming video
+(Peacock, Disney+, Hulu -- including Hulu content played inside
+Disney+) during precomputed nudity intervals. Vanilla JS, no build
+step, no network
 requests. `content.js` applies a ±1.0s pad (`PAD`) around each interval.
 Pure logic (asset parsing, interval checks, ad-pod content-time mapping)
 lives in `core.js` and is unit-tested with `node --test test_core.js`;
@@ -15,18 +17,18 @@ Desktop Chrome (macOS) and the guest Chrome alike:
 1. Open `chrome://extensions` in that Chrome.
 2. Enable **Developer mode** (top-right toggle).
 3. Click **Load unpacked** and select this folder (`poc/extension/`).
-4. Reload any open Peacock tab (or navigate to a movie) so the content
+4. Reload any open streaming tab (or navigate to a movie) so the content
    scripts attach at `document_idle`.
 
 For the Windows guest Chrome, load the same folder the same way (or launch
 guest Chrome with `--load-extension=<this folder>` pointing at the shared
 copy of the folder). After editing any file below, reload the extension
-from `chrome://extensions` (its ↻ button) and reload the Peacock tab.
+from `chrome://extensions` (its ↻ button) and reload the streaming tab.
 
 ## Intervals: format and where to edit
 
-`intervals.js` defines `globalThis.BLOODCLONE_INTERVALS`, mapping a Peacock
-asset UUID to an array of `{ start, end }` in **content-time seconds**
+`intervals.js` defines `globalThis.BLOODCLONE_INTERVALS`, mapping a
+playback asset UUID to an array of `{ start, end }` in **content-time seconds**
 (the movie timeline, i.e. `video.currentTime` on the main feature):
 
 ```js
@@ -55,7 +57,13 @@ a query string) to the playback URL, e.g.:
 
 ```
 https://www.peacocktv.com/watch/playback/vod/_/602fd345-...?bloodclone-test=1
+https://www.disneyplus.com/play/<uuid>?bloodclone-test=1
+https://www.hulu.com/watch/<uuid>?bloodclone-test=1
 ```
+
+On Disney+/Hulu the console log (`[bloodclone] init … assetId`) is also
+the live check that the playback UUID was picked up correctly — see the
+keying warning below before trusting an assetId from a details page.
 
 Once video metadata is available the extension creates a one-off interval
 `[currentTime + 8, currentTime + 28]` for the current asset (in addition to
@@ -64,29 +72,50 @@ blackout + mute 8 seconds after it loads. Transitions are logged to the
 console as `console.debug('[bloodclone]', …)` on init / asset / intervals
 loaded / test interval / active–inactive transitions only.
 
-## Peacock asset-id URL patterns
+## Asset-id URL patterns
 
 `content.js` takes the first UUID-like segment of `location.pathname`:
 
-- `/watch/playback/vod/_/<uuid>`
-- `/watch/asset/movies/<slug>/<uuid>`
-- `/watch/asset/tv/<slug>/<uuid>`
+- Peacock: `/watch/playback/vod/_/<uuid>`, `/watch/asset/movies/<slug>/<uuid>`,
+  `/watch/asset/tv/<slug>/<uuid>`
+- Disney+: `/play/<uuid>`, `/video/<uuid>` (playback),
+  `/browse/entity-<uuid>` (details)
+- Hulu: `/watch/<uuid>` (playback), `/series/<slug>-<uuid>`,
+  `/movie/<slug>-<uuid>` (details)
+
+**Key intervals by the UUID seen during playback, not from a details
+page.** The details UUID is frequently not the playback asset: a
+Disney+ `/browse/entity-` id can differ from the `/play/` deeplink id
+for the same title, and a Hulu `/series/` id is show-level while each
+episode plays at its own `/watch/<uuid>`. Disney+ episodes do resolve
+to distinct per-episode `/play/` UUIDs, so first-UUID parsing is
+correct during playback — but confirm the logged `assetId` on a real
+session before precomputing intervals for a title. Hulu-on-Disney+
+titles usually keep their hulu.com UUID on disneyplus.com, with
+per-title exceptions, so do not assume an id found on one service
+transfers to the other without checking the playback log.
 
 ## Ad-pod mapping
 
-Peacock SSAI ads are stitched into the same `<video>` timeline, so
+These services stitch SSAI ads into the same `<video>` timeline, so
 `currentTime` = content time + cumulative ad duration. `core.js`
 (`createContentMapper`) maintains that offset: a DOM-heuristic ad signal
-(player text/class probes, polled 2×/s by `content.js`) freezes content
-time during a pod and accumulates the pod's player-time when it ends;
-seeks never change the offset; an unexplained playing-time jump with no
-seek/ad transition is absorbed as spliced time (logged as a resync).
+(player text/class probes plus known ad-bar selectors, polled 2×/s by
+`content.js`) freezes content time during a pod and accumulates the
+pod's player-time when it ends; seeks never change the offset; an
+unexplained playing-time jump with no seek/ad transition is absorbed as
+spliced time (logged as a resync).
 
-**This heuristic is not yet verified against a live Peacock player** —
-the ad-indicator text/classes and the discontinuity behaviour must be
-checked on a real playback session and the probe patterns in
-`core.detectAd` adjusted to match. The mapper logic itself is covered
-by `test_core.js`.
+**This heuristic is not yet verified against a live Peacock, Disney+,
+or Hulu player** — the ad-indicator text/classes/selectors and the
+discontinuity behaviour must be checked on a real playback session and
+the probe patterns in `core.detectAd` / `AD_SELECTORS` adjusted to
+match. Disney+ pod chrome ("Ad" badge + countdown) is partly
+shadow-DOM rendered, which plain `querySelector` probes can miss, and
+ad-selector pods (viewer picks an ad; no countdown) may evade the text
+patterns. Whether Disney+ web ads are timeline-stitched SSAI like
+Peacock's is likewise unverified live. The mapper logic itself is
+covered by `test_core.js`.
 
 ## Fail policy
 
@@ -110,5 +139,8 @@ by `test_core.js`.
   muting still applies to PiP (same element).
 - **Fullscreen:** overlay re-parents into the fullscreen element on
   `fullscreenchange`; verify visually on your player build.
+- **Hulu asset lag:** Hulu can lag `location.pathname` behind the
+  actually-playing entity on episode transitions; the logged `assetId`
+  may briefly name the previous episode at a boundary.
 - **Personal-use prototype:** no interval quality guarantees, no UI.
-  Personal use only; respect Peacock's terms of service.
+  Personal use only; respect each service's terms of service.

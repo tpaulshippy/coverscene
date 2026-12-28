@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Playback remote control for the guest Peacock session (host side).
+"""Playback remote control for the guest streaming session (host side).
 
 Small HTTP server (binds ONE address -- pass the Mac's Tailscale IPv4)
 that drives the guest <video> element over the CDP tunnel:

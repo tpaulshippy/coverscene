@@ -1,7 +1,8 @@
 // BloodClone Overlay -- prototype content script (MV3, vanilla JS).
 //
-// Blacks out + mutes the Peacock <video> during precomputed nudity
-// intervals (content-time seconds, see intervals.js). No network requests,
+// Blacks out + mutes the streaming <video> (Peacock/Disney+/Hulu)
+// during precomputed nudity intervals (content-time seconds, see
+// intervals.js). No network requests,
 // no external dependencies. Everything is wrapped so this script never
 // throws into the page.
 //
@@ -49,11 +50,17 @@
   }
 
   // ---- asset id ----------------------------------------------------------
-  // Peacock URL shapes seen so far:
-  //   /watch/playback/vod/_/<uuid>
-  //   /watch/asset/movies/<slug>/<uuid>
-  //   /watch/asset/tv/<slug>/<uuid>
-  // Generic rule: first UUID-like path segment wins.
+  // Playback URL shapes (first UUID-like segment wins on all of them):
+  //   Peacock:  /watch/playback/vod/_/<uuid>, /watch/asset/movies/<slug>/<uuid>,
+  //             /watch/asset/tv/<slug>/<uuid>
+  //   Disney+:  /play/<uuid>, /video/<uuid> (playback; episode-level UUID),
+  //             /browse/entity-<uuid> (details)
+  //   Hulu:     /watch/<uuid> (playback; per-episode), /series/<slug>-<uuid>,
+  //             /movie/<slug>-<uuid> (details)
+  // NOTE: key intervals by the UUID seen DURING playback (the console log
+  // prints it). Details-page UUIDs are not interchangeable: a Disney+
+  // /browse/entity- id can differ from the /play/ deeplink id, and a Hulu
+  // /series/ id is show-level, not an episode. See README.
   function parseAssetId(pathname) {
     if (CORE) return CORE.parseAssetId(pathname);
     var m = String(pathname || '').match(
@@ -130,9 +137,24 @@
   }
 
   // ---- ad-signal probe (heuristic, needs live verification) --------------
-  // Snapshot = player-container text + nearby class attributes. Peacock
-  // renders ad chrome ("Ad 1 of 2", resume countdown) in the player UI;
+  // Snapshot = player-container text + nearby class attributes + known
+  // ad-bar selectors. Players render ad chrome ("Ad 1 of 2", resume
+  // countdown; Disney+/Hulu: "Ad" badge + countdown) in the player UI;
   // core.detectAd classifies it. Polled on a timer, not per frame.
+  // Selector hits (live-calibrated on Hulu, inferred on Disney+ -- that
+  // player partly renders in shadow DOM, so document.querySelector can
+  // miss it there) must be visibly rendered to count. Deliberately NOT
+  // matched: always-present upcoming-break markers such as Hulu's
+  // `[data-testid="adBreak"]` / `.TimelineAdBreaks`.
+  var AD_SELECTORS = [
+    '.AdUnitView__adBarContainer',
+    '.AdPlayer:not(.AdPlayer--hidden)',
+    '[data-automationid="ad-overlay"]',
+    '[data-testid="ad-badge"]',
+    '[data-testid="ad-countdown"]',
+    '.Timeline__playhead--ad' // modifier class present only while an ad plays
+  ];
+
   function probeAdSignal() {
     if (!CORE || !videoEl) return;
     try {
@@ -147,7 +169,18 @@
         if (typeof node.className === 'string') classNames += ' ' + node.className;
         node = node.parentElement;
       }
-      var verdict = CORE.detectAd({ text: text, classNames: classNames });
+      var adSelectorHit = false;
+      var scope = container || document;
+      for (var k = 0; k < AD_SELECTORS.length && !adSelectorHit; k++) {
+        var hits = scope.querySelectorAll ? scope.querySelectorAll(AD_SELECTORS[k]) : [];
+        for (var h = 0; h < hits.length; h++) {
+          if (hits[h].getClientRects && hits[h].getClientRects().length > 0) {
+            adSelectorHit = true;
+            break;
+          }
+        }
+      }
+      var verdict = CORE.detectAd({ text: text, classNames: classNames, adSelectorHit: adSelectorHit });
       if (verdict.isAd !== cachedAd) {
         log('ad signal ->', verdict.isAd, verdict.reason || '');
       }

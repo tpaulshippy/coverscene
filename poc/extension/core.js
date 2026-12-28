@@ -3,7 +3,8 @@
 //
 // Two concerns live here so they can be unit-tested without a live player:
 //   1. Interval checks against content-time seconds.
-//   2. Ad-pod content-time mapping. Peacock SSAI ads are stitched into the
+//   2. Ad-pod content-time mapping. SSAI ads (Peacock/Disney+/Hulu) are
+//      stitched into the
 //      same <video> timeline, so player time (currentTime) = content time +
 //      cumulative ad duration. The mapper below consumes observations
 //      (playerT, wallT, ad flag, seeked flag) fed by content.js and returns
@@ -20,7 +21,7 @@
 //           no ad transition, the offset absorbs the excess so content time
 //           stays continuous across a spliced pod boundary. Reported via
 //           `resynced` so content.js can log it -- this path needs live
-//           verification on a real Peacock player before it is trusted.
+//           verification on a real streaming player before it is trusted.
 (function () {
   'use strict';
 
@@ -52,13 +53,21 @@
 
   // ---- ad-signal heuristic -------------------------------------------------
   // Pure classifier over a DOM snapshot supplied by content.js:
-  //   { text: string, classNames: string }  (player UI text / class attrs)
-  // Heuristic only -- the live Peacock player DOM must be checked against
-  // this before relying on it (see README "Known limitations").
-  var AD_TEXT_RE = /(ad\s*\d+\s*of\s*\d+|your video will resume|advertisement|ad ends in|skip ad\b|sponsored)/i;
+  //   { text: string, classNames: string, adSelectorHit: boolean }
+  // Heuristic only -- live player DOMs must be checked against this before
+  // relying on it (see README "Known limitations"). Patterns cover Peacock
+  // ("Ad 1 of 2", "your video will resume") and the Disney+/Hulu SSAI pod
+  // chrome ("Ad 1/3 · 0:15", countdown, "ad break"). A bare "Ad" label is
+  // deliberately NOT a text signal: it false-fires on titles ("Ad Astra").
+  // adSelectorHit comes from content.js querying known ad-bar selectors
+  // (Hulu `.AdUnitView__adBarContainer` / `.Timeline__playhead--ad` are
+  // live-calibrated community selectors; the Disney+ testids are inferred
+  // and that player partly renders in shadow DOM -- see README).
+  var AD_TEXT_RE = /(ad\s*\d+\s*of\s*\d+|ad\s*\d+\s*\/\s*\d+|ad\s*[•·]\s*\d+:\d\d|your video will resume|will resume in|advertisement|ad ends in|ad break|ads?\s+remaining|skip ad\b|sponsored)/i;
 
   function detectAd(snapshot) {
     if (!snapshot || typeof snapshot !== 'object') return { isAd: false, reason: null };
+    if (snapshot.adSelectorHit) return { isAd: true, reason: 'selector' };
     var text = String(snapshot.text || '');
     var m = text.match(AD_TEXT_RE);
     if (m) return { isAd: true, reason: 'text:' + m[0].toLowerCase() };

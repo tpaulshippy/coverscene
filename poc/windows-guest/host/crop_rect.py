@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compute the broadcast crop rectangle for the guest Peacock video.
+"""Compute the broadcast crop rectangle for the guest streaming video.
 
 Reads the <video> element's viewport rect + window metrics over CDP and
 maps them to guest-display coordinates, writing {"x","y","w","h"} JSON

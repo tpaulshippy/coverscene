@@ -14,6 +14,22 @@ test('parseAssetId finds first UUID segment, lowercases, else null', () => {
     '602fd345-3ad6-33fd-a70d-a0e059b8d38a');
   assert.equal(core.parseAssetId('/watch/asset/movies/oppenheimer/602fd345-3ad6-33fd-a70d-a0e059b8d38a'),
     '602fd345-3ad6-33fd-a70d-a0e059b8d38a');
+  // Disney+ (incl. Hulu content played inside Disney+): /play/<uuid> movies,
+  // /browse/entity-<uuid> details/TV. First-UUID rule covers both as-is.
+  assert.equal(core.parseAssetId('/play/46bee9e1-869a-4a04-a145-de2c28552866'),
+    '46bee9e1-869a-4a04-a145-de2c28552866');
+  assert.equal(core.parseAssetId('/browse/entity-3E171A81-A5DC-42C7-9B31-43EC454E9940'),
+    '3e171a81-a5dc-42c7-9b31-43ec454e9940');
+  // Standalone Hulu player.
+  assert.equal(core.parseAssetId('/watch/46bee9e1-869a-4a04-a145-de2c28552866'),
+    '46bee9e1-869a-4a04-a145-de2c28552866');
+  // Disney+ /video/ player shape + Hulu details shapes (slug-prefixed UUID).
+  assert.equal(core.parseAssetId('/video/46bee9e1-869a-4a04-a145-de2c28552866'),
+    '46bee9e1-869a-4a04-a145-de2c28552866');
+  assert.equal(core.parseAssetId('/series/some-show-46bee9e1-869a-4a04-a145-de2c28552866'),
+    '46bee9e1-869a-4a04-a145-de2c28552866');
+  assert.equal(core.parseAssetId('/movie/some-movie-46bee9e1-869a-4a04-a145-de2c28552866'),
+    '46bee9e1-869a-4a04-a145-de2c28552866');
   assert.equal(core.parseAssetId('/watch'), null);
   assert.equal(core.parseAssetId(''), null);
   assert.equal(core.parseAssetId(null), null);
@@ -46,6 +62,21 @@ test('detectAd: text signals hit, innocent substrings miss', () => {
   assert.equal(core.detectAd({ text: 'loading header shadow', classNames: 'header shadow-player' }).isAd, false);
   assert.equal(core.detectAd(null).isAd, false);
   assert.equal(core.detectAd({}).isAd, false);
+});
+
+test('detectAd: Disney+/Hulu pod chrome hits, bare "Ad" title misses', () => {
+  assert.equal(core.detectAd({ text: 'Ad 1/3 · 0:15', classNames: '' }).isAd, true);
+  assert.equal(core.detectAd({ text: 'Ad • 0:07', classNames: '' }).isAd, true);
+  assert.equal(core.detectAd({ text: 'Ad break — video will resume in 10', classNames: '' }).isAd, true);
+  assert.equal(core.detectAd({ text: '2 ads remaining', classNames: '' }).isAd, true);
+  // A bare "Ad" must never fire (titles like "Ad Astra" render in player UI).
+  assert.equal(core.detectAd({ text: 'Ad Astra — now playing', classNames: '' }).isAd, false);
+  assert.equal(core.detectAd({ text: 'Ad', classNames: '' }).isAd, false);
+});
+
+test('detectAd: ad-bar selector hit fires regardless of text', () => {
+  assert.equal(core.detectAd({ text: '', classNames: '', adSelectorHit: true }).isAd, true);
+  assert.equal(core.detectAd({ text: '', classNames: '', adSelectorHit: false }).isAd, false);
 });
 
 function obs(playerT, wallT, extra) {

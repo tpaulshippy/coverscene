@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CDP navigation helper (guest-side). Usage:
-  cdp_nav.py profile          -- dismiss bubbles, click Account Holder profile
-  cdp_nav.py goto <url>       -- navigate peacock page
+  cdp_nav.py profile          -- dismiss bubbles, click Account Holder profile (Peacock)
+  cdp_nav.py goto <url>       -- navigate the streaming page (Peacock/Disney+/Hulu)
   cdp_nav.py clicktext <txt>  -- click first visible element containing text (case-insens)
   cdp_nav.py state            -- print url/title/text excerpt
 Never handles credentials.
@@ -15,12 +15,20 @@ import urllib.request
 import websockets
 
 
+# Streaming services the guest session may be playing. page_ws prefers a
+# page on one of these hosts; anything else is still accepted as fallback
+# (e.g. a fresh about:blank before goto). Hulu content watched through the
+# Disney+ bundle plays on disneyplus.com; hulu.com covers standalone Hulu.
+STREAMING_HOSTS = ("peacocktv.com", "disneyplus.com", "hulu.com")
+
+
 def page_ws():
     port = os.environ.get("CDP_PORT", "9223")
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as r:
         targets = json.load(r)
     for t in targets:
-        if t.get("type") == "page" and "peacocktv.com" in t.get("url", ""):
+        url = t.get("url", "")
+        if t.get("type") == "page" and any(h in url for h in STREAMING_HOSTS):
             return t["webSocketDebuggerUrl"]
     for t in targets:
         if t.get("type") == "page":
@@ -111,7 +119,7 @@ async def main():
             print(
                 await cdp.eval(
                     """JSON.stringify([...document.querySelectorAll('a[href]')]
-                      .filter(a => /asset|watch/.test(a.getAttribute('href')||''))
+                      .filter(a => /asset|watch|play|browse|entity/.test(a.getAttribute('href')||''))
                       .slice(0,12).map(a => ({
                         href: a.getAttribute('href'),
                         text: (a.innerText||a.getAttribute('aria-label')||'')

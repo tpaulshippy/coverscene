@@ -21,12 +21,18 @@ import urllib.request
 import websockets
 
 
+# Keep in sync with STREAMING_HOSTS in cdp_nav_host.py (this copy is
+# standalone because the script may run inside the guest on its own).
+STREAMING_HOSTS = ("peacocktv.com", "disneyplus.com", "hulu.com")
+
+
 def page_ws():
     port = os.environ.get("CDP_PORT", "9223")
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as r:
         targets = json.load(r)
     for t in targets:
-        if t.get("type") == "page" and "peacocktv.com" in t.get("url", ""):
+        url = t.get("url", "")
+        if t.get("type") == "page" and any(h in url for h in STREAMING_HOSTS):
             return t["webSocketDebuggerUrl"]
     for t in targets:
         if t.get("type") == "page":
@@ -88,13 +94,19 @@ async def main():
     async with CDP(page_ws()) as cdp:
         await cdp.call("Page.enable")
         await cdp.call("Runtime.enable")
-        await cdp.call("Page.navigate", url="https://www.peacocktv.com/")
+        # Default Peacock; set SPIKE_START_URL=https://www.disneyplus.com/
+        # (or https://www.hulu.com/) for the other services. The staged
+        # email->password fill loop below is generic; the Disney+/Hulu
+        # sign-in pages have not been driven live yet -- probe with
+        # --probe first and expect to adjust selectors/submit labels.
+        start_url = os.environ.get("SPIKE_START_URL", "https://www.peacocktv.com/")
+        await cdp.call("Page.navigate", url=start_url)
         await asyncio.sleep(7)
 
         clicked = await cdp.eval(
             """(() => {
               const cand = [...document.querySelectorAll('a,button')]
-                .find(e => /sign in/i.test(e.innerText||''));
+                .find(e => /sign in|log in/i.test(e.innerText||''));
               if (cand) { cand.click(); return 'clicked: ' + cand.tagName; }
               return 'not found';
             })()"""
@@ -115,7 +127,7 @@ async def main():
         with open(os.environ["SPIKE_PASS_FILE"]) as f:
             password = f.read().strip()
 
-        # Peacock sign-in is staged (email page, then password page), so loop:
+        # These sign-ins are staged (email page, then password page), so loop:
         # fill whichever fields are present, submit, re-check.
         async def fill_field(selector, value, label):
             focused = await cdp.eval(

@@ -52,7 +52,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 AUDIO_DEVICE="${AUDIO_DEVICE-Background Music}"
-# Crop the broadcast to the Peacock video area only (not the whole guest
+# Crop the broadcast to the streaming video area only (not the whole guest
 # desktop). Computes the rect over CDP at startup; on any failure it
 # falls back to full-frame. CROP=0 disables. Restart this script after
 # moving/resizing/maximizing the guest Chrome window.

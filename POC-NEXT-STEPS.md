@@ -23,6 +23,18 @@ ad-signal heuristic on a live ad pod, PySceneDetect adapter, verifier
 stage, real labeled calibration set, VM audio (step 4 remainder),
 gateway spike (step 6).
 
+**Update 2026-12-28 (third session):** Disney+/Hulu support added to
+the filtering + broadcast POC (extension manifest hosts, playback-UUID
+parsing incl. `/play/`+`/video/`/`/watch/` shapes, Hulu/Disney ad-bar
+selector + text probe patterns, generalized guest CDP page selection
+and login start URL via `SPIKE_START_URL`). Hulu content inside the
+Disney+ bundle plays on disneyplus.com and usually keeps its hulu.com
+UUID. Still unverified live: test-mode blackout on a real Disney+/
+Hulu playback URL, ad-pod probe on a real pod, and whether Disney+
+episode clicks navigate to the per-episode `/play/` UUID (key
+intervals by the playback UUID from the console log, not the
+details-page id — see `poc/extension/README.md`).
+
 ## What is proven (evidence in repo)
 
 1. **Overlay extension blackout works.** MV3 extension in `poc/extension/`
@@ -88,6 +100,9 @@ Peacock app (no cross-app overlay API on iOS).
 2. Open a Peacock playback URL with `?bloodclone-test=1` appended.
    Within ~10s of playback starting, video should black out + mute for
    20s, then restore. (Test interval anchors at first *playing* frame.)
+   The same test applies to Disney+ `/play/<uuid>` and Hulu
+   `/watch/<uuid>` URLs — check the console `[bloodclone] init` log
+   for the resolved `assetId`.
 3. Real intervals: edit `poc/extension/intervals.js`
    (`BLOODCLONE_INTERVALS[assetUuid] = [{start, end}, ...]`, content-time
    seconds; asset UUID is the UUID path segment in
@@ -141,6 +156,15 @@ SPIKE_EMAIL_FILE=<secret-file> SPIKE_PASS_FILE=<secret-file> \
   CDP_PORT=9223 python3 poc/windows-guest/host/cdp_login_host.py --fill
 CDP_PORT=9223 python3 poc/windows-guest/host/cdp_nav_host.py video  # probe: t/muted/overlay
 ```
+
+For Disney+/Hulu in the guest instead of Peacock: set
+`SPIKE_START_URL=https://www.disneyplus.com/` (or `https://www.hulu.com/`)
+for `cdp_login_host.py --fill` (email → Continue → password staged flow;
+complete any one-time-code/2FA step manually in the guest), and pick the
+profile with `cdp_nav_host.py clicktext <profile-name>` — the `profile`
+command is Peacock-specific. `cdp_nav_host.py goto
+https://www.disneyplus.com/play/<uuid>` then drives playback; the
+extension manifest already matches all three services.
 
 Credentials: never put them in chat, code, or this repo. Use a private
 secret-input mechanism (one-use owner-only files) and pass *paths* via

@@ -1,12 +1,20 @@
 {
   "manifest_version": 3,
   "name": "BloodClone Overlay",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "permissions": ["storage"],
-  "host_permissions": ["https://www.peacocktv.com/*"],
+  "host_permissions": [
+    "https://www.peacocktv.com/*",
+    "https://www.disneyplus.com/*",
+    "https://www.hulu.com/*"
+  ],
   "content_scripts": [
     {
-      "matches": ["https://www.peacocktv.com/*"],
+      "matches": [
+        "https://www.peacocktv.com/*",
+        "https://www.disneyplus.com/*",
+        "https://www.hulu.com/*"
+      ],
       "js": ["core.js", "intervals.js", "content.js"],
       "run_at": "document_idle"
     }

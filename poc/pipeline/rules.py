@@ -294,7 +294,7 @@ def main(argv: Optional[list] = None) -> int:
     """Small CLI mirror of run_pipeline.py (without the JS fragment)."""
     parser = argparse.ArgumentParser(description="Deterministic rule layer (POC step 1).")
     parser.add_argument("frames", help="JSONL frame records file")
-    parser.add_argument("--asset", required=True, help="Peacock asset UUID")
+    parser.add_argument("--asset", required=True, help="asset UUID from the playback URL (Peacock/Disney+/Hulu)")
     parser.add_argument("--out", required=True, help="Output JSON asset file")
     args = parser.parse_args(argv)
     if not args.asset or not args.asset.strip():
