@@ -106,16 +106,27 @@ pod's player-time when it ends; seeks never change the offset; an
 unexplained playing-time jump with no seek/ad transition is absorbed as
 spliced time (logged as a resync).
 
-**This heuristic is not yet verified against a live Peacock, Disney+,
-or Hulu player** — the ad-indicator text/classes/selectors and the
-discontinuity behaviour must be checked on a real playback session and
-the probe patterns in `core.detectAd` / `AD_SELECTORS` adjusted to
-match. Disney+ pod chrome ("Ad" badge + countdown) is partly
-shadow-DOM rendered, which plain `querySelector` probes can miss, and
-ad-selector pods (viewer picks an ad; no countdown) may evade the text
-patterns. Whether Disney+ web ads are timeline-stitched SSAI like
-Peacock's is likewise unverified live. The mapper logic itself is
-covered by `test_core.js`.
+**Live findings (Disney+, guest VM, 2026-12-28):** playback stayed on
+`/play/<episode-uuid>` (verified distinct from the show's
+`/browse/entity-` id), and the test-mode blackout+mute fired and
+restored on the real player. Two Disney+ specifics surfaced: the
+player keeps a hidden 0×0 preload `<video>` first in the DOM (the
+extension now attaches to the largest visible video instead), and ad
+pods present as separate timeline segments on the same `<video>`
+(duration resets per pod) with no ad text/selectors visible in the
+light DOM — the probe did not detect the pods live, and the mapper's
+discontinuity path absorbed the transitions in this test, but precise
+content-time mapping across pods is **not** verified (the test
+interval anchored during the preroll fired in ad-timeline time).
+
+**On Peacock/Hulu players this heuristic is likewise not yet verified
+live** — the ad-indicator text/classes/selectors and the discontinuity
+behaviour must be checked on a real playback session and the probe
+patterns in `core.detectAd` / `AD_SELECTORS` adjusted to match.
+Disney+ pod chrome ("Ad" badge + countdown) is partly shadow-DOM
+rendered, which plain `querySelector` probes can miss, and ad-selector
+pods (viewer picks an ad; no countdown) may evade the text patterns.
+The mapper logic itself is covered by `test_core.js`.
 
 ## Fail policy
 

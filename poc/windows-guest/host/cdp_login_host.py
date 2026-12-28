@@ -118,8 +118,6 @@ async def main():
         if mode != "--fill":
             return
 
-        import os
-
         # Host originals are the one-use secret files from request_secret;
         # read them in-process only, never print, and do not delete here.
         with open(os.environ["SPIKE_EMAIL_FILE"]) as f:
@@ -130,9 +128,12 @@ async def main():
         # These sign-ins are staged (email page, then password page), so loop:
         # fill whichever fields are present, submit, re-check.
         async def fill_field(selector, value, label):
+            # Select existing contents before inserting: SPA login forms may
+            # prefill a remembered email, and appending made it malformed.
             focused = await cdp.eval(
                 f"""(() => {{ const el = document.querySelector({selector!r});
-                     if (el) {{ el.focus(); return 'focused'; }} return 'missing'; }})()"""
+                     if (el) {{ el.focus(); if (el.select) el.select(); return 'focused'; }}
+                     return 'missing'; }})()"""
             )
             print(label, "field:", focused)
             if focused == "focused":
@@ -152,8 +153,30 @@ async def main():
             )
 
         email_sel = "input[name='email'], input[type='email'], input[autocomplete='username']"
+        # Disney+/Hulu SPA forms render seconds after navigation (the first
+        # probe above can legitimately see zero inputs); poll until a field
+        # appears instead of burning a stage on an unrendered page.
+        for _ in range(30):
+            probe = await cdp.eval(
+                """!!document.querySelector("input[type='email'],input[name='email'],input[type='password']")"""
+            )
+            if probe is True:
+                break
+            await asyncio.sleep(1)
         filled_email = filled_password = False
-        for stage in range(3):
+        for stage in range(4):
+            # Disney+ defaults to a passwordless email-code branch after the
+            # email step; taking the password path is what --fill can drive.
+            # (If the account refuses password entirely, the AFTER text will
+            # show the code prompt and the owner finishes it manually.)
+            pw_link = await cdp.eval(
+                """(() => { const el = [...document.querySelectorAll('a,button')]
+                     .find(e => /enter password instead/i.test(e.innerText||''));
+                   if (el) { el.click(); return 'clicked'; } return 'no'; })()"""
+            )
+            if pw_link == "clicked":
+                print("password-instead link: clicked")
+                await asyncio.sleep(4)
             has = await cdp.eval(
                 """JSON.stringify({
                      email: !!document.querySelector("input[name='email'],input[type='email']"),
@@ -174,7 +197,10 @@ async def main():
                      email: !!document.querySelector("input[name='email'],input[type='email']"),
                      password: !!document.querySelector("input[type='password']")})"""
             )
-            if not json.loads(after).get("password"):
+            # Only stop once the password stage has been submitted; earlier
+            # stages (email only, or the passwordless branch) must loop on
+            # to the "enter password instead" click at the top.
+            if filled_password and not json.loads(after).get("password"):
                 break
         print(
             "AFTER:",

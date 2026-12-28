@@ -336,6 +336,15 @@
         return;
       }
 
+      // If the attached element is (or became) invisible while a larger
+      // player exists -- e.g. a hidden preload <video> swapped for the
+      // real one without a DOM mutation we observed -- re-attach.
+      var vr0 = videoEl.getBoundingClientRect();
+      if (vr0.width === 0 || vr0.height === 0) {
+        var better = findVideo();
+        if (better && better !== videoEl) attachVideo(better);
+      }
+
       ensureOverlay();
       positionOverlay();
 
@@ -385,8 +394,22 @@
   }
 
   // ---- video discovery: polling + MutationObserver -----------------------
+  // Pick the LARGEST visible <video>, not the first: the Disney+ player
+  // keeps a hidden 0x0 preload <video> first in the DOM (verified live
+  // 2026-12-28 on Agents of S.H.I.E.L.D. playback), and querySelector
+  // would attach the overlay to that instead of the real player.
   function findVideo() {
-    try { return document.querySelector('video'); } catch (e) { return null; }
+    try {
+      var vids = document.querySelectorAll('video');
+      var best = null;
+      var bestArea = -1;
+      for (var i = 0; i < vids.length; i++) {
+        var r = vids[i].getBoundingClientRect();
+        var area = r.width * r.height;
+        if (area > bestArea) { bestArea = area; best = vids[i]; }
+      }
+      return best;
+    } catch (e) { return null; }
   }
 
   function attachVideo(v) {

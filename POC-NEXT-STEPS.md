@@ -29,11 +29,17 @@ parsing incl. `/play/`+`/video/`/`/watch/` shapes, Hulu/Disney ad-bar
 selector + text probe patterns, generalized guest CDP page selection
 and login start URL via `SPIKE_START_URL`). Hulu content inside the
 Disney+ bundle plays on disneyplus.com and usually keeps its hulu.com
-UUID. Still unverified live: test-mode blackout on a real Disney+/
-Hulu playback URL, ad-pod probe on a real pod, and whether Disney+
-episode clicks navigate to the per-episode `/play/` UUID (key
-intervals by the playback UUID from the console log, not the
-details-page id — see `poc/extension/README.md`).
+UUID. **Live-verified 2026-12-28 in the QEMU guest** (Agents of
+S.H.I.E.L.D. S1E9 on Disney+): generalized login drove email →
+passwordless branch → "Enter password instead" → password → profile
+pick; playback stayed on `/play/<episode-uuid>` (≠ show entity id);
+test-mode blackout+mute fired/restored on the real player after
+fixing video selection (Disney+ keeps a hidden 0×0 preload `<video>`
+first in DOM — extension now picks the largest visible video); HLS
+broadcast playlist kept advancing. Still unverified: ad-pod
+content-time mapping on Disney+ (pods present as separate timeline
+segments, no ad signals in light DOM — see extension README live
+findings) and any Hulu playback.
 
 ## What is proven (evidence in repo)
 
@@ -160,7 +166,9 @@ CDP_PORT=9223 python3 poc/windows-guest/host/cdp_nav_host.py video  # probe: t/m
 For Disney+/Hulu in the guest instead of Peacock: set
 `SPIKE_START_URL=https://www.disneyplus.com/` (or `https://www.hulu.com/`)
 for `cdp_login_host.py --fill` (email → Continue → password staged flow;
-complete any one-time-code/2FA step manually in the guest), and pick the
+the script now also clicks Disney+'s "Enter password instead" when it
+defaults to the passwordless code branch — complete any remaining
+one-time-code/2FA step manually in the guest), and pick the
 profile with `cdp_nav_host.py clicktext <profile-name>` — the `profile`
 command is Peacock-specific. `cdp_nav_host.py goto
 https://www.disneyplus.com/play/<uuid>` then drives playback; the
