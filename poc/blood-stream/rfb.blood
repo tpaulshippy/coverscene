@@ -1,0 +1,307 @@
+// RFB (VNC, RFC 6143) wire helpers: pure message builders/parsers and
+// the framebuffer blit / BGRA -> RGB24 conversion. Everything here is
+// side-effect free so it can be unit-tested without a live server; the
+// socket loop in main.blood feeds exact byte counts into these.
+
+namespace blood_stream
+
+@derive(Copy, Eq)
+pub struct RectHeader {
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    encoding: i64,
+}
+
+@derive(Copy, Eq)
+pub struct ServerInitInfo {
+    width: u64,
+    height: u64,
+    name_len: u64,
+}
+
+priv fn push_u16_be(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 8u64) & 255u64).to_u8())
+    out.push((v & 255u64).to_u8())
+}
+
+priv fn push_i32_be(mut out: Vec<u8>, v: i64) {
+    let u: u64 = if v < 0i64 { (v + 4294967296i64).to_u64() } else { v.to_u64() }
+    push_u16_be(mut out, (u >> 16u64) & 65535u64)
+    push_u16_be(mut out, u & 65535u64)
+}
+
+pub fn u16_be_at(buf: [u8], at: u64) -> u64 {
+    buf[at].to_u64() * 256u64 + buf[at + 1u64].to_u64()
+}
+
+pub fn u32_be_at(buf: [u8], at: u64) -> u64 {
+    u16_be_at(buf, at) * 65536u64 + u16_be_at(buf, at + 2u64)
+}
+
+pub fn i32_be_at(buf: [u8], at: u64) -> i64 {
+    let u: u64 = u32_be_at(buf, at)
+    if u >= 2147483648u64 { (u.to_i64() - 4294967296i64) } else { u.to_i64() }
+}
+
+/// Parse one rectangle header (x, y, w, h, encoding) from 12 bytes.
+pub fn parse_rect_header(buf: [u8]) -> Option<RectHeader> {
+    if buf.len() < 12u64 {
+        Option.None
+    } else {
+        Option.Some(RectHeader {
+            x: u16_be_at(buf, 0u64),
+            y: u16_be_at(buf, 2u64),
+            w: u16_be_at(buf, 4u64),
+            h: u16_be_at(buf, 6u64),
+            encoding: i32_be_at(buf, 8u64),
+        })
+    }
+}
+
+/// Parse the fixed 24-byte part of ServerInit (name follows separately).
+pub fn parse_server_init(buf: [u8]) -> Option<ServerInitInfo> {
+    if buf.len() < 24u64 {
+        Option.None
+    } else {
+        Option.Some(ServerInitInfo {
+            width: u16_be_at(buf, 0u64),
+            height: u16_be_at(buf, 2u64),
+            name_len: u32_be_at(buf, 20u64),
+        })
+    }
+}
+
+/// SetPixelFormat for 32bpp, depth 24, true-colour, little-endian:
+/// red-shift 16, green-shift 8, blue-shift 0 (bytes on the wire per
+/// pixel are therefore B, G, R, unused).
+pub fn build_set_pixel_format() -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    // bits-per-pixel, depth, big-endian-flag, true-colour-flag
+    out.push(32u8)
+    out.push(24u8)
+    out.push(0u8)
+    out.push(1u8)
+    push_u16_be(mut out, 255u64)
+    push_u16_be(mut out, 255u64)
+    push_u16_be(mut out, 255u64)
+    out.push(16u8)
+    out.push(8u8)
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    out.push(0u8)
+    out
+}
+
+/// SetEncodings: Raw (0) for pixels, plus the encodings this client
+/// handles. Tart's experimental server sends pseudo-encoding rects
+/// (its log warns about clients that do not support "this pseudo
+/// encoding") and drops/crashes on the connection when the client has
+/// not announced them, so announce exactly what we handle: CopyRect
+/// (1), Cursor (-239), DesktopSize (-223) and LastRect (-224).
+/// A full-frame redraw at ~10fps needs no incremental compression.
+pub fn build_set_encodings() -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    out.push(2u8)
+    out.push(0u8)
+    push_u16_be(mut out, 5u64)
+    push_i32_be(mut out, 0i64)
+    push_i32_be(mut out, 1i64)
+    push_i32_be(mut out, -239i64)
+    push_i32_be(mut out, -223i64)
+    push_i32_be(mut out, -224i64)
+    out
+}
+
+/// FramebufferUpdateRequest (10 bytes): incremental flag + rectangle.
+pub fn build_update_request(incremental: bool, x: u64, y: u64, w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    out.push(3u8)
+    out.push(if incremental { 1u8 } else { 0u8 })
+    push_u16_be(mut out, x)
+    push_u16_be(mut out, y)
+    push_u16_be(mut out, w)
+    push_u16_be(mut out, h)
+    out
+}
+
+/// Blit one Raw rectangle (4 bytes/pixel, BGRA order as negotiated)
+/// into the persistent framebuffer at (rect.x, rect.y).
+pub fn blit_rect(mut fb: Vec<u8>, fb_width: u64, rect: RectHeader, data: [u8]) {
+    let row: u64 = 0u64
+    while row < rect.h {
+        let src_row: u64 = row * rect.w * 4u64
+        let dst_row: u64 = ((rect.y + row) * fb_width + rect.x) * 4u64
+        let col: u64 = 0u64
+        while col < rect.w * 4u64 {
+            fb[dst_row + col] = data[src_row + col]
+            col = col + 1u64
+        }
+        row = row + 1u64
+    }
+}
+
+/// CopyRect (encoding 1): copy a rectangle inside the framebuffer,
+/// via a snapshot so overlapping source/destination cannot smear.
+pub fn blit_copy_rect(mut fb: Vec<u8>, fb_width: u64, rect: RectHeader, src_x: u64, src_y: u64) {
+    let snapshot: Vec<u8> = Vec.filled(rect.w * rect.h * 4u64, 0u8)
+    let row: u64 = 0u64
+    while row < rect.h {
+        let src_row: u64 = ((src_y + row) * fb_width + src_x) * 4u64
+        let tmp_row: u64 = row * rect.w * 4u64
+        let col: u64 = 0u64
+        while col < rect.w * 4u64 {
+            snapshot[tmp_row + col] = fb[src_row + col]
+            col = col + 1u64
+        }
+        row = row + 1u64
+    }
+    let row2: u64 = 0u64
+    while row2 < rect.h {
+        let dst_row: u64 = ((rect.y + row2) * fb_width + rect.x) * 4u64
+        let tmp_row2: u64 = row2 * rect.w * 4u64
+        let col2: u64 = 0u64
+        while col2 < rect.w * 4u64 {
+            fb[dst_row + col2] = snapshot[tmp_row2 + col2]
+            col2 = col2 + 1u64
+        }
+        row2 = row2 + 1u64
+    }
+}
+
+/// Convert the whole BGRA framebuffer to packed RGB24 for ffmpeg's
+/// rawvideo rgb24 input (per pixel: B,G,R,x -> R,G,B).
+pub fn bgra_to_rgb24(frame: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    let i: u64 = 0u64
+    while i + 4u64 <= frame.len() {
+        out.push(frame[i + 2u64])
+        out.push(frame[i + 1u64])
+        out.push(frame[i])
+        i = i + 4u64
+    }
+    out
+}
+
+/// Dotted-quad IPv4 text -> host-order u32 (127.0.0.1 -> 0x7f000001).
+pub fn parse_ipv4_addr(text: str) -> Option<u32> {
+    let parts: Vec<str> = text.split(".")
+    if parts.len() != 4u64 {
+        return Option.None
+    }
+    let value: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let part: str = parts[i].clone()
+        if part.is_empty() || part.len() > 3u64 {
+            return Option.None
+        }
+        let octet: u64 = std.num.parse_u64(part) ?? 0u64
+        // parse_u64 failure above defaults to 0, so re-check digits.
+        if octet > 255u64 {
+            return Option.None
+        }
+        let all_digits: bool = true
+        let j: u64 = 0u64
+        while j < part.len() {
+            let c: u8 = part.byte(j)
+            if c < 48u8 || c > 57u8 {
+                all_digits = false
+            }
+            j = j + 1u64
+        }
+        if !all_digits {
+            return Option.None
+        }
+        value = value * 256u64 + octet
+        i = i + 1u64
+    }
+    Option.Some(value.to_u32())
+}
+
+test "pixel format packing" {
+    let pf: Vec<u8> = build_set_pixel_format()
+    assert pf == [0u8, 0u8, 0u8, 0u8, 32u8, 24u8, 0u8, 1u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8, 16u8, 8u8, 0u8, 0u8, 0u8, 0u8]
+}
+
+test "update request and encodings bytes" {
+    assert build_update_request(false, 0u64, 0u64, 1024u64, 768u64) == [3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 4u8, 0u8, 3u8, 0u8]
+    assert build_update_request(true, 1u64, 2u64, 3u64, 4u64) == [3u8, 1u8, 0u8, 1u8, 0u8, 2u8, 0u8, 3u8, 0u8, 4u8]
+    assert build_set_encodings() == [2u8, 0u8, 0u8, 5u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 255u8, 255u8, 255u8, 17u8, 255u8, 255u8, 255u8, 33u8, 255u8, 255u8, 255u8, 32u8]
+}
+
+test "rect header parse from byte buffer" {
+    let raw: Vec<u8> = [0u8, 10u8, 0u8, 20u8, 0u8, 30u8, 0u8, 40u8, 0u8, 0u8, 0u8, 0u8]
+    let rect: RectHeader = parse_rect_header(raw.view_of()) ?? RectHeader { x: 9u64, y: 9u64, w: 9u64, h: 9u64, encoding: 9i64 }
+    assert rect.x == 10u64
+    assert rect.y == 20u64
+    assert rect.w == 30u64
+    assert rect.h == 40u64
+    assert rect.encoding == 0i64
+    let neg: Vec<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 255u8, 255u8, 255u8, 255u8]
+    let resize: RectHeader = parse_rect_header(neg.view_of()) ?? RectHeader { x: 9u64, y: 9u64, w: 9u64, h: 9u64, encoding: 9i64 }
+    assert resize.encoding == -1i64
+    assert parse_rect_header(b"short").is_none()
+}
+
+test "server init parse" {
+    let mut_init: Vec<u8> = Vec.filled(24u64, 0u8)
+    mut_init[0u64] = 4u8
+    mut_init[2u64] = 3u8
+    let info: ServerInitInfo = parse_server_init(mut_init.view_of()) ?? ServerInitInfo { width: 0u64, height: 0u64, name_len: 0u64 }
+    assert info.width == 1024u64
+    assert info.height == 768u64
+    assert info.name_len == 0u64
+    assert parse_server_init(b"short").is_none()
+}
+
+test "blit and bgra to rgb24 on 2x1 fixture" {
+    let fb: Vec<u8> = Vec.filled(8u64, 0u8)
+    let rect: RectHeader = RectHeader { x: 0u64, y: 0u64, w: 2u64, h: 1u64, encoding: 0i64 }
+    // px1 BGRA (10,20,30), px2 BGRA (1,2,3)
+    let data: Vec<u8> = [10u8, 20u8, 30u8, 255u8, 1u8, 2u8, 3u8, 0u8]
+    blit_rect(mut fb, 2u64, rect, data.view_of())
+    assert fb == data
+    let rgb: Vec<u8> = bgra_to_rgb24(fb.view_of())
+    assert rgb == [30u8, 20u8, 10u8, 3u8, 2u8, 1u8]
+}
+
+test "blit offset rectangle into 2x2 frame" {
+    let fb: Vec<u8> = Vec.filled(16u64, 0u8)
+    let rect: RectHeader = RectHeader { x: 1u64, y: 1u64, w: 1u64, h: 1u64, encoding: 0i64 }
+    let data: Vec<u8> = [9u8, 8u8, 7u8, 6u8]
+    blit_rect(mut fb, 2u64, rect, data.view_of())
+    assert fb[12u64] == 9u8
+    assert fb[13u64] == 8u8
+    assert fb[14u64] == 7u8
+    assert fb[15u64] == 6u8
+    let rgb: Vec<u8> = bgra_to_rgb24(fb.view_of())
+    assert rgb[9u64] == 7u8
+    assert rgb[10u64] == 8u8
+    assert rgb[11u64] == 9u8
+}
+
+test "copy rect inside framebuffer" {
+    let fb: Vec<u8> = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8]
+    let rect: RectHeader = RectHeader { x: 1u64, y: 1u64, w: 1u64, h: 1u64, encoding: 1i64 }
+    blit_copy_rect(mut fb, 2u64, rect, 0u64, 0u64)
+    assert fb[12u64] == 0u8
+    assert fb[13u64] == 1u8
+    assert fb[14u64] == 2u8
+    assert fb[15u64] == 3u8
+    assert fb[0u64] == 0u8
+}
+
+test "parse ipv4 addr" {
+    assert parse_ipv4_addr("127.0.0.1") == Option.Some(2130706433u32)
+    assert parse_ipv4_addr("0.0.0.0") == Option.Some(0u32)
+    assert parse_ipv4_addr("999.1.1.1").is_none()
+    assert parse_ipv4_addr("127.0.1").is_none()
+    assert parse_ipv4_addr("a.b.c.d").is_none()
+}

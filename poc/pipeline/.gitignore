@@ -1,0 +1,4 @@
+# Live-run artifacts: scores/timestamps only (frames never touch disk).
+# Kept local by default; commit a curated asset.json/fragment deliberately.
+runs/
+__pycache__/

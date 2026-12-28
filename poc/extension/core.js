@@ -1,0 +1,171 @@
+// BloodClone pure core logic (no DOM, no chrome.*) -- shared by content.js
+// and node:test (poc/extension/test_core.js). Loaded first by manifest.json.
+//
+// Two concerns live here so they can be unit-tested without a live player:
+//   1. Interval checks against content-time seconds.
+//   2. Ad-pod content-time mapping. Peacock SSAI ads are stitched into the
+//      same <video> timeline, so player time (currentTime) = content time +
+//      cumulative ad duration. The mapper below consumes observations
+//      (playerT, wallT, ad flag, seeked flag) fed by content.js and returns
+//      the content time to test intervals against. It is deliberately a
+//      small state machine with three mechanisms, in priority order:
+//        a. In-ad accumulation: while the ad signal is present, content time
+//           freezes; when the ad ends, the player-time spent in the ad is
+//           added to the offset. Handles continuously-stitched pods.
+//        b. Seek invariance: a user/resume seek (seeked observation) moves
+//           playerT but never changes the offset. A seek *during* an ad
+//           resets the ad clock so pre-seek ad time is not accumulated.
+//        c. Unexplained-discontinuity compensation: if playerT jumps far
+//           more/less than wall time elapsed while playing, with no seek and
+//           no ad transition, the offset absorbs the excess so content time
+//           stays continuous across a spliced pod boundary. Reported via
+//           `resynced` so content.js can log it -- this path needs live
+//           verification on a real Peacock player before it is trusted.
+(function () {
+  'use strict';
+
+  var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+  function parseAssetId(pathname) {
+    var m = String(pathname || '').match(UUID_RE);
+    return m ? m[0].toLowerCase() : null;
+  }
+
+  function saneIntervals(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (iv) {
+      return iv && typeof iv.start === 'number' && typeof iv.end === 'number' &&
+        isFinite(iv.start) && isFinite(iv.end) && iv.end >= iv.start;
+    });
+  }
+
+  // True iff content time t falls in [start-pad, end+pad] for any interval.
+  // Non-finite t is never "active" here; callers decide fail-open/fail-black.
+  function isIntervalActiveAt(t, intervals, pad) {
+    if (typeof t !== 'number' || !isFinite(t) || !Array.isArray(intervals)) return false;
+    var p = typeof pad === 'number' && isFinite(pad) ? pad : 0;
+    for (var i = 0; i < intervals.length; i++) {
+      if (t >= intervals[i].start - p && t <= intervals[i].end + p) return true;
+    }
+    return false;
+  }
+
+  // ---- ad-signal heuristic -------------------------------------------------
+  // Pure classifier over a DOM snapshot supplied by content.js:
+  //   { text: string, classNames: string }  (player UI text / class attrs)
+  // Heuristic only -- the live Peacock player DOM must be checked against
+  // this before relying on it (see README "Known limitations").
+  var AD_TEXT_RE = /(ad\s*\d+\s*of\s*\d+|your video will resume|advertisement|ad ends in|skip ad\b|sponsored)/i;
+
+  function detectAd(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return { isAd: false, reason: null };
+    var text = String(snapshot.text || '');
+    var m = text.match(AD_TEXT_RE);
+    if (m) return { isAd: true, reason: 'text:' + m[0].toLowerCase() };
+    var tokens = String(snapshot.classNames || '').toLowerCase().split(/[\s_-]+/);
+    for (var i = 0; i < tokens.length; i++) {
+      var tok = tokens[i];
+      if (tok === 'ad' || tok === 'ads' || tok === 'advert' || tok === 'advertisement' ||
+          tok.indexOf('advert') === 0) {
+        return { isAd: true, reason: 'class:' + tok };
+      }
+    }
+    return { isAd: false, reason: null };
+  }
+
+  // ---- content-time mapper -------------------------------------------------
+  // createContentMapper() -> { update(obs), offset() }
+  // obs: { playerT:number, wallT:number(s, monotonic), playing:boolean,
+  //        ad:boolean, seeked:boolean }
+  // update returns { contentT, inAd, offset, resynced }.
+  var JUMP_TOLERANCE_S = 2.0; // excess beyond elapsed wall time = discontinuity
+  var MAX_AD_POD_S = 1800;    // sanity bound: longer "ads" are ignored, not accumulated
+
+  function createContentMapper() {
+    var offset = 0;          // cumulative ad seconds inserted into playerT
+    var inAd = false;
+    var adStartPlayerT = null;
+    var lastPlayerT = null;
+    var lastWallT = null;
+
+    function result(contentT, resynced) {
+      return { contentT: contentT, inAd: inAd, offset: offset, resynced: !!resynced };
+    }
+
+    function update(obs) {
+      if (!obs || typeof obs.playerT !== 'number' || !isFinite(obs.playerT)) {
+        return result(NaN, false); // caller fail-closes/handles unknown position
+      }
+      var playerT = obs.playerT;
+      var wallT = typeof obs.wallT === 'number' && isFinite(obs.wallT) ? obs.wallT : null;
+      var ad = !!obs.ad;
+      var resynced = false;
+
+      if (lastPlayerT === null) { // first observation: adopt playerT as-is
+        lastPlayerT = playerT;
+        lastWallT = wallT;
+        if (ad) { inAd = true; adStartPlayerT = playerT; }
+        return result(inAd ? playerT - offset : playerT - offset, false);
+      }
+
+      // (b) Seek during an ad: restart the ad clock at the seek target so
+      //     only post-seek ad time accumulates. Content offset unchanged.
+      if (obs.seeked && inAd && ad) {
+        adStartPlayerT = playerT;
+      } else if (obs.seeked && inAd && !ad) {
+        // Seek landed us out of the ad: drop the partial pod unaccumulated.
+        inAd = false;
+        adStartPlayerT = null;
+      } else if (obs.seeked && !inAd) {
+        // Ordinary content seek: offset unchanged by definition.
+      } else if (!obs.seeked) {
+        // (a) Ad transitions (continuous stitching, no jump expected).
+        if (ad && !inAd) {
+          inAd = true;
+          adStartPlayerT = playerT;
+        } else if (!ad && inAd) {
+          var pod = playerT - adStartPlayerT;
+          if (pod > 0 && pod <= MAX_AD_POD_S) offset += pod;
+          inAd = false;
+          adStartPlayerT = null;
+        } else if (!inAd && obs.playing && wallT !== null && lastWallT !== null) {
+          // (c) Unexplained discontinuity while playing content.
+          var excess = (playerT - lastPlayerT) - (wallT - lastWallT);
+          if (excess > JUMP_TOLERANCE_S || excess < -JUMP_TOLERANCE_S) {
+            offset += excess;
+            if (offset < 0) offset = 0;
+            resynced = true;
+          }
+        }
+      }
+
+      lastPlayerT = playerT;
+      lastWallT = wallT;
+
+      if (inAd) {
+        // Content time freezes at the ad boundary for the pod's duration.
+        return result(adStartPlayerT - offset, resynced);
+      }
+      return result(playerT - offset, resynced);
+    }
+
+    return {
+      update: update,
+      offset: function () { return offset; },
+      reset: function () {
+        offset = 0; inAd = false; adStartPlayerT = null;
+        lastPlayerT = null; lastWallT = null;
+      }
+    };
+  }
+
+  globalThis.BLOODCLONE_CORE = {
+    parseAssetId: parseAssetId,
+    saneIntervals: saneIntervals,
+    isIntervalActiveAt: isIntervalActiveAt,
+    detectAd: detectAd,
+    createContentMapper: createContentMapper,
+    JUMP_TOLERANCE_S: JUMP_TOLERANCE_S,
+    MAX_AD_POD_S: MAX_AD_POD_S
+  };
+})();

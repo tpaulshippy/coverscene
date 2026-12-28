@@ -5,10 +5,12 @@
 // no external dependencies. Everything is wrapped so this script never
 // throws into the page.
 //
-// TODO(ad-pod mapping): Peacock ad pods break the correspondence between
-// video.currentTime and movie content time. The single isIntervalActive(t)
-// helper below is where an ad/content-time mapper would plug in later;
-// reading currentTime every animation frame already re-syncs after seeks.
+// Ad-pod mapping lives in core.js (createContentMapper): player time =
+// content time + cumulative ad duration. content.js feeds it observations
+// (currentTime, wall clock, a DOM-heuristic ad flag, seek events) every
+// animation frame and tests intervals against the returned content time.
+// The ad-flag heuristic and the discontinuity compensation still need
+// verification against a live Peacock player (see README limitations).
 (function () {
   'use strict';
 
@@ -30,6 +32,14 @@
   var observer = null;
   var rafStarted = false;
 
+  // Pure logic (core.js, loaded before this script). Fallbacks keep the
+  // prototype working if core.js is ever dropped from the manifest.
+  var CORE = globalThis.BLOODCLONE_CORE || null;
+  var mapper = CORE ? CORE.createContentMapper() : null;
+  var cachedAd = false;       // last DOM-probe ad verdict, refreshed on a timer
+  var pendingSeek = false;    // a 'seeked' event fired since the last tick
+  var savedTrackModes = null; // [{track, mode}] while we hide text tracks
+
   function log() {
     try {
       var args = ['[bloodclone]'];
@@ -45,6 +55,7 @@
   //   /watch/asset/tv/<slug>/<uuid>
   // Generic rule: first UUID-like path segment wins.
   function parseAssetId(pathname) {
+    if (CORE) return CORE.parseAssetId(pathname);
     var m = String(pathname || '').match(
       /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
     );
@@ -64,6 +75,7 @@
   }
 
   function sane(list) {
+    if (CORE) return CORE.saneIntervals(list);
     if (!Array.isArray(list)) return [];
     return list.filter(function (iv) {
       return iv && typeof iv.start === 'number' && typeof iv.end === 'number' && iv.end >= iv.start;
@@ -109,11 +121,63 @@
   }
 
   // ---- interval check ----------------------------------------------------
-  // Single helper where ad-pod content-time mapping would later plug in.
+  // t is CONTENT time (post ad-mapping), not video.currentTime.
   function isIntervalActive(t) {
+    if (CORE) return CORE.isIntervalActiveAt(t, intervals, PAD);
     return intervals.some(function (iv) {
       return t >= iv.start - PAD && t <= iv.end + PAD;
     });
+  }
+
+  // ---- ad-signal probe (heuristic, needs live verification) --------------
+  // Snapshot = player-container text + nearby class attributes. Peacock
+  // renders ad chrome ("Ad 1 of 2", resume countdown) in the player UI;
+  // core.detectAd classifies it. Polled on a timer, not per frame.
+  function probeAdSignal() {
+    if (!CORE || !videoEl) return;
+    try {
+      var container = videoEl.parentElement;
+      for (var i = 0; i < 2 && container && container.parentElement; i++) {
+        container = container.parentElement;
+      }
+      var text = container ? String(container.textContent || '').slice(0, 2000) : '';
+      var classNames = '';
+      var node = videoEl;
+      for (var j = 0; j < 4 && node; j++) {
+        if (typeof node.className === 'string') classNames += ' ' + node.className;
+        node = node.parentElement;
+      }
+      var verdict = CORE.detectAd({ text: text, classNames: classNames });
+      if (verdict.isAd !== cachedAd) {
+        log('ad signal ->', verdict.isAd, verdict.reason || '');
+      }
+      cachedAd = verdict.isAd;
+    } catch (e) { /* probe is best-effort */ }
+  }
+
+  // ---- text tracks ---------------------------------------------------------
+  // Subtitles/captions render over the video; never leave them visible
+  // inside a blackout. Hide all text tracks while active, restore after.
+  // (Players using DOM-rendered captions instead of textTracks may still
+  // leak caption text -- see README limitations.)
+  function hideTextTracks() {
+    if (savedTrackModes || !videoEl || !videoEl.textTracks) return;
+    try {
+      savedTrackModes = [];
+      for (var i = 0; i < videoEl.textTracks.length; i++) {
+        var track = videoEl.textTracks[i];
+        savedTrackModes.push({ track: track, mode: track.mode });
+        if (track.mode !== 'disabled') track.mode = 'hidden';
+      }
+    } catch (e) { savedTrackModes = null; }
+  }
+
+  function restoreTextTracks() {
+    if (!savedTrackModes) return;
+    savedTrackModes.forEach(function (saved) {
+      try { saved.track.mode = saved.mode; } catch (e) { /* ignore */ }
+    });
+    savedTrackModes = null;
   }
 
   // ---- overlay -----------------------------------------------------------
@@ -135,7 +199,17 @@
       overlay = createOverlay();
     }
     try {
-      if (parent) {
+      var fsEl = null;
+      try { fsEl = document.fullscreenElement; } catch (e) { /* ignore */ }
+      if (fsEl && !(fsEl.contains && fsEl.contains(overlay))) {
+        // Fullscreen subtree must contain the overlay or it disappears.
+        // positionOverlay() sizes it to the video rect relative to fsEl.
+        fsEl.appendChild(overlay);
+        overlay.style.position = 'absolute';
+        if (window.getComputedStyle(fsEl).position === 'static') {
+          fsEl.style.position = 'relative';
+        }
+      } else if (parent && !(fsEl && fsEl.contains && fsEl.contains(overlay))) {
         // Append inside the player container so the overlay survives
         // fullscreen (fullscreen keeps that subtree rendered).
         if (overlay.parentElement !== parent) parent.appendChild(overlay);
@@ -190,13 +264,15 @@
   // black out [now+8, now+28] in addition to real intervals, exactly once
   // per page load. Anchoring on readyState alone would expire instantly
   // when currentTime is still 0 before the resume seek lands.
-  function maybeCreateTestInterval() {
+  function maybeCreateTestInterval(contentT) {
     if (testCreated || !videoEl || videoEl.paused || videoEl.currentTime <= 0) return;
     var search = '';
     try { search = location.search || ''; } catch (e) { return; }
     if (search.indexOf(TEST_PARAM) === -1) return;
-    var start = videoEl.currentTime + 8;
-    testInterval = { start: start, end: videoEl.currentTime + 28 };
+    // Anchor in content time so the test window survives ad mapping.
+    var now = (typeof contentT === 'number' && isFinite(contentT)) ? contentT : videoEl.currentTime;
+    var start = now + 8;
+    testInterval = { start: start, end: now + 28 };
     testCreated = true; // once per page load, even across SPA navigations
     recomputeIntervals();
     log('test interval created', { assetId: assetId, start: testInterval.start, end: testInterval.end });
@@ -211,40 +287,64 @@
           isActive = false;
           hideOverlay();
           restoreAudio();
+          restoreTextTracks();
           log('inactive (no video)');
         }
         return;
       }
-      if (videoEl.paused || videoEl.ended) {
+      if (videoEl.ended) {
         if (isActive) {
           isActive = false;
-          log('inactive (paused/ended)', { t: videoEl.currentTime });
+          log('inactive (ended)', { t: videoEl.currentTime });
         }
         hideOverlay();
         restoreAudio();
+        restoreTextTracks();
         return;
       }
 
       ensureOverlay();
       positionOverlay();
-      maybeCreateTestInterval();
 
-      var t = videoEl.currentTime;
-      var active = isIntervalActive(t);
+      // Map player time -> content time through any ad pods (core.js).
+      var seekedNow = pendingSeek;
+      pendingSeek = false;
+      var mapped = mapper ? mapper.update({
+        playerT: videoEl.currentTime,
+        wallT: (typeof performance !== 'undefined' && performance.now) ? performance.now() / 1000 : null,
+        playing: !videoEl.paused,
+        ad: cachedAd,
+        seeked: seekedNow
+      }) : null;
+      var contentT = mapped ? mapped.contentT : videoEl.currentTime;
+      if (mapped && mapped.resynced) {
+        log('mapper resync (unexplained discontinuity)', { offset: mapped.offset, contentT: contentT });
+      }
+      maybeCreateTestInterval(contentT);
+
+      // Fail policy: unknown position on a known/filtered asset -> fail
+      // BLACK (a leaked frame is the failure we exist to prevent). No
+      // intervals for this asset -> fail open, never black out a movie
+      // we have no data for. Paused-inside-interval stays blacked out:
+      // the still frame itself is the leak.
+      var unknown = typeof contentT !== 'number' || !isFinite(contentT);
+      var active = unknown ? intervals.length > 0 : isIntervalActive(contentT);
       if (active && !isActive) {
         isActive = true;
         if (!videoEl.muted) {
           savedMuted = videoEl.muted; // false
           videoEl.muted = true;
         }
+        hideTextTracks();
         if (overlay) overlay.style.display = 'block';
         positionOverlay();
-        log('active (blackout + mute)', { t: t, assetId: assetId });
+        log('active (blackout + mute)', { t: contentT, playerT: videoEl.currentTime, unknown: unknown, assetId: assetId });
       } else if (!active && isActive) {
         isActive = false;
         hideOverlay();
         restoreAudio();
-        log('inactive', { t: t });
+        restoreTextTracks();
+        log('inactive', { t: contentT });
       } else if (active && overlay) {
         overlay.style.display = 'block';
       }
@@ -264,6 +364,22 @@
     }
     videoEl = v;
     isActive = false;
+    restoreTextTracks();
+    // PiP renders the raw <video> without our overlay -- a visual bypass.
+    // Prevent it where the platform honours disablePictureInPicture;
+    // where it does not, the enterpictureinpicture listener below at
+    // least logs the bypass. Casting to a remote device cannot be
+    // prevented from a content script either way (see README).
+    try { v.disablePictureInPicture = true; } catch (e) { /* ignore */ }
+    try {
+      if (!v.dataset.bloodcloneWired) {
+        v.dataset.bloodcloneWired = '1';
+        v.addEventListener('seeked', function () { pendingSeek = true; });
+        v.addEventListener('enterpictureinpicture', function () {
+          log('WARNING picture-in-picture entered: overlay bypassed while muted audio still applies');
+        });
+      }
+    } catch (e) { /* ignore */ }
     if (overlay) { // stale overlay belongs to the previous player's container
       try { overlay.remove(); } catch (e) { /* ignore */ }
       overlay = null;
@@ -321,6 +437,10 @@
     }
     videoEl = null;
     isActive = false;
+    restoreTextTracks();
+    pendingSeek = false;
+    cachedAd = false;
+    if (mapper) mapper.reset(); // ad offset is per-asset/playback session
     testInterval = null; // old test window is meaningless for a new asset;
     // testCreated stays true: the test interval is created once per page load
     recomputeIntervals();
@@ -359,6 +479,14 @@
     log('init', { href: location.href, assetId: assetId });
     loadIntervals();
     startVideoWatch();
+    // Refresh the ad signal twice a second (mapper boundary error stays
+    // well inside PAD) and re-parent the overlay on fullscreen changes.
+    setInterval(probeAdSignal, 500);
+    try {
+      document.addEventListener('fullscreenchange', function () {
+        if (videoEl) { ensureOverlay(); positionOverlay(); }
+      });
+    } catch (e) { /* ignore */ }
     if (!rafStarted) {
       rafStarted = true;
       requestAnimationFrame(tick);

@@ -1,8 +1,27 @@
 # POC next steps — VidAngel-style filtering (handoff for the next agent)
 
-Status as of 2026-12-28 on branch `poc/vidangel-overlay`. This repo is
+Status as of 2026-12-28 on branch `filtered-streaming`. This repo is
 Syft Watching (Cloudflare Pages kid-safe search). The POC lives under
 `poc/` so the Pages deploy (`public/` + `functions/`) is unaffected.
+
+**Update 2026-12-28 (second session):**
+route decided — desktop extension primary, VM = personal bridge,
+gateway deferred (`poc/DECISION.md`, incl. fail policy + bundled
+intervals rationale). Steps 1–3 advanced offline: `poc/pipeline/`
+(deterministic fail-to-review rules, evaluator, JSONL→asset CLI +
+JS-fragment emitter, stubbed detect adapters; 31 unittests) and
+`poc/extension/` gained `core.js` (pure ad-pod content-time mapper +
+interval/ad-signal logic, 14 node tests), pause-in-interval blackout,
+textTrack hiding, PiP prevention, fullscreen re-parenting. Detection
+since wired: NudeNet classifier (verified installed API, in-memory
+scoring, narrow exposed-label set) + `live_sample.py` CDP sampler
+(frames in RAM only, deleted after scoring; timestamps from
+`currentTime`). First live run (Office S1E1): 58 samples, all rejected,
+0 intervals — clean negative control; statue-art edge case fires at
+0.656 (above auto tier — calibration warning). Still open: verify the
+ad-signal heuristic on a live ad pod, PySceneDetect adapter, verifier
+stage, real labeled calibration set, VM audio (step 4 remainder),
+gateway spike (step 6).
 
 ## What is proven (evidence in repo)
 
@@ -177,6 +196,23 @@ mitmproxy's job, never Blood's).
    no working sound device (virtio-sound has no Windows driver in this
    setup); investigate guest audio capture vs Mac-side audio from the
    same session, or accept muted viewing. Latency budget matters here.
+   - *Update 2026-12-28:* the noVNC remote-desktop restream was tried and
+   **rejected** — the phone needs a playable stream, not remote control.
+   Replacement: Blood-language RFB capture (`poc/blood-stream/`) feeding
+   ffmpeg → rolling HLS (2s segments, last 3 kept) served on the Mac's
+   Tailscale IP, played by a plain `<video>` in iPhone Safari
+   (`poc/windows-guest/host/stream.sh` + `player.html`). **Verified live
+   2026-12-28:** Blood capture (DES auth, pseudo-encoding announcement
+   required by tart, incremental refresh) → advancing playlist over HTTP
+   on the Tailscale IP; `blood check`/`blood test` green (15 tests). A
+   Python prototype of the same pipeline is retained as fallback. Note
+   tart picks a fresh VNC port + password per run — pass both to
+   `stream.sh` (see `poc/blood-stream/README.md`). Broadcast is
+   live-only — segments roll-delete, nothing recorded. Audio still
+   open — viewing is muted. Extension hardening also verified live this
+   session via CDP DOM/state probes only (new build: PiP disabled, test
+   blackout activates/restores); the ad-signal heuristic still awaits a
+   real ad pod to confirm against.
 5. **Architecture decision.** Desktop extension (simplest, Mac-only) vs
    VM restream (phone/TV, fragile private-API tart fork, macOS-27-only)
    vs gateway skip (iPhone-native Safari, CA/proxy setup, skip≠blackout).
@@ -195,6 +231,11 @@ mitmproxy's job, never Blood's).
 
 ## Security / hygiene notes
 
+- **Never record the movie.** No screencast-to-file, no frame grabs for
+  retention, no video files in this repo (audited: none tracked).
+  Live broadcast capture to the owner's own devices over Tailscale
+  (step 4 restream) is fine — frames forwarded in memory, nothing
+  stored. Verification should prefer CDP DOM/state probes over captures.
 - Never commit: Windows ISOs, VM disks/images, tart-home, Chrome
   profiles, SSH keys, password files, recording logs with account data.
   `.gitignore` covers the local artifact dirs; double-check `git status`.
