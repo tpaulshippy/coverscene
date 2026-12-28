@@ -1,0 +1,309 @@
+// skip_engine — the Blood skip-decision core (PLAN.md §8, Phase 1 scaffold).
+//
+// Role: a loopback-only HTTP service on 127.0.0.1:8765 (http.serve binds
+// 127.0.0.1 only) consumed by proxy/addon.py on the Mac. No TLS here —
+// mitmproxy terminates TLS and forwards playlist text to this engine.
+//
+// Fixed contract:
+//   POST /rewrite  JSON req:  {"asset_id": <str|null>, "url": <str>,
+//                              "playlist": "<raw .m3u8 text>",
+//                              "intervals": [{"start": <f64>, "end": <f64>}, ...]}
+//                  JSON res: {"playlist": "<rewritten text>",
+//                             "dropped_segments": <int>,
+//                             "dropped_seconds": <f64>}
+//   GET  /health   ->         {"status": "ok"}
+//
+// A `--filter` CLI mode reads one RewriteRequest JSON from stdin and writes
+// the encoded RewriteResponse to stdout (same pure logic, no socket).
+//
+// Playlist rewriting semantics:
+// - Content time is accumulated from #EXTINF durations in playlist order.
+// - A media segment is an #EXTINF line plus the following URI line (the
+//   immediate next line, when it is not a `#` tag and not blank). If the
+//   segment's half-open [start, end) range overlaps any valid interval
+//   (end > start), both lines are dropped; dropped_seconds gains the
+//   segment duration and dropped_segments increments.
+// - All other lines (#EXTM3U, #EXT-X-VERSION, #EXT-X-TARGETDURATION,
+//   #EXT-X-KEY, #EXT-X-MEDIA-SEQUENCE, #EXT-X-ENDLIST, variant URI lines
+//   in master playlists, blanks) pass through unchanged. A master
+//   playlist (no #EXTINF) therefore comes back unchanged with dropped
+//   0/0.0 — correct, because variant playlists are rewritten individually.
+// - Output lines are joined with "\n"; a trailing newline is preserved
+//   iff the input had one.
+// - Intervals with end <= start are ignored.
+//
+// Known simplifications / TODOs (later phases, not this scaffold):
+// - Per-segment tags between #EXTINF and its URI line (e.g. EXT-X-BYTERANGE
+//   or other per-segment tags) are NOT handled yet: URI association only
+//   looks at the immediate next line, and tags preceding an #EXTINF are
+//   not associated with that segment.
+// - SSAI ad mapping: playlist-time vs content-time mapping through ad pods
+//   (per-session mapping needed once real Peacock playlists are observed).
+// - Rendition lockstep: the proxy must send every variant/audio/subtitle
+//   playlist through this engine so all renditions drop the same segments;
+//   this engine currently rewrites one playlist per call.
+// - asset_id/url are carried for the future timestamp-DB lookup and are
+//   not consulted by the pure rewrite logic yet. Interval padding/merging
+//   and discontinuity bookkeeping also belong to that later rule layer.
+
+namespace skip_engine
+
+@derive(std.Json, Copy)
+pub struct Interval {
+    start: f64,
+    end: f64,
+}
+
+@derive(std.Json)
+pub struct RewriteRequest {
+    asset_id: Option<str>,
+    url: str,
+    playlist: str,
+    intervals: Vec<Interval>,
+}
+
+@derive(std.Json)
+pub struct RewriteResponse {
+    playlist: str,
+    dropped_segments: u64,
+    dropped_seconds: f64,
+}
+
+@derive(std.Json)
+pub struct HealthResponse {
+    status: str,
+}
+
+/// True iff any valid interval (end > start) overlaps [seg_start, seg_end).
+/// Half-open on both ranges: seg_start < iv.end && iv.start < seg_end.
+pub fn overlaps(seg_start: f64, seg_end: f64, intervals: Vec<Interval>) -> bool {
+    for iv in intervals {
+        if iv.end > iv.start && seg_start < iv.end && iv.start < seg_end {
+            return true
+        }
+    }
+    false
+}
+
+/// Duration from an `#EXTINF:<dur>,...` line; 0.0 when unparseable or <= 0.
+fn extinf_duration(line: str) -> f64 {
+    let after_colon: str = ""
+    let seen_colon: bool = false
+    for part in line.split(":") {
+        if seen_colon {
+            after_colon = part.clone()
+            break
+        }
+        seen_colon = true
+    }
+    if after_colon.is_empty() {
+        return 0.0
+    }
+    let duration_text: str = ""
+    for part in after_colon.split(",") {
+        duration_text = part.clone()
+        break
+    }
+    let parsed: f64 = std.num.parse_f64(duration_text.trim()) ?? 0.0
+    if parsed > 0.0 { parsed } else { 0.0 }
+}
+
+/// Pure playlist rewrite: drop every segment overlapping any interval.
+pub fn rewrite_playlist_text(playlist: str, intervals: Vec<Interval>) -> RewriteResponse {
+    let had_trailing_newline: bool = playlist.ends_with("\n")
+    let lines: Vec<str> = playlist.lines()
+    let out: Vec<str> = Vec.new<str>()
+    let cursor: f64 = 0.0
+    let dropped_segments: u64 = 0u64
+    let dropped_seconds: f64 = 0.0
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line: str = lines[i].clone()
+        if line.starts_with("#EXTINF:") {
+            let duration: f64 = extinf_duration(line)
+            let seg_start: f64 = cursor
+            let seg_end: f64 = cursor + duration
+            cursor = seg_end
+            let has_uri: bool = false
+            if i + 1u64 < lines.len() {
+                let next: str = lines[i + 1u64].clone()
+                if !next.starts_with("#") && !next.trim().is_empty() {
+                    has_uri = true
+                }
+            }
+            if overlaps(seg_start, seg_end, intervals) {
+                dropped_segments += 1u64
+                dropped_seconds += duration
+                if has_uri {
+                    i += 1u64
+                }
+            } else {
+                out.push(line.clone())
+                if has_uri {
+                    out.push(lines[i + 1u64].clone())
+                    i += 1u64
+                }
+            }
+        } else {
+            out.push(line.clone())
+        }
+        i += 1u64
+    }
+    let joined: str = std.text.join(out, "\n")
+    if had_trailing_newline {
+        joined.push("\n")
+    }
+    RewriteResponse { playlist: joined, dropped_segments, dropped_seconds }
+}
+
+@derive(http.Api)
+pub service BloodEngine {
+    @http.get(path: "/health")
+    fn health() -> HealthResponse
+
+    @http.post(path: "/rewrite", status: 200)
+    @http.body(req)
+    fn rewrite(req: RewriteRequest) -> RewriteResponse
+}
+
+layer BloodEnginePure: BloodEngine {
+    fn health() -> HealthResponse {
+        HealthResponse { status: "ok" }
+    }
+
+    fn rewrite(req: RewriteRequest) -> RewriteResponse {
+        rewrite_playlist_text(req.playlist, req.intervals)
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad, http.RouteConflict } {
+    provide { std.sys.Host, BloodEnginePure, BloodEngine.Http.App } {
+        let args: Vec<str> = std.os.args()
+        let filter: bool = false
+        for a in args {
+            if a == "--filter" {
+                filter = true
+            }
+        }
+        if filter {
+            let bytes: std.bytes.Bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+            let text: str = bytes.to_str()?
+            let req: RewriteRequest = std.json.decode(text)?
+            let resp: RewriteResponse = rewrite_playlist_text(req.playlist, req.intervals)
+            std.sys.Stdio.write_out(std.json.encode(resp))?
+        } else {
+            http.serve(8765)?
+        }
+    }
+}
+
+// ---- Tests ---------------------------------------------------------------
+
+priv fn sample_playlist() -> str {
+    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.000,\nseg0.ts\n#EXTINF:10.000,\nseg1.ts\n#EXTINF:10.000,\nseg2.ts\n#EXT-X-ENDLIST\n"
+}
+
+priv fn one_interval(start: f64, end: f64) -> Vec<Interval> {
+    let ivs: Vec<Interval> = Vec.new<Interval>()
+    ivs.push(Interval { start, end })
+    ivs
+}
+
+test "no intervals leaves playlist unchanged" {
+    let playlist = sample_playlist()
+    let result = rewrite_playlist_text(playlist, Vec.new<Interval>())
+    assert result.playlist == playlist
+    assert result.dropped_segments == 0u64
+    assert result.dropped_seconds == 0.0
+}
+
+test "middle segment dropped by interval [12,18]" {
+    let result = rewrite_playlist_text(sample_playlist(), one_interval(12.0, 18.0))
+    assert result.dropped_segments == 1u64
+    assert result.dropped_seconds == 10.0
+    assert result.playlist == "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.000,\nseg0.ts\n#EXTINF:10.000,\nseg2.ts\n#EXT-X-ENDLIST\n"
+}
+
+test "half-open boundaries do not drop touching segments" {
+    // Segment [10,20) vs interval [20,30]: not dropped (only seg2 [20,30) drops).
+    let after = rewrite_playlist_text(sample_playlist(), one_interval(20.0, 30.0))
+    assert after.dropped_segments == 1u64
+    assert after.playlist.contains("seg1.ts")
+    assert !after.playlist.contains("seg2.ts")
+    // Segment [10,20) vs interval [0,10]: not dropped (only seg0 [0,10) drops).
+    let before = rewrite_playlist_text(sample_playlist(), one_interval(0.0, 10.0))
+    assert before.dropped_segments == 1u64
+    assert before.playlist.contains("seg1.ts")
+    assert !before.playlist.contains("seg0.ts")
+    // Direct half-open checks on overlaps itself.
+    assert !overlaps(10.0, 20.0, one_interval(20.0, 30.0))
+    assert !overlaps(10.0, 20.0, one_interval(0.0, 10.0))
+    assert overlaps(10.0, 20.0, one_interval(19.0, 30.0))
+}
+
+test "interval [5,15] drops segments overlapped at both edges" {
+    let result = rewrite_playlist_text(sample_playlist(), one_interval(5.0, 15.0))
+    assert result.dropped_segments == 2u64
+    assert result.dropped_seconds == 20.0
+    assert !result.playlist.contains("seg0.ts")
+    assert !result.playlist.contains("seg1.ts")
+    assert result.playlist.contains("seg2.ts")
+}
+
+test "multiple intervals apply and invalid intervals are ignored" {
+    let ivs: Vec<Interval> = Vec.new<Interval>()
+    ivs.push(Interval { start: 12.0, end: 18.0 })
+    ivs.push(Interval { start: 25.0, end: 26.0 })
+    ivs.push(Interval { start: 5.0, end: 5.0 })
+    ivs.push(Interval { start: 30.0, end: 20.0 })
+    let result = rewrite_playlist_text(sample_playlist(), ivs)
+    assert result.dropped_segments == 2u64
+    assert result.dropped_seconds == 20.0
+    assert result.playlist.contains("seg0.ts")
+    assert !result.playlist.contains("seg1.ts")
+    assert !result.playlist.contains("seg2.ts")
+    // Invalid intervals alone never drop anything.
+    let invalid_only = rewrite_playlist_text(sample_playlist(), one_interval(10.0, 10.0))
+    assert invalid_only.dropped_segments == 0u64
+    assert invalid_only.playlist == sample_playlist()
+}
+
+test "master playlist without EXTINF is unchanged" {
+    let master = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\naudio.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1400000,RESOLUTION=1280x720\nvideo.m3u8\n"
+    let result = rewrite_playlist_text(master, one_interval(0.0, 100.0))
+    assert result.playlist == master
+    assert result.dropped_segments == 0u64
+    assert result.dropped_seconds == 0.0
+}
+
+test "KEY header and TARGETDURATION are preserved verbatim" {
+    let key_line = "#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.com/key.bin\",IV=0x00000000000000000000000000000001"
+    let playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n${key_line}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.000,\nseg0.ts\n#EXTINF:10.000,\nseg1.ts\n#EXTINF:10.000,\nseg2.ts\n#EXT-X-ENDLIST\n"
+    let result = rewrite_playlist_text(playlist, one_interval(12.0, 18.0))
+    assert result.dropped_segments == 1u64
+    assert result.dropped_seconds == 10.0
+    assert result.playlist == "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n${key_line}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.000,\nseg0.ts\n#EXTINF:10.000,\nseg2.ts\n#EXT-X-ENDLIST\n"
+}
+
+test "no trailing newline in input stays absent in output" {
+    let playlist = "#EXTM3U\n#EXTINF:10.000,\nseg0.ts\n#EXT-X-ENDLIST"
+    let result = rewrite_playlist_text(playlist, Vec.new<Interval>())
+    assert result.playlist == playlist
+    assert result.dropped_segments == 0u64
+}
+
+test "overlaps is symmetric for valid ranges" {
+    verify.property(seed: 494u64, trials: 200u64) { mut t =>
+        let a: u64 = t.uint_span(0u64, 50u64)
+        let b: u64 = t.uint_span(1u64, 20u64)
+        let c: u64 = t.uint_span(0u64, 50u64)
+        let d: u64 = t.uint_span(1u64, 20u64)
+        let seg_start: f64 = a.to_f64()
+        let seg_end: f64 = seg_start + b.to_f64()
+        let iv_start: f64 = c.to_f64()
+        let iv_end: f64 = iv_start + d.to_f64()
+        let forward: Vec<Interval> = [Interval { start: iv_start, end: iv_end }]
+        let swapped: Vec<Interval> = [Interval { start: seg_start, end: seg_end }]
+        overlaps(seg_start, seg_end, forward) == overlaps(iv_start, iv_end, swapped)
+    }
+}

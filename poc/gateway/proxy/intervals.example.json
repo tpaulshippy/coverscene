@@ -1,0 +1,7 @@
+{
+  "_comment": "FAKE SCAFFOLD EXAMPLE - not real Peacock data. Copy this file to intervals.json next to addon.py, then replace asset_id/intervals with real ones learned from Phase-0 observe logs. The addon ignores unknown keys like this one.",
+  "asset_id": "test",
+  "intervals": [
+    {"start": 10.0, "end": 14.0}
+  ]
+}

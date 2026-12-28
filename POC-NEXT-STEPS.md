@@ -1,0 +1,208 @@
+# POC next steps — VidAngel-style filtering (handoff for the next agent)
+
+Status as of 2026-12-28 on branch `poc/vidangel-overlay`. This repo is
+Syft Watching (Cloudflare Pages kid-safe search). The POC lives under
+`poc/` so the Pages deploy (`public/` + `functions/`) is unaffected.
+
+## What is proven (evidence in repo)
+
+1. **Overlay extension blackout works.** MV3 extension in `poc/extension/`
+   blacks out + mutes the Peacock `<video>` during precomputed intervals.
+   Verified in a Windows guest Chrome via CDP state (`#bloodclone-overlay`
+   display none→block, `video.muted` true→restored) and VNC captures:
+   `poc/windows-guest/evidence/extension-blackout-active.png` (pure black
+   video area) vs `extension-restored.png` (clean frame after).
+2. **A Windows 11 ARM guest on this Mac can play Peacock DRM.**
+   `poc/windows-guest/evidence/oppenheimer-syncopy.png` (feature frame)
+   plus ad frames. Linux guest Chrome fails licensing (second Widevine
+   license request → HTTP 400, every title); Windows passes.
+3. **The Mac can capture the guest display.** tart's
+   `--vnc-experimental` server on the host serves the guest framebuffer;
+   `vncdotool capture` frames are non-black for DRM video (no FairPlay
+   capture blackout on this path, unlike ScreenCaptureKit/ReplayKit).
+
+## Repo map (this branch)
+
+- `extension/` — MV3 overlay extension (the portable piece; works in any
+  desktop Chrome, guest or host). Start here.
+- `windows-guest/host/` — automation used for the proof: `get_iso.py`
+  (Microsoft ISO via their connector API), CDP sign-in/nav scripts
+  (`cdp_login_host.py`, `cdp_nav_host.py`, `cdp_load_ext.py`), `vnc_key.py`
+  (raw RFB key injection), `run-chrome-ext.bat` (guest Chrome launcher),
+  `build_vz_bundle.py` (superseded raw-VZ path, reference only).
+- `windows-guest/vzrunner/` — raw Swift Virtualization runner. Boots and
+  validates but halts at the ISO "press any key" prompt (no public
+  key-injection API). Superseded by tart; kept as reference.
+- `windows-guest/build-tart.sh` — clones+builds the tart fork that works
+  (below), pinned commit, codesigns with `entitlements.plist`.
+- `gateway/` — alternative architecture scaffold: Blood skip-engine
+  (`blood-core/`, loopback `127.0.0.1:8765` contract documented at the top
+  of `main.blood`), mitmproxy addon (`proxy/`, observe/rewrite modes,
+  never-modify DRM guard), status webclient (`webclient/`). The Phase-0
+  spike checklist for it lived in the originating scratch workspace as
+  `SPIKE.md` (questions: does iPhone Safari traffic route through the
+  proxy, playlist shape, asset identification, hand-drop-segment test,
+  SSAI ad mapping). Not yet run against real Peacock traffic.
+- `windows-guest/evidence/` — proof frames (re-capture fresh ones when
+  reproducing; old ones may show account chrome).
+
+## Architecture options (pick one to productize)
+
+| Route | Status | Watch on | Notes |
+|---|---|---|---|
+| Desktop extension (this repo `extension/`) | **Proven in guest; same code on host Chrome** | Mac/desktop browser | Simplest. Needs interval DB + ad-drift handling. PiP/casting bypass. |
+| Windows guest (tart fork) + VNC restream | **Proven playback+capture** | iPhone/TV via restream | Only route that puts a censored picture on a phone. Needs audio solution (see below) + VNC/WebRTC viewer. Private-API tart fork is fragile. |
+| Gateway skip (Blood + mitmproxy, Safari client) | Scaffold only | iPhone Safari | Segment *skip* not blackout; CA+proxy setup on iPhone; SSAI mapping is the hard part. |
+
+Dead ends (do not repeat): Linux guest (license 400); QEMU+HVF Windows
+(boot manager spins at TianoCore logo); raw Swift VZ runner (halts at
+press-any-key); ScreenCaptureKit/ReplayKit on iOS/macOS (read-only taps,
+FairPlay frames black, no write-back); `WKWebView` overlay over the
+Peacock app (no cross-app overlay API on iOS).
+
+## Reproduce the proof
+
+### A. Desktop extension (fastest loop)
+
+1. Chrome → `chrome://extensions` → Developer mode → Load unpacked →
+   select `poc/extension/`.
+2. Open a Peacock playback URL with `?bloodclone-test=1` appended.
+   Within ~10s of playback starting, video should black out + mute for
+   20s, then restore. (Test interval anchors at first *playing* frame.)
+3. Real intervals: edit `poc/extension/intervals.js`
+   (`BLOODCLONE_INTERVALS[assetUuid] = [{start, end}, ...]`, content-time
+   seconds; asset UUID is the UUID path segment in
+   `/watch/playback/vod/_/<uuid>`), reload extension.
+
+### B. Windows guest via tart fork (phone/TV path)
+
+Prereqs: Apple Silicon Mac, Xcode CLT (`swiftc`), tart fork built below.
+All commands run on the Mac host; guest IP comes from `tart ip win11`
+(VZ NAT, host-only bridge network).
+
+```sh
+# 0. Build tart fork from source (pinned commit, codesigned)
+poc/windows-guest/build-tart.sh        # binary: ~/.cache/syft-tart-src/.build/release/tart
+
+# 1. Get Windows 11 ARM64 ISO (tokenized Microsoft API flow; URL never printed)
+python3 poc/windows-guest/host/get_iso.py ~/Win11.iso   # ~8.5 GB, prints SHA256
+
+# 2. Create + run the guest (unattended DISM install, ~12 min)
+export TART_HOME=$PWD/poc/windows-guest/tart-home   # gitignored
+$TART create win11 --from-iso ~/Win11.iso --disk-size 64
+nohup $TART run win11 --vnc-experimental > tart-run.log 2>&1 &
+$TART ip win11   # guest IP on 192.168.64.0/24
+```
+
+Guest hardening — order matters (learned the hard way):
+
+1. SSH in with the fork image's documented default guest login
+   (see upstream blog/README; host-only NAT address, still rotate it).
+2. **First** install your SSH pubkey
+   (`C:\ProgramData\ssh\administrators_authorized_keys`, restrict ACLs),
+   verify key login.
+3. **Then** rotate the password to an *alphanumeric-only* generated one
+   (`net user admin <pwd>`); a symbol-leading generated password silently
+   mismatched once and locked us out (guest had to be recreated).
+   Verify both key and password logins before proceeding.
+4. Install Chrome ARM64: `winget install --id Google.Chrome -e --silent
+   --accept-package-agreements --accept-source-agreements --source winget`
+   (Windows cmd separators are `&`, not `;`).
+
+Browser automation (guest Chrome must run in the interactive session):
+
+```sh
+# Launch Chrome with remote debugging via a scheduled task (/IT) running
+# poc/windows-guest/host/run-chrome-ext.bat copied into the guest, then:
+ssh -N -L 9223:127.0.0.1:9222 admin@<guest-ip> &          # CDP tunnel
+CDP_PORT=9223 python3 poc/windows-guest/host/cdp_load_ext.py 'C:\Users\admin\bloodclone-extension'
+#   (Chrome 159 ignores --load-extension; loadUnpacked needs
+#    --enable-unsafe-extension-debugging, already in the .bat)
+SPIKE_EMAIL_FILE=<secret-file> SPIKE_PASS_FILE=<secret-file> \
+  CDP_PORT=9223 python3 poc/windows-guest/host/cdp_login_host.py --fill
+CDP_PORT=9223 python3 poc/windows-guest/host/cdp_nav_host.py video  # probe: t/muted/overlay
+```
+
+Credentials: never put them in chat, code, or this repo. Use a private
+secret-input mechanism (one-use owner-only files) and pass *paths* via
+env vars as above; scripts read values in-process and never print them.
+Peacock may still throw 2FA/CAPTCHA — that step is the account owner's.
+
+VNC capture/keys (port+password are printed in tart-run.log on start):
+
+```sh
+pip install --user vncdotool
+vncdotool -p <vnc-password> -s 127.0.0.1::<vnc-port> capture /tmp/shot.png
+vncdotool -p <vnc-password> -s 127.0.0.1::<vnc-port> key return   # etc.
+```
+
+### C. Gateway scaffold (`poc/gateway/`)
+
+```sh
+cd poc/gateway/blood-core && blood check && blood test   # Blood toolchain pin in package.blood; run `blood guide` first
+cd ../proxy && BLOODCLONE_MODE=observe mitmdump -s addon.py --listen-port 8080  # Phase-0 data collection
+cd ../webclient && python3 serve.py   # status page on 127.0.0.1:8000
+```
+
+Contract is documented at the top of `blood-core/main.blood`
+(`POST /rewrite`, `GET /health` on 127.0.0.1:8765; TLS termination is
+mitmproxy's job, never Blood's).
+
+## Next steps (prioritized)
+
+1. **Interval DB pipeline (offline, on the Mac).** For a title's exact
+   Peacock asset: PySceneDetect keyframes → cheap local NSFW classifier
+   (NudeNet ONNX/CoreML, low threshold) → verifier on suspicious frames
+   only (local MLX-VLM; TypeSafe Jev is the cloud alternative — typed
+   probabilities but frames leave the machine and vision is experimental)
+   → deterministic rule layer (thresholds, hysteresis, merge, pad;
+   fail-to-review on error) → `[{start,end}]` content-time intervals.
+   Validate precision/recall on a labeled set incl. swimwear, statuary/
+   art, medical, breastfeeding edge cases before trusting any tier.
+   Key intervals by asset UUID; extension reads them from bundled
+   `intervals.js` today — decide distribution (bundled per release vs
+   fetched JSON from a Syft Watching Pages endpoint vs storage sync).
+2. **Ad-pod timeline mapping.** Peacock SSAI ads are stitched into the
+   same `<video>` timeline, so `currentTime` drifts by cumulative ad
+   duration (varies per session/tier). Prototype ignores this; production
+   needs ad-break detection (player DOM/state) and content-time mapping
+   in the single `isIntervalActive(t)` hook. Padding alone will leak.
+3. **Extension hardening.** Verify fullscreen (overlay appends to player
+   container — confirm on real player), disclose PiP/casting bypass,
+   decide fail-open vs fail-black when position is unknown, handle
+   subtitles inside the blackout region, multi-track audio.
+4. **Phone/TV viewing path.** Restream the guest display to iPhone
+   Safari (noVNC/websockify in front of tart's VNC, or WebRTC capture of
+   the VNC frames). **Audio is the open blocker**: VZ Windows guests have
+   no working sound device (virtio-sound has no Windows driver in this
+   setup); investigate guest audio capture vs Mac-side audio from the
+   same session, or accept muted viewing. Latency budget matters here.
+5. **Architecture decision.** Desktop extension (simplest, Mac-only) vs
+   VM restream (phone/TV, fragile private-API tart fork, macOS-27-only)
+   vs gateway skip (iPhone-native Safari, CA/proxy setup, skip≠blackout).
+   Weigh against Syft Watching's router-allowlist model (`README.md`):
+   the extension may ultimately ship as the family browser extension with
+   intervals served from Pages, VM only as a personal/phone bridge.
+6. **Gateway spike (only if route 5 picks it).** Run the Phase-0 gates:
+   iPhone Safari traffic actually proxied (QUIC bypass?), playlist
+   anatomy, asset identification from URLs, hand-drop one segment range
+   cleanly, EXTINF lockstep across variants, SSAI mapping cost.
+7. **Legal/product review before real distribution.** Peacock terms
+   prohibit code insertion/capture/retransmission; personal-use sideload
+   is the current posture (not legal advice). Windows on Apple silicon
+   licensing is also Microsoft-restricted (Parallels-authorized only) —
+   the tart guest is a personal proof, not a distributable appliance.
+
+## Security / hygiene notes
+
+- Never commit: Windows ISOs, VM disks/images, tart-home, Chrome
+  profiles, SSH keys, password files, recording logs with account data.
+  `.gitignore` covers the local artifact dirs; double-check `git status`.
+- Guest VMs live only on the Mac's host-only NAT (192.168.64.0/24).
+  Rotate the tart image's default guest password (pubkey-first, above).
+- Evidence screenshots can contain account UI (profile names, save-
+  password bubbles with the account email). Re-capture clean frames
+  before sharing beyond the family.
+- Secret files from private input expire (~24h); re-request rather than
+  persisting copies. Scripts must keep the "read in-process, never print"
+  property.

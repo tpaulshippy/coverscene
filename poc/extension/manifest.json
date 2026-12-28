@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "BloodClone Overlay",
+  "version": "0.1.0",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.peacocktv.com/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://www.peacocktv.com/*"],
+      "js": ["intervals.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
