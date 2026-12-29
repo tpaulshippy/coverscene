@@ -130,7 +130,7 @@
   <div id="bottombar" class="chrome">
     <div id="seekrow">
       <input id="seekbar" type="range" min="0" max="1000" value="0" aria-label="Seek">
-      <input id="jumptime" type="text" inputmode="numeric" placeholder="23:12" aria-label="Jump to time (minutes:seconds)">
+      <input id="jumptime" type="text" inputmode="numeric" placeholder="mm:ss" aria-label="Jump to time (minutes:seconds)">
       <button id="jumpbtn" type="button">Go</button>
     </div>
     <div id="buttons">
@@ -306,15 +306,30 @@
     }
     setTimeout(refreshState, 3500);
   }
-  seekbar.addEventListener('pointerdown', function () { scrubbing = true; });
-  seekbar.addEventListener('input', function () {
-    var P = posOf(lastState);
-    if (P && P.dur > 0) { doFlash(fmt(P.dur * seekbar.value / 1000), 'right'); }
-  });
-  seekbar.addEventListener('change', function () {
+  // iOS Safari range inputs don't reliably fire 'change' on release;
+  // seek on a debounced 'input' (900ms after last movement) with
+  // 'change' as immediate backup, de-duped by timestamp.
+  var seekTimer = null;
+  var lastSeekAt = 0;
+  function sliderSeek() {
     var P = posOf(lastState);
     scrubbing = false;
-    if (P && P.dur > 0) { doSeekTo(P.dur * seekbar.value / 1000); }
+    if (!P || !(P.dur > 0)) return;
+    if (Date.now() - lastSeekAt < 800) return;
+    lastSeekAt = Date.now();
+    doSeekTo(P.dur * seekbar.value / 1000);
+  }
+  seekbar.addEventListener('pointerdown', function () { scrubbing = true; });
+  seekbar.addEventListener('input', function () {
+    scrubbing = true;
+    var P = posOf(lastState);
+    if (P && P.dur > 0) { doFlash(fmt(P.dur * seekbar.value / 1000), 'right'); }
+    if (seekTimer) clearTimeout(seekTimer);
+    seekTimer = setTimeout(sliderSeek, 900);
+  });
+  seekbar.addEventListener('change', function () {
+    if (seekTimer) { clearTimeout(seekTimer); seekTimer = null; }
+    sliderSeek();
   });
   function parseJump(text) {
     var parts = String(text || '').trim().split(':');
