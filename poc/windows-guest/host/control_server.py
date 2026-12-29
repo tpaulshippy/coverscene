@@ -28,6 +28,7 @@ import json
 import re
 import sys
 import threading
+import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -252,70 +253,95 @@ def _slider_value(nodes):
     return None
 
 
-async def _fetch_ax_clock():
-    async with CDP(page_ws()) as cdp:
-        await cdp.call("Accessibility.enable")
-        await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
-                       x=494, y=300)
-        await asyncio.sleep(0.8)
-        try:
-            await cdp.eval(_HIDE_CHROME_EXPR)
-        except Exception:
-            pass
-        tree = await cdp.call("Accessibility.getFullAXTree")
-        try:
-            await cdp.eval(_HIDE_CHROME_EXPR)
-        except Exception:
-            pass
-    names = [((n.get("name") or {}).get("value", "") or "")
-             for n in tree.get("nodes", [])]
-    return _parse_ax_clock(names, _slider_max(tree.get("nodes", [])),
-                           TRACKER.last_abs,
-                           slider_now=_slider_value(tree.get("nodes", [])))
-
-
 def fetch_ax_clock():
-    try:
-        return asyncio.run(_fetch_ax_clock())
-    except Exception:
-        return None
+    """Legacy AX-clock fetch, now served by the single-flight cache
+    below (_ax_clock_cached -> _ax_clock_now, which pairs the AX
+    sample with its video t_mid). Kept for direct AbsoluteTracker
+    callers/tests that do not go through _enrich; production seeding
+    in _enrich fetches outside TRACKER_LOCK via _ax_clock_cached_info
+    and never reaches this path under the lock."""
+    ax, _t_mid, _t2 = _ax_clock_cached()
+    return ax
+
+
+_AX_WAKE_S = 0.6
+
+
+def _ax_midpoint(s1, s2):
+    """(t_mid, t2) from the STATE samples bracketing an AX fetch."""
+    t1, t2 = s1.get("t"), s2.get("t")
+    t_mid = None
+    if isinstance(t1, (int, float)) and isinstance(t2, (int, float)):
+        t_mid = (float(t1) + float(t2)) / 2.0
+    elif isinstance(t2, (int, float)):
+        t_mid = float(t2)
+    return t_mid, (float(t2) if isinstance(t2, (int, float)) else None)
+
+
+async def _ax_attempt(cdp):
+    """One AX-tree fetch + parse: (ax, slider_now, slider_max)."""
+    tree = await cdp.call("Accessibility.getFullAXTree")
+    nodes = tree.get("nodes", [])
+    names = [((n.get("name") or {}).get("value", "") or "") for n in nodes]
+    # AX time node is remaining time; convert via slider valuemax
+    # (see _parse_ax_clock), choosing candidate closest to tracker.
+    slider_max = _slider_max(nodes)
+    slider_now = _slider_value(nodes)
+    ax = _parse_ax_clock(names, slider_max, TRACKER.last_abs,
+                         slider_now=slider_now)
+    return ax, slider_now, slider_max
 
 
 async def _ax_clock_now():
     """(ax_secs, t_mid, t2) from one CDP session: video t before/after
     an AX-tree fetch, so abs time can be interpolated to the fetch
-    midpoint (playback advances during the ~1-3s tree fetch at 4x)."""
+    midpoint (playback advances during the ~1-3s tree fetch at 4x).
+
+    Wake-only-if-cold (live-probed: warm trees are identical with
+    and without a mouse wake, but cold trees lack the timeline
+    slider entirely): try a warm fetch first -- enables, STATE,
+    tree, no mouse move/sleep/hide evals (the MutationObserver
+    keeps chrome hidden once installed). Accept it only if the
+    timeline slider is present and sane (slider_now/max both
+    present, 0 <= now <= max); _parse_ax_clock alone is NOT
+    sufficient evidence cold, where it returns a bogus most-common
+    candidate. Otherwise fall through to the cold path: mouse
+    wake + settle, hide chrome, re-read STATE, tree, parse, STATE,
+    hide -- and return that attempt's result even if still invalid
+    (negative caching handles Nones)."""
     async with CDP(page_ws()) as cdp:
         await cdp.call("Runtime.enable")
         await cdp.call("Accessibility.enable")
+        s1 = json.loads(await cdp.eval(STATE_EXPR))
+        # NOTE: no try/except around the warm attempt. A raising
+        # fetch almost certainly means CDP is down, so the cold
+        # retry would only double latency and error logging;
+        # propagate to _ax_perform_fetch (None, negative-cached).
+        # Only a successful-but-invalid parse falls through.
+        ax, slider_now, slider_max = await _ax_attempt(cdp)
+        if (slider_now is not None and slider_max is not None
+                and 0 <= slider_now <= slider_max):
+            s2 = json.loads(await cdp.eval(STATE_EXPR))
+            t_mid, t2 = _ax_midpoint(s1, s2)
+            return ax, t_mid, t2
+        # Cold fallback: wake the player chrome, then the original
+        # wake+fetch sequence.
         await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
                        x=494, y=300)
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(_AX_WAKE_S)
         try:
             await cdp.eval(_HIDE_CHROME_EXPR)
         except Exception:
             pass
         s1 = json.loads(await cdp.eval(STATE_EXPR))
-        tree = await cdp.call("Accessibility.getFullAXTree")
-        names = [((n.get("name") or {}).get("value", "") or "")
-                 for n in tree.get("nodes", [])]
-        # AX time node is remaining time; convert via slider valuemax
-        # (see _parse_ax_clock), choosing candidate closest to tracker.
-        ax = _parse_ax_clock(names, _slider_max(tree.get("nodes", [])),
-                             TRACKER.last_abs,
-                             slider_now=_slider_value(tree.get("nodes", [])))
+        ax, _slider_now, _slider_max = await _ax_attempt(cdp)
         s2 = json.loads(await cdp.eval(STATE_EXPR))
         try:
             await cdp.eval(_HIDE_CHROME_EXPR)
         except Exception:
             pass
-        t1, t2 = s1.get("t"), s2.get("t")
-        t_mid = None
-        if isinstance(t1, (int, float)) and isinstance(t2, (int, float)):
-            t_mid = (float(t1) + float(t2)) / 2.0
-        elif isinstance(t2, (int, float)):
-            t_mid = float(t2)
-        return ax, t_mid, (float(t2) if isinstance(t2, (int, float)) else None)
+        t_mid, t2 = _ax_midpoint(s1, s2)
+        return ax, t_mid, t2
 
 
 def _ax_abs(ax, t_mid, t_now):
@@ -326,21 +352,160 @@ def _ax_abs(ax, t_mid, t_now):
 
 
 _AX_CACHE = {"ax": None, "t_mid": None, "t2": None, "wall": 0.0, "prev_ax": None}
+_AX_COND = threading.Condition(threading.Lock())
+_AX_FETCHING = False
+_AX_FETCH_COUNT = 0
+_AX_TTL_S = 8.0
 
 
-def _ax_clock_cached(max_age_s: float = 2.0):
-    import time as _time
+def _ax_snapshot_locked():
+    """(ax, t_mid, t2, age_s|None, fetches, prev_ax); caller holds _AX_COND.
 
-    now = _time.monotonic()
-    if _AX_CACHE["ax"] is not None and now - _AX_CACHE["wall"] < max_age_s:
-        return _AX_CACHE["ax"], _AX_CACHE["t_mid"], _AX_CACHE["t2"]
+    age is seconds since the last fetch ATTEMPT (wall>0), whether
+    that attempt produced a value or not (negative caching: players
+    with no AX clock nodes return None on every fetch, and without
+    a recorded attempt every poll would refetch synchronously).
+    wall==0 means never attempted (or invalidated) -> age None."""
+    ax = _AX_CACHE["ax"]
+    age = None
+    if _AX_CACHE["wall"]:
+        age = time.monotonic() - float(_AX_CACHE["wall"])
+    return (ax, _AX_CACHE["t_mid"], _AX_CACHE["t2"], age,
+            _AX_FETCH_COUNT, _AX_CACHE.get("prev_ax"))
+
+
+def _ax_stats():
+    with _AX_COND:
+        _ax, _t_mid, _t2, age, fetches, _prev = _ax_snapshot_locked()
+        return age, fetches
+
+
+def _ax_perform_fetch():
+    """Run one AX fetch and publish it. The caller must already have
+    set _AX_FETCHING under _AX_COND (single-flight). Never raises;
+    a failed/empty fetch keeps any stale cache value intact."""
+    global _AX_FETCHING, _AX_FETCH_COUNT
+    ax = t_mid = t2 = None
+    logged = False
     try:
         ax, t_mid, t2 = asyncio.run(_ax_clock_now())
-    except Exception:
-        return None, None, None
-    _AX_CACHE["prev_ax"] = _AX_CACHE["ax"]
-    _AX_CACHE.update({"ax": ax, "t_mid": t_mid, "t2": t2, "wall": now})
+    except Exception as exc:
+        print(f"[control] AX clock fetch failed: {exc!r}",
+              file=sys.stderr, flush=True)
+        logged = True
+    wall = time.monotonic()
+    with _AX_COND:
+        _AX_FETCH_COUNT += 1
+        if ax is not None:
+            _AX_CACHE["prev_ax"] = _AX_CACHE["ax"]
+            _AX_CACHE.update({"ax": ax, "t_mid": t_mid, "t2": t2,
+                              "wall": wall})
+        else:
+            # Negative caching: record the attempt time even though
+            # no value came back (any stale positive value is kept),
+            # so callers serve this entry for the TTL instead of
+            # refetching synchronously on every poll.
+            _AX_CACHE["wall"] = wall
+        _AX_FETCHING = False
+        _AX_COND.notify_all()
+    if ax is None and not logged:
+        # One concise line per actual fetch, never per request.
+        print("[control] AX clock fetch returned no AX value; "
+              "negative-cached for TTL", file=sys.stderr, flush=True)
     return ax, t_mid, t2
+
+
+def _ax_background_refresh():
+    global _AX_FETCHING
+    try:
+        _ax_perform_fetch()
+    except Exception as exc:  # _ax_perform_fetch already swallows fetch errors
+        print(f"[control] AX background refresh failed: {exc!r}",
+              file=sys.stderr, flush=True)
+        with _AX_COND:
+            _AX_FETCHING = False
+            _AX_COND.notify_all()
+
+
+def _ax_kick_background_locked():
+    """Start the single background refresh; caller holds _AX_COND."""
+    global _AX_FETCHING
+    if _AX_FETCHING:
+        return False
+    _AX_FETCHING = True
+    threading.Thread(target=_ax_background_refresh, daemon=True,
+                     name="ax-refresh").start()
+    return True
+
+
+def _ax_clock_cached_info(max_age_s: float = _AX_TTL_S):
+    """(ax, t_mid, t2, fresh, age_s|None, fetches, prev_ax).
+
+    Single-flight + stale-while-revalidate, with negative caching:
+    an entry exists once any fetch has been ATTEMPTED (wall>0),
+    even if it returned None (e.g. Peacock has no AX clock nodes).
+    A fresh entry (age < max_age_s, value or None) is returned
+    as-is with fresh=True; a stale entry is returned immediately
+    (fresh=False) while one background daemon refresh retries.
+    Only the very first attempt (wall==0) may fetch synchronously
+    -- one leader fetches while waiters share its result; waiters
+    waking from a failed shared fetch see the negative entry
+    (age now small) and return it instead of re-leading, so a
+    failing AX clock can never serialize into a per-request queue."""
+    global _AX_FETCHING
+    with _AX_COND:
+        ax, t_mid, t2, age, fetches, prev_ax = _ax_snapshot_locked()
+        if age is not None:
+            if age < max_age_s:
+                return ax, t_mid, t2, True, age, fetches, prev_ax
+            _ax_kick_background_locked()
+            return ax, t_mid, t2, False, age, fetches, prev_ax
+        if _AX_FETCHING:
+            deadline = time.monotonic() + 30
+            while _AX_FETCHING:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                _AX_COND.wait(timeout=min(remaining, 5.0))
+            ax, t_mid, t2, age, fetches, prev_ax = _ax_snapshot_locked()
+            fresh = age is not None and age < max_age_s
+            return ax, t_mid, t2, fresh, age, fetches, prev_ax
+        _AX_FETCHING = True
+    _ax_perform_fetch()
+    with _AX_COND:
+        ax, t_mid, t2, age, fetches, prev_ax = _ax_snapshot_locked()
+        fresh = age is not None and age < max_age_s
+        return ax, t_mid, t2, fresh, age, fetches, prev_ax
+
+
+def _ax_clock_cached(max_age_s: float = _AX_TTL_S):
+    ax, t_mid, t2, _fresh, _age, _fetches, _prev = _ax_clock_cached_info(
+        max_age_s)
+    return ax, t_mid, t2
+
+
+_AX_EP_UNSET = object()
+_LAST_EP_NUM = {"value": _AX_EP_UNSET}
+
+
+def _ax_invalidate_negative():
+    """Clear a negative (failed/empty) AX entry back to never-
+    attempted (wall=0), so the next caller retries a fetch
+    immediately. Positive entries are left untouched (their cached
+    value stays valid within the TTL). Called only on observed
+    episode changes (see _enrich) and successful episode gotos --
+    never per poll -- so switching e.g. Peacock -> Disney does not
+    sit unanchored for a full TTL behind Peacock's negative entry."""
+    with _AX_COND:
+        if _AX_CACHE["ax"] is None and _AX_CACHE["wall"]:
+            _AX_CACHE.update({"ax": None, "t_mid": None, "t2": None,
+                              "wall": 0.0, "prev_ax": None})
+
+
+# Sentinel for AbsoluteTracker.update(ax_seed=...): omitted means the
+# legacy direct-call behaviour (see update()); _enrich always passes
+# an explicit seed (None to defer, or a fetched sample).
+_AX_SEED_FROM_FETCH = object()
 
 
 class AbsoluteTracker:
@@ -366,6 +531,12 @@ class AbsoluteTracker:
         self.chunk_index = 0
         self.last_t = None
         self.last_abs = None
+        self._generation = 0
+        self.needs_seed = False
+        self._seed_t = None
+        self._seed_ep_num = None
+        self._seed_chunk_index = None
+        self._seed_generation = None
 
     def _reset(self, ep_num):
         self.ep_num = ep_num
@@ -375,6 +546,12 @@ class AbsoluteTracker:
         self.chunk_index = 0
         self.last_t = None
         self.last_abs = None
+        self._generation += 1
+        self.needs_seed = False
+        self._seed_t = None
+        self._seed_ep_num = None
+        self._seed_chunk_index = None
+        self._seed_generation = None
 
     @staticmethod
     def _provisional_ad(chunk) -> bool:
@@ -399,8 +576,53 @@ class AbsoluteTracker:
         if not is_ad:
             self.offset += float(length)
 
-    def update(self, state):
-        """Feed one state sample; return (abs_t|None, in_ad)."""
+    def _clear_pending_seed(self):
+        self.needs_seed = False
+        self._seed_t = None
+        self._seed_ep_num = None
+        self._seed_chunk_index = None
+        self._seed_generation = None
+
+    def pending_seed(self):
+        """Snapshot of a deferred seed request (see update), or None."""
+        if not self.needs_seed:
+            return None
+        return {"t": self._seed_t, "ep_num": self._seed_ep_num,
+                "chunk_index": self._seed_chunk_index,
+                "generation": self._seed_generation}
+
+    def seed_from_ax(self, ax_abs, seed_t, ep_num, chunk_index, generation):
+        """Anchor from an AX sample fetched OUTSIDE TRACKER_LOCK.
+
+        ax_abs is the AX presentation position interpolated to
+        seed_t (the video t of the sample that requested the seed),
+        so offset = ax_abs - seed_t. Caller holds TRACKER_LOCK.
+        No-ops (False) if another thread already anchored, or the
+        episode/chunk/generation moved on while the fetch ran."""
+        if self.anchored or ax_abs is None or seed_t is None:
+            return False
+        if ep_num != self.ep_num or generation != self._generation:
+            return False
+        if self.chunk is None or self.chunk["index"] != chunk_index:
+            return False
+        self.offset = float(ax_abs) - float(seed_t)
+        self.anchored = True
+        self._clear_pending_seed()
+        self.last_abs = float(ax_abs)
+        return True
+
+    def update(self, state, ax_seed=_AX_SEED_FROM_FETCH):
+        """Feed one state sample; return (abs_t|None, in_ad).
+
+        ax_seed controls seeding an unanchored tracker:
+          omitted (legacy direct calls/tests only, NOT under
+            TRACKER_LOCK): fetch via fetch_ax_clock() inline;
+          None: defer -- set needs_seed/pending_seed() and let the
+            caller fetch outside the lock, then seed_from_ax();
+          a fetched (ax, t_mid, t2) tuple or a plain abs-at-t
+            number: seed from it, interpolating the tuple to t.
+        Production (_enrich) always passes an explicit ax_seed, so
+        no AX fetch ever runs inside update() under TRACKER_LOCK."""
         ep = episode_for_url(state.get("url"))
         ep_num = ep["num"] if ep else None
         if ep_num != self.ep_num:
@@ -408,6 +630,7 @@ class AbsoluteTracker:
         t = state.get("t")
         dur = state.get("dur")
         if not isinstance(t, (int, float)):
+            self._clear_pending_seed()
             return self.last_abs, False
         t = float(t)
         dur = float(dur) if isinstance(dur, (int, float)) else None
@@ -454,6 +677,7 @@ class AbsoluteTracker:
                 chunk["samples"] += 1
         self.last_t = t
         if self._provisional_ad(self.chunk):
+            self._clear_pending_seed()
             return self.last_abs, True
         if not self.anchored:
             # Seed only from a definitively-content chunk (duration
@@ -461,15 +685,43 @@ class AbsoluteTracker:
             # chunk would bake the ad's local t into the offset.
             chunk = self.chunk
             if (chunk["dur_max"] is not None and chunk["dur_max"] > 240):
-                ax = fetch_ax_clock()
-                if ax is not None:
-                    # Offset may be slightly negative right after a preload
-                    # swap (chunk-local t leads presentation by ~20s);
-                    # that is correct, not an error.
-                    self.offset = ax - t
-                    self.anchored = True
+                if ax_seed is _AX_SEED_FROM_FETCH:
+                    # Legacy direct-call compat (tests/tools, never
+                    # under TRACKER_LOCK): fetch_ax_clock() now
+                    # routes through the single-flight AX cache.
+                    ax = fetch_ax_clock()
+                    if ax is not None:
+                        # Offset may be slightly negative right after a
+                        # preload swap (chunk-local t leads presentation
+                        # by ~20s); that is correct, not an error.
+                        self.offset = ax - t
+                        self.anchored = True
+                elif ax_seed is not None:
+                    # Caller fetched outside the lock and supplied the
+                    # sample: a (ax, t_mid, t2) tuple is interpolated
+                    # to t; a plain number is already abs-at-t.
+                    if isinstance(ax_seed, (tuple, list)):
+                        ax_abs = _ax_abs(ax_seed[0],
+                                         ax_seed[1] if len(ax_seed) > 1
+                                         else None, t)
+                        if ax_abs is None and ax_seed[0] is not None:
+                            ax_abs = float(ax_seed[0])
+                    else:
+                        ax_abs = float(ax_seed)
+                    if ax_abs is not None:
+                        self.offset = ax_abs - t
+                        self.anchored = True
+                else:
+                    # Deferred seeding (_enrich): record what to seed
+                    # from and let the caller fetch outside the lock.
+                    self.needs_seed = True
+                    self._seed_t = t
+                    self._seed_ep_num = ep_num
+                    self._seed_chunk_index = chunk["index"]
+                    self._seed_generation = self._generation
             if not self.anchored:
                 return None, False
+        self._clear_pending_seed()
         abs_t = self.offset + t
         self.last_abs = abs_t
         return abs_t, False
@@ -542,10 +794,41 @@ def _enrich(state):
     if ep:
         state["runtime_s"] = ep["runtime_s"]
     state["desired_rate"] = DESIRED_RATE
+    # Episode change invalidates a negative AX entry (see
+    # _ax_invalidate_negative); unchanged episodes never clear it.
+    ep_num = ep["num"] if ep else None
+    if (_LAST_EP_NUM["value"] is not _AX_EP_UNSET
+            and ep_num != _LAST_EP_NUM["value"]):
+        _ax_invalidate_negative()
+    _LAST_EP_NUM["value"] = ep_num
+    seed_info = None
     with TRACKER_LOCK:
-        abs_t, in_ad = TRACKER.update(state)
+        # Deferred seeding: update() never fetches AX under the lock.
+        abs_t, in_ad = TRACKER.update(state, ax_seed=None)
+        if TRACKER.needs_seed:
+            seed_info = TRACKER.pending_seed()
+    if seed_info is not None:
+        # Fetch outside TRACKER_LOCK via the single-flight/cache path
+        # (cold: one shared synchronous fetch; stale: served at once
+        # with a background refresh). Pair the AX sample with its
+        # t_mid so the seed offset interpolates to this sample's t.
+        ax, t_mid, _t2, _fresh, _age, _fetches, _prev = (
+            _ax_clock_cached_info())
+        ax_abs = _ax_abs(ax, t_mid, seed_info["t"])
+        if ax_abs is None and ax is not None:
+            ax_abs = float(ax)
+        if ax_abs is not None:
+            with TRACKER_LOCK:
+                if TRACKER.seed_from_ax(ax_abs, seed_info["t"],
+                                        seed_info["ep_num"],
+                                        seed_info["chunk_index"],
+                                        seed_info["generation"]):
+                    abs_t = ax_abs
     state["abs_t"] = abs_t
     state["in_ad"] = in_ad
+    ax_age, ax_fetches = _ax_stats()
+    state["ax_age_s"] = ax_age
+    state["ax_fetches"] = ax_fetches
     _maybe_unstick(state)
     return state
 
@@ -579,6 +862,61 @@ async def eval_js(expr):
         return await cdp.eval(expr)
 
 
+_PAGE_WS_CACHE = {"url": None}
+_PAGE_WS_LOCK = threading.Lock()
+
+
+def _page_ws_cached(force=False):
+    """Cached page_ws() result (skips the /json/list round-trip per
+    request). Rediscovery happens only on force or after
+    _invalidate_page_ws_cache() (connect failure in the combined
+    action+state path below)."""
+    if not force:
+        with _PAGE_WS_LOCK:
+            if _PAGE_WS_CACHE["url"]:
+                return _PAGE_WS_CACHE["url"]
+    url = page_ws()
+    with _PAGE_WS_LOCK:
+        _PAGE_WS_CACHE["url"] = url
+    return url
+
+
+def _invalidate_page_ws_cache(expected=None):
+    with _PAGE_WS_LOCK:
+        if expected is None or _PAGE_WS_CACHE["url"] == expected:
+            _PAGE_WS_CACHE["url"] = None
+
+
+async def _cdp_action_and_state(action_expr=None):
+    """One CDP session for handle(): Runtime.enable, optional action
+    eval, then STATE_EXPR eval; returns the STATE_EXPR JSON string.
+
+    The page target URL is cached module-level; only a CONNECT
+    failure (__aenter__) invalidates it and rediscovers once.
+    Failures after connecting never retry, so an action (e.g.
+    toggle) can never execute twice."""
+    url = _page_ws_cached()
+    cdp = CDP(url)
+    try:
+        entered = await cdp.__aenter__()
+    except Exception:
+        _invalidate_page_ws_cache(url)
+        cdp = CDP(_page_ws_cached())
+        entered = await cdp.__aenter__()
+    if entered is not None:
+        cdp = entered
+    try:
+        await cdp.call("Runtime.enable")
+        if action_expr is not None:
+            await cdp.eval(action_expr)
+        return await cdp.eval(STATE_EXPR)
+    finally:
+        try:
+            await cdp.__aexit__(None, None, None)
+        except Exception:
+            pass
+
+
 async def _goto_and_apply(uuid):
     async with CDP(page_ws()) as cdp:
         await cdp.call("Page.enable")
@@ -593,8 +931,8 @@ async def _goto_and_apply(uuid):
         # Wait for the URL to actually switch first (the old page's video
         # still reports t/dur during navigation -- breaking on that makes
         # prev/next a no-op that just re-applies rate to the old episode).
-        for _ in range(30):
-            await asyncio.sleep(1)
+        for _ in range(150):
+            await asyncio.sleep(0.2)
             state = json.loads(await cdp.eval(STATE_EXPR))
             if uuid not in (state.get("url") or ""):
                 continue
@@ -640,6 +978,7 @@ def _handle_episode(params):
         state = asyncio.run(_goto_and_apply(EPISODES[target][0]))
     except Exception as exc:
         return 502, {"ok": False, "action": "episode", "error": repr(exc)}
+    _ax_invalidate_negative()  # successful goto: retry AX immediately
     return 200, {"ok": True, "action": "episode", **_enrich(state)}
 
 
@@ -966,25 +1305,41 @@ def handle(action, params):
         if expr is None:
             return 404, {"error": "unknown action", "action": action}
     try:
-        out = asyncio.run(eval_js(expr))
-        if action != "state":
-            out = asyncio.run(eval_js(STATE_EXPR))
+        # One CDP session: action eval (unless state) + STATE eval.
+        out = asyncio.run(_cdp_action_and_state(
+            None if action == "state" else expr))
         state = json.loads(out)
         enriched = _enrich(state)
         if action == "state":
             # Accurate presentation clock straight from the player (AX
             # time node), interpolated to the fetched video position.
             # Tracker estimate remains the fallback when AX is absent.
-            ax, t_mid, t2 = _ax_clock_cached()
+            # The AX-comparison in_ad evidence applies only to a
+            # fresh (within-TTL / just-fetched) sample; a stale-served
+            # sample keeps the tracker _enrich result above. Even
+            # fresh, AX evidence is one-directional: presentation
+            # unchanged across fetches while chunk t advanced is
+            # strong evidence FOR an ad, but a fresh sample has
+            # t ~= t_mid by construction, so a small |t - t_mid| is
+            # no evidence about ads at all. Only ever ADD evidence
+            # here -- never let a fresh sample clear a tracker True
+            # (doing so made in_ad flicker at every refresh).
+            _ax_t0 = time.monotonic()
+            ax, t_mid, t2, ax_fresh, ax_age, ax_fetches, prev_ax = (
+                _ax_clock_cached_info())
+            enriched["ax_ms"] = int((time.monotonic() - _ax_t0) * 1000)
+            enriched["ax_age_s"] = ax_age
+            enriched["ax_fetches"] = ax_fetches
             abs_ax = _ax_abs(ax, t_mid, state.get("t"))
             if abs_ax is not None:
                 enriched["abs_t"] = abs_ax
-                prev_ax = _AX_CACHE.get("prev_ax")
-                enriched["in_ad"] = bool(
-                    prev_ax is not None and ax == prev_ax
-                    and isinstance(state.get("t"), (int, float))
-                    and isinstance(t_mid, (int, float))
-                    and abs(float(state["t"]) - float(t_mid)) > 2)
+                if ax_fresh:
+                    strong_evidence = bool(
+                        prev_ax is not None and ax == prev_ax
+                        and isinstance(state.get("t"), (int, float))
+                        and isinstance(t_mid, (int, float))
+                        and abs(float(state["t"]) - float(t_mid)) > 2)
+                    enriched["in_ad"] = bool(enriched.get("in_ad")) or strong_evidence
         return 200, {"ok": True, "action": action, **enriched}
     except Exception as exc:  # CDP tunnel down etc -- report, never crash server
         return 502, {"ok": False, "action": action, "error": repr(exc)}
@@ -1004,9 +1359,23 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self):
         parsed = urlparse(self.path)
         action = parsed.path.strip("/").split("/")[0] or "state"
+        _t0 = time.monotonic()
         code, payload = handle(action, parse_qs(parsed.query))
+        _ms = int((time.monotonic() - _t0) * 1000)
         self._reply(code, payload)
-        print(f"[control] {self.command} {self.path} -> {code}", file=sys.stderr, flush=True)
+        if action == "state" and isinstance(payload, dict):
+            _extra = f" {_ms}ms"
+            if payload.get("ax_ms") is not None:
+                _extra += f" ax_ms={payload['ax_ms']}"
+            if payload.get("ax_fetches") is not None:
+                _extra += f" ax_fetches={payload['ax_fetches']}"
+            if payload.get("ax_age_s") is not None:
+                _extra += f" ax_age_s={payload['ax_age_s']:.1f}"
+            print(f"[control] {self.command} {self.path} -> {code}{_extra}",
+                  file=sys.stderr, flush=True)
+        else:
+            print(f"[control] {self.command} {self.path} -> {code}",
+                  file=sys.stderr, flush=True)
 
     def do_GET(self):
         self._dispatch()
@@ -1029,7 +1398,14 @@ def main():
     ap.add_argument("--bind", required=True, help="address to bind (Tailscale IPv4)")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
-    server = ThreadingHTTPServer((args.bind, args.port), Handler)
+    # Larger listen backlog than socketserver's default (5): the
+    # player polls /state concurrently with action requests, and a
+    # burst of simultaneous connects otherwise resets clients
+    # (observed live: 1 of 12 burst requests dropped).
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 64
+
+    server = Server((args.bind, args.port), Handler)
     print(f"[control] listening http://{args.bind}:{args.port}/ (tailnet only)",
           file=sys.stderr, flush=True)
     server.serve_forever()

@@ -43,8 +43,22 @@
      even when chrome is toggled off by tapping the video. */
   #stage.ui-hidden #bottombar, #stage.ui-hidden #epbar { opacity: 1; pointer-events: auto; }
   .title { font-weight: 600; font-size: 16px; text-shadow: 0 1px 4px #000; }
-  .live { background: #c00; border-radius: 4px; padding: 1px 6px;
-          font-size: 11px; font-weight: 700; letter-spacing: .5px; }
+  /* Stream connection dot (replaces the old static LIVE badge):
+     yellow while connecting, green while playing, red on error.
+     Fixed 10px with no text, so the .toprow layout (title / spacer /
+     status) never shifts when the state changes. */
+  .conn-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%;
+              pointer-events: none;
+              box-shadow: 0 1px 4px #000, 0 0 0 2px rgba(0,0,0,.35); }
+  .conn-dot.connected { background: #34c759;
+              box-shadow: 0 1px 4px #000, 0 0 6px rgba(52,199,89,.75); }
+  .conn-dot.connecting { background: #fc0;
+              animation: conn-pulse 1.2s ease-in-out infinite; }
+  .conn-dot.disconnected { background: #ff3b30; }
+  @keyframes conn-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) {
+    .conn-dot.connecting { animation: none; }
+  }
   .spacer { flex: 1; }
   #status { font-size: 15px; font-weight: 600; opacity: .95; font-variant-numeric: tabular-nums;
             font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000; }
@@ -106,7 +120,7 @@
   <div id="topbar" class="chrome">
    <div class="toprow">
     <span class="title" id="showTitle">Syft Watching</span>
-    <span class="live">LIVE</span>
+    <span class="conn-dot connecting" id="connDot" role="status" aria-label="Connecting" title="Connecting"></span>
     <span class="spacer"></span>
     <span id="status"></span>
    </div>
@@ -148,6 +162,21 @@
   var toggleBtn = document.getElementById('toggle');
   var titleEl = document.getElementById('showTitle');
   var epbar = document.getElementById('epbar');
+  var connDot = document.getElementById('connDot');
+  // Stream connection dot: yellow until the video actually plays,
+  // green on 'playing', red on 'error' (the reconnect load() 3s later
+  // flips it back to yellow). The /state poll deliberately does not
+  // drive the dot -- the status text already reports "control
+  // offline" separately, and a playing stream is connected even if
+  // control has never answered.
+  var CONN_LABELS = { connected: 'Connected', connecting: 'Connecting', disconnected: 'Disconnected' };
+  function setConnState(state) {
+    if (!connDot || !CONN_LABELS[state]) return;
+    connDot.className = 'conn-dot ' + state;
+    connDot.setAttribute('aria-label', CONN_LABELS[state]);
+    connDot.title = CONN_LABELS[state];
+  }
+  setConnState('connecting');
   function showMsg(t) { msg.textContent = t; msg.style.display = ''; }
   function hideMsg() { msg.style.display = 'none'; }
   var prevEpBtn = document.getElementById('prevEp');
@@ -159,6 +188,12 @@
   var jumpBtn = document.getElementById('jumpbtn');
   var lastState = null;
   var scrubbing = false;
+  var stateInFlight = false;
+  // Anchor for clock extrapolation between /state polls: the last
+  // posOf() sample {pos, dur, mode} plus paused/rate and the wall
+  // time it was received, so renderClock() can advance the DISPLAYED
+  // position smoothly (250ms tick) while polls land every 3s.
+  var clockAnchor = null;
   // Display position/duration in the clock the viewer sees: Disney+
   // presentation (abs_t), else Peacock presentation from the slider
   // (pres_now/pres_max), else raw asset t/dur. Seeking follows the
@@ -173,6 +208,57 @@
     if (st.episode && st.abs_t != null) return { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
     if (st.pres_now != null) return { pos: st.pres_now, dur: st.pres_max, mode: 'pres' };
     return { pos: st.t, dur: st.dur, mode: 'asset' };
+  }
+  // Pure clock extrapolation: advance a posOf() position by the
+  // elapsed wall time at the sample's playback rate (0 when paused
+  // or in_ad -- during a Disney+ ad pod the presentation clock is
+  // frozen while the element t advances, so it must not advance
+  // here either), clamped to [0, dur]. Returns null when pos/dur
+  // are unusable, so callers fall back to the un-extrapolated
+  // display. Extrapolates whichever clock posOf returned
+  // (skip/pres/asset) -- it does not invent a new clock.
+  function extrapolatePos(pos, dur, paused, rate, dtMs, inAd) {
+    if (pos == null || !isFinite(pos)) return null;
+    if (!(dur > 0) || !isFinite(dur)) return null;
+    var dt = (dtMs || 0) / 1000;
+    if (!isFinite(dt) || dt < 0) dt = 0;
+    var r = (typeof rate === 'number' && isFinite(rate) && rate > 0) ? rate : 1;
+    var p = (paused || inAd) ? pos : pos + r * dt;
+    if (p < 0) p = 0;
+    if (p > dur) p = dur;
+    return p;
+  }
+  function clockPosAt(anchor, nowMs) {
+    if (!anchor) return null;
+    var p = extrapolatePos(anchor.pos, anchor.dur, anchor.paused,
+                           anchor.rate, nowMs - anchor.at, anchor.inAd);
+    if (p == null) return null;
+    return { pos: p, dur: anchor.dur, mode: anchor.mode };
+  }
+  // Effective guest playback rate for extrapolation: the rate the
+  // guest element actually reported, else the server's desired rate.
+  function sampleRate(st) {
+    if (st && typeof st.rate === 'number' && isFinite(st.rate) && st.rate > 0) return st.rate;
+    if (st && typeof st.desired_rate === 'number' && isFinite(st.desired_rate) && st.desired_rate > 0) return st.desired_rate;
+    return 1;
+  }
+  // 250ms render tick: advance the displayed clock/seekbar from the
+  // last /state anchor. While scrubbing, return immediately (touch
+  // neither msg nor seekbar) so the scrub target time shown by the
+  // seekbar 'input' handler's doFlash is not overwritten. Stops
+  // extrapolating an anchor older than 15s (control offline -- the
+  // catch path also clears the anchor) and does nothing until a
+  // valid sample has been anchored.
+  function renderClock() {
+    if (scrubbing) return;
+    if (!clockAnchor) return;
+    var now = Date.now();
+    if (now - clockAnchor.at > 15000) return;
+    var P = clockPosAt(clockAnchor, now);
+    if (!P || P.pos == null || !(P.dur > 0)) return;
+    msg.textContent = fmt(P.pos) + ' / ' + fmt(P.dur) + (lastState && lastState.in_ad ? ' · AD' : '');
+    msg.style.display = '';
+    seekbar.value = String(Math.round(1000 * Math.min(1, Math.max(0, P.pos / P.dur))));
   }
   // Guest tab titles are "<Show> | Disney+" / "<Show> - Peacock" etc.;
   // show just the show name. Falls back to the generic label until the
@@ -206,11 +292,13 @@
   }
 
   function load() {
+    setConnState('connecting');
     v.src = 'hls/index.m3u8?t=' + Date.now();
     v.play().catch(function () { /* tap video if autoplay is refused */ });
   }
-  v.addEventListener('playing', function () { v.style.opacity = ''; refreshState(); showChrome(); });
+  v.addEventListener('playing', function () { setConnState('connected'); v.style.opacity = ''; refreshState(); showChrome(); });
   v.addEventListener('error', function () {
+    setConnState('disconnected');
     showMsg('stream interrupted — reconnecting…');
     setTimeout(load, 3000);
   });
@@ -229,6 +317,8 @@
     } catch (e) { /* not buffered yet */ }
   }
   function refreshState() {
+    if (stateInFlight) return; // don't stack polls behind a slow /state
+    stateInFlight = true;
     fetch(CONTROL + '/state').then(function (r) { return r.json(); }).then(function (st) {
       if (st.ok === false) throw new Error('control offline');
       if (st.title) {
@@ -241,6 +331,15 @@
       lastState = st;
       toggleBtn.textContent = st.paused ? '▶ Play' : '⏸ Pause';
       var P = posOf(st);
+      // Re-anchor clock extrapolation on every fresh sample; an
+      // unusable pos/dur clears the anchor (renderClock no-ops).
+      if (P && P.pos != null && P.dur > 0) {
+        clockAnchor = { pos: P.pos, dur: P.dur, mode: P.mode,
+                        paused: !!st.paused, inAd: !!st.in_ad,
+                        rate: sampleRate(st), at: Date.now() };
+      } else {
+        clockAnchor = null;
+      }
       // NOTE: #epbar carries inline display:flex !important -- on the
       // owner's iPhone/Brave an external stylesheet suppresses #epbar
       // (0x0 rect despite display:flex in this file). Do not remove
@@ -272,8 +371,10 @@
       }
       lastGuestPaused = st.paused;
     }).catch(function () {
+      clockAnchor = null; // renderClock must not overwrite the offline msg
       showMsg('stream ok · control offline');
-    });
+    }).then(function () { stateInFlight = false; },
+            function () { stateInFlight = false; });
   }
   function act(path) {
     var isSeek = path.indexOf('/skip') === 0 || path.indexOf('/episode') === 0
@@ -362,7 +463,12 @@
 
   document.getElementById('back').addEventListener('click', function () { act('/skip?delta=-10'); doFlash('⏪ 10s', 'left'); });
   document.getElementById('fwd').addEventListener('click', function () { act('/skip?delta=10'); doFlash('10s ⏩', 'right'); });
-  toggleBtn.addEventListener('click', function () { act('/toggle'); });
+  toggleBtn.addEventListener('click', function () {
+    // Optimistic label flip from the current label; the /state
+    // response (400ms after the action lands) re-anchors the truth.
+    toggleBtn.textContent = (toggleBtn.textContent.indexOf('▶') === 0) ? '⏸ Pause' : '▶ Play';
+    act('/toggle');
+  });
   document.getElementById('fsbtn').addEventListener('click', function () {
     // iPhone Safari/Brave have no element Fullscreen API -- the only true
     // fullscreen there is the native <video> one (webkitEnterFullscreen),
@@ -428,6 +534,7 @@
   refreshState();
   showChrome();
   setInterval(refreshState, 3000);
+  setInterval(renderClock, 250);
   // Re-assert chosen speed: Disney+ resets playbackRate to 1 at every
   // segment (ad pod / content chunk) transition, so the guest rate
   // would otherwise drop mid-episode. Harmless while paused.
