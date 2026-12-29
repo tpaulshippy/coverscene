@@ -46,7 +46,7 @@
   .live { background: #c00; border-radius: 4px; padding: 1px 6px;
           font-size: 11px; font-weight: 700; letter-spacing: .5px; }
   .spacer { flex: 1; }
-  #status { font-size: 15px; font-weight: 600; opacity: .95; display: none;
+  #status { font-size: 15px; font-weight: 600; opacity: .95; font-variant-numeric: tabular-nums;
             font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000; }
   #buttons { display: flex; gap: 10px; align-items: center; }
   #buttons button { min-width: 56px; min-height: 52px; padding: 0 14px;
@@ -241,7 +241,10 @@
       // owner's iPhone/Brave an external stylesheet suppresses #epbar
       // (0x0 rect despite display:flex in this file). Do not remove
       // the inline style; it is what keeps the timing bar visible.
-      hideMsg();
+      if (P && P.pos != null) {
+        msg.textContent = fmt(P.pos) + ' / ' + fmt(P.dur) + (st.in_ad ? ' · AD' : '');
+        msg.style.display = '';
+      }
       if (!scrubbing && P && P.dur > 0 && P.pos != null) {
         seekbar.value = String(Math.round(1000 * Math.min(1, Math.max(0, P.pos / P.dur))));
       }
