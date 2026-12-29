@@ -36,22 +36,34 @@ globalThis.BLOODCLONE_INTERVALS = {
   // dur 11018.8 vs presentation dur 10824; measured offset ~195 at
   // asset 1550, ~192 at asset 4519), so exposure is content-time
   // ~[1478, 1482] -- at/just past this clip's BluRay end (1479).
-  // Part 2 end extended 1479 -> 1486 to cover the measured exposure
+  // Part 2 end extended 1479 -> 1492 to cover the measured exposure
   // plus offset uncertainty (~+/-4s; content.js adds +/-1.0s PAD).
+  // Mapper verified live 2026-12-29: extension seeds presentation
+  // offset from the Peacock slider (aria-valuemax 10824) and blackout
+  // fired at asset ~1587 (content 1392) through the exposure shot.
   // Start unchanged: scene dialogue begins content ~1392 (asset
   // ~1587), no other exposure inside the clip.
   "602fd345-3ad6-33fd-a70d-a0e059b8d38a": [
     {
       "start": 1392.0,
-      "end": 1486.0
+      "end": 1492.0
     },
+    // Parts 4/6 correction 2026-12-29 (measured live, asset clock =
+    // content + 194.8s): Part 4 exposure at asset ~4701-4709 (VLM
+    // nudity=2; content ~4506-4514) overruns clip end 4507 -> end
+    // extended to 4518. Part 6 exposure at asset ~4739 and ~4761-4767
+    // (content ~4545 and ~4566-4572) is inside the clip; tail samples
+    // to asset ~4791 are VLM-clean (nudity 0-1) -> end extended
+    // 4590 -> 4598 for lag/offset margin. Presented-frame lag in the
+    // guest shifts captures by up to ~8s between passes; margins
+    // above cover the union of both passes' hits.
     {
       "start": 4480.0,
-      "end": 4507.0
+      "end": 4518.0
     },
     {
       "start": 4536.0,
-      "end": 4590.0
+      "end": 4598.0
     }
   ],
   // Tell Me Lies S1E1 (Disney+ playback UUID). First-pass live scan
