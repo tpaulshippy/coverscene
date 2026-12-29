@@ -32,7 +32,7 @@ EXPR = """JSON.stringify((()=>{ const v=[...document.querySelectorAll('video')]
       return rb.width*rb.height - ra.width*ra.height; })[0];
   if (!v) return null;
   const r=v.getBoundingClientRect();
-  return {x:r.x, y:r.y, w:r.width, h:r.height, sx:window.screenX, sy:window.screenY,
+  return {x:r.x, y:r.y, w:r.width, h:r.height, vw:v.videoWidth||0, vh:v.videoHeight||0, sx:window.screenX, sy:window.screenY,
     ow:window.outerWidth, oh:window.outerHeight, iw:window.innerWidth, ih:window.innerHeight,
     sw:window.screen.width, sh:window.screen.height, fs:!!document.fullscreenElement};
 })())"""
@@ -46,6 +46,27 @@ def compute_crop(m):
         x = int(m["sx"] + (m["ow"] - m["iw"]) // 2 + m["x"])
         y = int(m["sy"] + (m["oh"] - m["ih"]) - 8 + m["y"])
         w, h = int(m["w"]), int(m["h"])
+        # Crop to the rendered picture (object-fit: contain letterbox
+        # inside the element box), not the box itself: Peacock's
+        # <video> box is taller than the 2.39:1 picture (page
+        # controls/recommendations sit below it inside the box);
+        # Disney's box already fits the picture, so this is a no-op
+        # there.
+        vw, vh = m.get("vw") or 0, m.get("vh") or 0
+        if vw and vh and w > 0 and h > 0:
+            scale = min(w / vw, h / vh)
+            pw, ph = int(vw * scale), int(vh * scale)
+            if 0 < pw <= w and 0 < ph <= h:
+                x += (w - pw) // 2
+                y += (h - ph) // 2
+                w, h = pw, ph
+                # Letterboxed box (ph << h): the calibrated display
+                # offset overshoots into page furniture below the
+                # picture (Peacock "MORE TO WATCH" strip, ~40px);
+                # trim it from the bottom (still inside the encoded
+                # letterbox bar). Exact-fit boxes (Disney) untouched.
+                if ph < 0.95 * int(m["h"]):
+                    h = max(2, h - 44 - (h % 2))
     x = max(0, x)
     y = max(0, y)
     w = min(w - w % 2, m["sw"] - x)
