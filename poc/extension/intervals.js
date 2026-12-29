@@ -50,16 +50,16 @@ globalThis.BLOODCLONE_INTERVALS = {
     }
   ],
   // Tell Me Lies S1E2. Same first-pass scan session.
-  "dcf1f258-5d4b-449b-92e2-f7f41f07795d": [
-    {
-      "start": 2018.629,
-      "end": 2020.629
-    },
-    {
-      "start": 2687.033,
-      "end": 2691.109
-    }
-  ],
+  // (Removed 2026-12-28: former confirmed scan hits at
+  // [2018.629,2020.629] (0.73) and [2687.033,2691.109] (0.79) --
+  // dense resampling found no corroborating >=0.5 frames anywhere
+  // in their plausible presentation ranges (A: ~1941-2158 fine +
+  // 620-1941 coarse; B: 2616-2702 fine, mostly ad-pod playback).
+  // Only false positives (clothed cleavage/chest misreads, ad
+  // frames). Likely marginal FPs or sub-second flashes; treat as
+  // suspects pending human verification timestamps. No confirmed
+  // intervals for S1E2 until a shot is user-flagged + pinpointed.)
+  "dcf1f258-5d4b-449b-92e2-f7f41f07795d": [],
   // Tell Me Lies S1E3. Complete rescan (supersedes scan-1 partial;
   // scan-1 files kept as tell-me-lies-s1e3-scan1.* cross-check).
   // Suspects are in runs/tell-me-lies-s1e3.asset.json review list.
