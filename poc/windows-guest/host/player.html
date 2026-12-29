@@ -248,9 +248,12 @@
       if (!scrubbing && P && P.dur > 0 && P.pos != null) {
         seekbar.value = String(Math.round(1000 * Math.min(1, Math.max(0, P.pos / P.dur))));
       }
-      // Timing bar carries only buttons; hide it entirely on movies
-      // (no episodes) so the picture gets the full stage.
-      epbar.style.setProperty('display', st.episode ? 'flex' : 'none', 'important');
+      // Timing bar carries only buttons (CC + speed always needed);
+      // the episode buttons themselves hide on movies (no episodes).
+      epbar.style.setProperty('display', 'flex', 'important');
+      var epDisp = st.episode ? '' : 'none';
+      prevEpBtn.style.display = epDisp;
+      nextEpBtn.style.display = epDisp;
       if (st.episode) {
         prevEpBtn.disabled = st.episode.num <= 1;
         nextEpBtn.disabled = st.episode.num >= 3;
