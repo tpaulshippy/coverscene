@@ -179,6 +179,40 @@ Classifier score = max score over `EXPOSED_LABELS` only
 genitalia exposed, anus exposed, buttocks exposed. All detections are
 kept in each record's `hits` for audit.
 
+## Content-time reconstruction, review reports, QA frames
+
+Disney+ plays an episode as chunk assets (ad pods + content chunks,
+each with its own `currentTime`), so raw sampler `t` values are
+chunk-local. `content_time.py` reconstructs content time offline from
+the chronological `{t, dur}` record stream: chunks split on large
+`t` drops, preload-duplicate/transition fragments merge into the
+following chunk, constant-duration short chunks are ads (excluded),
+growing-duration chunks are content (offsets accumulate their final
+durations), and `--episode-starts` resets offsets per episode. It
+prints the chunk table to stderr — eyeball it before trusting output.
+Drift caveat: a pod spliced *inside* a content chunk asset inflates
+that chunk's duration, shifting later mapped times late by the pod
+length (observed +45–60s by episode end on Tell Me Lies; no reliable
+auto-detection signal yet — confirm boundaries against picture).
+
+`report.py` turns an asset + mapped records into a human-review
+Markdown checklist (confirmed/review windows in mm:ss with peak score
+and top labels, before/after *text* context from surrounding scored
+records with exposed-body labels filtered out, and advisory suggested
+blank windows). No frames are included in reports.
+
+`qa_frames.py` is the one exception to "frames never touch disk": on a
+dedicated playback pass it saves only the frames at window
+before/after targets (±6s by default, always outside the span), and
+only when that frame itself scores clean (< 0.08); a suspect context
+frame becomes a black placeholder. Interior/suspect frames are never
+written. Output lands in gitignored `runs/qa/<episode>/` as JPEGs +
+`qa-manifest.json`.
+
+Tell Me Lies scope gate (2026-12-28): S1E1–S1E3 scanned first-pass
+(4x live sampler); further episodes are **not** to be scanned until a
+human has watched the edited episodes and verified the intervals.
+
 ## What `detect.py` still needs
 
 1. **PySceneDetect**: install it, verify the current API against the

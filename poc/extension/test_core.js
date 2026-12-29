@@ -167,6 +167,36 @@ test('mapper: unknown position yields NaN content time', () => {
   assert.ok(Number.isNaN(m.update({ playerT: undefined, wallT: 0 }).contentT));
 });
 
+test('mapper: chunk reset accumulates negative offset, content continuous', () => {
+  const m = core.createContentMapper();
+  m.update(obs(0, 0));
+  m.update(obs(44, 44));                        // chunk 1 plays out
+  const r = m.update(obs(1, 45));               // chunk reset: 44 -> 1 in 1s wall
+  assert.equal(r.resynced, true);
+  assert.equal(r.contentT, 45);                 // continuous across the reset
+  assert.equal(m.update(obs(2, 46)).contentT, 46);
+  assert.ok(m.offset() < 0);                    // offset went negative, not clamped
+});
+
+test('mapper: seed aligns content time to an external position', () => {
+  const m = core.createContentMapper();
+  m.update(obs(20, 0));
+  m.seed(500, 20);                              // slider says presentation 500
+  assert.equal(m.update(obs(21, 1)).contentT, 501);
+  assert.equal(m.offset(), -480);
+});
+
+test('mapper: seeked chunk-swap backward jump absorbs into offset', () => {
+  const m = core.createContentMapper();
+  m.update(obs(0, 0));
+  m.update(obs(44, 44));                        // chunk 1 plays out
+  const r = m.update(obs(1, 45, { seeked: true })); // element swap resets t
+  assert.equal(r.resynced, true);
+  assert.equal(r.contentT, 44);                 // continuous across swap
+  assert.equal(m.update(obs(2, 46)).contentT, 45);
+  assert.ok(m.offset() < 0);
+});
+
 test('mapper: paused observations do not drift or resync', () => {
   const m = core.createContentMapper();
   m.update(obs(100, 0));

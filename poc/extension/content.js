@@ -39,6 +39,14 @@
   var mapper = CORE ? CORE.createContentMapper() : null;
   var cachedAd = false;       // last DOM-probe ad verdict, refreshed on a timer
   var pendingSeek = false;    // a 'seeked' event fired since the last tick
+  var sliderEl = null;        // cached Timeline slider element (Disney+)
+  var lastContentT = null;    // last mapped content time (seed drift check)
+  var lastSliderVal = null;   // last seen aria-valuenow (freshness gate)
+  var sliderStalePolls = 0;   // consecutive polls with unchanged valuenow
+  var lastPollPlayerT = null; // playerT at previous poll (seed compensation)
+  var lastPollWallT = null;   // performance.now() at previous poll
+  var remainEl = null;        // cached remaining-time readout element
+  var lastRemainText = null;  // last seen remaining-time text
   var savedTrackModes = null; // [{track, mode}] while we hide text tracks
 
   function log() {
@@ -186,6 +194,122 @@
       }
       cachedAd = verdict.isAd;
     } catch (e) { /* probe is best-effort */ }
+  }
+
+  // ---- absolute-position seeding (Disney+ chunked playback) ----------------
+  // Disney+ resets video.currentTime per ~44s chunk, so accumulated
+  // mapper offsets alone lose absolute alignment across seeks and
+  // mid-episode resumes. Absolute references, in priority order:
+  // (1) the remaining-time readout (recomputed accurately when
+  // controls mount/seek/chunk-load, frozen at the content position
+  // during ad pods; accurate to ~1s); (2) the Timeline slider
+  // aria-valuenow (segment-floor, stepwise). Seed the mapper from
+  // whichever is fresh; intervals are interpreted in presentation
+  // (slider) coordinates under this seeding.
+  function findSlider() {
+    try {
+      var roots = [document];
+      var fallback = null;
+      for (var i = 0; i < roots.length; i++) {
+        var cands = roots[i].querySelectorAll ? roots[i].querySelectorAll('[role="slider"]') : [];
+        for (var k = 0; k < cands.length; k++) {
+          var el = cands[k];
+          var r = el.getBoundingClientRect();
+          if (r.width < 100) continue; // skip volume thumbs / hidden clones
+          if (el.getAttribute('data-qa') === 'progress-bar.seekableRange') return el;
+          if (!fallback) fallback = el;
+        }
+        var all = roots[i].querySelectorAll ? roots[i].querySelectorAll('*') : [];
+        for (var j = 0; j < all.length; j++) if (all[j].shadowRoot) roots.push(all[j].shadowRoot);
+      }
+      return fallback;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function findRemaining() {
+    try {
+      var roots = [document];
+      for (var i = 0; i < roots.length; i++) {
+        var all = roots[i].querySelectorAll ? roots[i].querySelectorAll('*') : [];
+        for (var j = 0; j < all.length; j++) {
+          var el = all[j];
+          if (el.shadowRoot) roots.push(el.shadowRoot);
+          if (el.children.length === 0 && typeof el.className === 'string'
+              && el.className.includes('time-remaining-indicator')) return el;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function pollSlider() {
+    if (!videoEl || !mapper || !mapper.seed) return;
+    var prevPollPlayerT = lastPollPlayerT;
+    var prevPollWallT = lastPollWallT;
+    lastPollPlayerT = videoEl.currentTime;
+    lastPollWallT = performance.now();
+    try {
+      if (!sliderEl || !sliderEl.isConnected) sliderEl = findSlider();
+      if (!sliderEl) return;
+      // Primary reference: remaining-time readout (see header).
+      if (!remainEl || !remainEl.isConnected) remainEl = findRemaining();
+      var sliderMax = parseFloat(sliderEl.getAttribute('aria-valuemax'));
+      if (remainEl && isFinite(sliderMax)) {
+        var rtxt = (remainEl.textContent || '').trim();
+        var rm = rtxt.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+        if (rm && rtxt !== lastRemainText) {
+          lastRemainText = rtxt;
+          var remSecs = rm[3] ? (+rm[1]) * 3600 + (+rm[2]) * 60 + (+rm[3]) : (+rm[1]) * 60 + (+rm[2]);
+          var pos = sliderMax - remSecs + 0.5; // readout truncates; midpoint bias
+          if (lastContentT === null || Math.abs(pos - lastContentT) > 2) {
+            mapper.seed(pos, videoEl.currentTime);
+            lastContentT = pos;
+            log('mapper seeded from remaining text', { presentation: pos, playerT: videoEl.currentTime });
+            return;
+          }
+        }
+      }
+      var now = parseFloat(sliderEl.getAttribute('aria-valuenow'));
+      if (!isFinite(now)) return;
+      // aria-valuenow updates only at chunk loads (stepwise, sometimes
+      // backward to the new chunk's start). Seed ONLY on a fresh
+      // change: at that moment valuenow ~= chunk-start presentation
+      // and playerT ~= small, so offset alignment error is ~1-2s.
+      // Seeding from a stale frozen value pins content time behind
+      // true presentation (observed ~13s blackout lag).
+      if (now === lastSliderVal) {
+        // Frozen valuenow: drop the cached element and refind next
+        // poll, but KEEP lastSliderVal -- otherwise the same frozen
+        // value looks fresh again after refind and reseeds content
+        // time backward every ~2s, pinning it below true position.
+        if (++sliderStalePolls >= 4) { sliderEl = null; sliderStalePolls = 0; }
+        return;
+      }
+      var prevVal = lastSliderVal;
+      sliderStalePolls = 0;
+      lastSliderVal = now;
+      // Seed on: first sight; forward drift >5s (content lagging,
+      // e.g. after a swap drop); or a seek-like valuenow drop >=8s
+      // (user skip / chunk jump). Segment-floor backward steps
+      // (<8s) and stale values never seed backward.
+      var seekBackward = prevVal !== null && (prevVal - now) >= 8;
+      if (lastContentT === null || (now - lastContentT) > 5 || seekBackward) {
+        // Compensate segment-floor lag: valuenow is the segment-start
+        // presentation, and the segment began sometime since the
+        // previous poll -- add back playerT elapsed since then
+        // (capped, only when polls were consecutive) so seeded
+        // content time tracks true position within ~1s instead of
+        // lagging by up to a segment (~6s, the intermittent-leak bug).
+        var compensate = 0;
+        if (prevPollPlayerT !== null && prevPollWallT !== null
+            && (performance.now() - prevPollWallT) <= 1500) {
+          compensate = Math.min(2, Math.max(0, videoEl.currentTime - prevPollPlayerT));
+        }
+        var seedT = now + compensate;
+        mapper.seed(seedT, videoEl.currentTime);
+        lastContentT = seedT;
+        log('mapper seeded from slider', { presentation: now, seedT: seedT, playerT: videoEl.currentTime });
+      }
+    } catch (e) { /* ignore */ }
   }
 
   // ---- text tracks ---------------------------------------------------------
@@ -359,6 +483,7 @@
         seeked: seekedNow
       }) : null;
       var contentT = mapped ? mapped.contentT : videoEl.currentTime;
+      lastContentT = contentT;
       if (mapped && mapped.resynced) {
         log('mapper resync (unexplained discontinuity)', { offset: mapped.offset, contentT: contentT });
       }
@@ -496,6 +621,14 @@
     restoreTextTracks();
     pendingSeek = false;
     cachedAd = false;
+    sliderEl = null;
+    lastContentT = null;
+    lastSliderVal = null;
+    sliderStalePolls = 0;
+    lastPollPlayerT = null;
+    lastPollWallT = null;
+    remainEl = null;
+    lastRemainText = null;
     if (mapper) mapper.reset(); // ad offset is per-asset/playback session
     testInterval = null; // old test window is meaningless for a new asset;
     // testCreated stays true: the test interval is created once per page load
@@ -537,7 +670,7 @@
     startVideoWatch();
     // Refresh the ad signal twice a second (mapper boundary error stays
     // well inside PAD) and re-parent the overlay on fullscreen changes.
-    setInterval(probeAdSignal, 500);
+    setInterval(function () { probeAdSignal(); pollSlider(); }, 500);
     try {
       document.addEventListener('fullscreenchange', function () {
         if (videoEl) { ensureOverlay(); positionOverlay(); }

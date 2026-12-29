@@ -126,7 +126,16 @@
         inAd = false;
         adStartPlayerT = null;
       } else if (obs.seeked && !inAd) {
-        // Ordinary content seek: offset unchanged by definition.
+        // Ordinary content seek: offset unchanged by definition --
+        // unless playerT jumped backward by more than a plausible
+        // user seek (>20s): that is a chunk/element swap resetting
+        // chunk-local time, so absorb the drop to keep content time
+        // continuous (content.js slider seeding corrects the small
+        // residual seek delta within ~0.5s).
+        if (lastPlayerT !== null && playerT < lastPlayerT - 20) {
+          offset += (playerT - lastPlayerT);
+          resynced = true;
+        }
       } else if (!obs.seeked) {
         // (a) Ad transitions (continuous stitching, no jump expected).
         if (ad && !inAd) {
@@ -141,8 +150,12 @@
           // (c) Unexplained discontinuity while playing content.
           var excess = (playerT - lastPlayerT) - (wallT - lastWallT);
           if (excess > JUMP_TOLERANCE_S || excess < -JUMP_TOLERANCE_S) {
+            // Offset may go negative on chunked players (Disney+
+            // resets playerT every ~44s chunk): each reset absorbs
+            // ~-chunkDur so content time stays continuous. Do NOT
+            // clamp at 0 -- that destroys accumulation and content
+            // time collapses to chunk-local time after the first reset.
             offset += excess;
-            if (offset < 0) offset = 0;
             resynced = true;
           }
         }
@@ -161,6 +174,16 @@
     return {
       update: update,
       offset: function () { return offset; },
+    // Align content time to an external absolute position (e.g. the
+    // player's Timeline slider value): offset := playerT - contentT.
+    // Used by content.js on first observation and after large drift
+    // (cross-chunk seeks), where playerT alone cannot recover the
+    // absolute position.
+    seed: function (contentT, playerT) {
+      offset = playerT - contentT;
+      inAd = false; adStartPlayerT = null;
+      lastPlayerT = playerT; lastWallT = null;
+    },
       reset: function () {
         offset = 0; inAd = false; adStartPlayerT = null;
         lastPlayerT = null; lastWallT = null;

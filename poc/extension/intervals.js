@@ -18,5 +18,58 @@
 
 globalThis.BLOODCLONE_INTERVALS = {
   // Oppenheimer (asset id from the Peacock URL). No intervals precomputed yet.
-  "602fd345-3ad6-33fd-a70d-a0e059b8d38a": []
+  "602fd345-3ad6-33fd-a70d-a0e059b8d38a": [],
+  // Tell Me Lies S1E1 (Disney+ playback UUID). First-pass live scan
+  // (poc/pipeline, rate 4x): confirmed tier only; suspects are in
+  // runs/tell-me-lies-s1e1.asset.json review list, not yet applied.
+  "2a2a3219-926d-44cc-9034-cbc35cc8b9fa": [
+    {
+      "start": 738.954,
+      "end": 740.954
+    },
+    // Bedroom shot: user-flagged at presentation ~7:52 during live
+    // verification (~3s of exposed nudity). Dense resample scored
+    // FEMALE_BREAST_EXPOSED 0.71 at presentation ~471.5-475; the 4x
+    // scan missed it (samples landed on covered frames at scan
+    // content 504.5-552.2, ~+33s drift vs presentation). Window is
+    // in PRESENTATION (slider) coordinates -- the mapper seeds
+    // primarily from the remaining-time readout (accurate ~1-1.5s,
+    // verified: active@467.5/inactive@479.0 for the previous
+    // [468.5,478] window) with slider valuenow as fallback.
+    // Shot-only window, no pre-roll: [469.5,476.5] vs shot
+    // 471.5-475 (+/-1s extension PAD only).
+    // Later weaker hits in that scene (<=0.38) and the 580s suspect
+    // stay unfiltered pending verification. NOTE: the other
+    // intervals in this file are still scan-content coordinates
+    // (drift vs presentation grows to ~+60s by episode end) --
+    // convert during verification.
+    {
+      "start": 469.5,
+      "end": 476.5
+    }
+  ],
+  // Tell Me Lies S1E2. Same first-pass scan session.
+  "dcf1f258-5d4b-449b-92e2-f7f41f07795d": [
+    {
+      "start": 2018.629,
+      "end": 2020.629
+    },
+    {
+      "start": 2687.033,
+      "end": 2691.109
+    }
+  ],
+  // Tell Me Lies S1E3. Complete rescan (supersedes scan-1 partial;
+  // scan-1 files kept as tell-me-lies-s1e3-scan1.* cross-check).
+  // Suspects are in runs/tell-me-lies-s1e3.asset.json review list.
+  "336aa7ca-7546-4dcc-8cb8-e5ca3e3128b9": [
+    {
+      "start": 2602.165,
+      "end": 2618.257
+    },
+    {
+      "start": 3204.446,
+      "end": 3206.446
+    }
+  ]
 };

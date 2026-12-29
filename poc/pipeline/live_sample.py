@@ -61,6 +61,19 @@ STATE_EXPR = """(() => { const vids = [...document.querySelectorAll('video')];
 })()"""
 
 
+# Re-apply playback rate on the largest visible video: Disney+ resets
+# playbackRate to 1 at every segment (ad pod / content chunk) transition,
+# so a one-off set does not stick across a whole episode scan.
+SETRATE_EXPR = """(() => { const vids = [...document.querySelectorAll('video')];
+  let v = null, best = -1;
+  for (const c of vids) { const r = c.getBoundingClientRect();
+    const a = r.width * r.height; if (a > best) { best = a; v = c; } }
+  if (!v) return 'no video';
+  v.muted = true; v.playbackRate = %RATE%;
+  return String(v.playbackRate);
+})()"""
+
+
 def frame_diff(prev_small, cur_small) -> float:
     """Mean absolute grayscale difference between two small frames."""
     import numpy as np
@@ -99,6 +112,8 @@ async def run(args) -> int:
                     print(f"[sample] t={t} paused/ended -- skipped",
                           file=sys.stderr, flush=True)
                 else:
+                    if args.rate != 1.0:
+                        await cdp.eval(SETRATE_EXPR.replace("%RATE%", repr(args.rate)))
                     shot = await cdp.call("Page.captureScreenshot", format="png")
                     raw = base64.b64decode(shot["data"])
                     image = Image.open(io.BytesIO(raw)).convert("RGB")
@@ -154,6 +169,10 @@ def main() -> int:
     ap.add_argument("--force-every", type=int, default=1,
                     help="score at least every Nth tick regardless of diff "
                          "(default 1 = score every tick, no gating)")
+    ap.add_argument("--rate", type=float, default=1.0,
+                    help="playbackRate to enforce on the player each tick "
+                    "(>1 speeds a full-episode scan; segment transitions "
+                    "reset it, hence per-tick. Default 1.0 = untouched)")
     ap.add_argument("--out", required=True, help="output frames.jsonl path")
     args = ap.parse_args()
     try:

@@ -43,7 +43,7 @@ mkdir -p "$SERVE_DIR/hls"
 cp "$HERE/player.html" "$SERVE_DIR/index.html"
 rm -f "$SERVE_DIR/hls"/*.ts "$SERVE_DIR/hls/index.m3u8"
 
-python3 -m http.server --bind "$TS_IP" --directory "$SERVE_DIR" "$HTTP_PORT" >/dev/null 2>&1 &
+python3 "$HERE/serve_nocache.py" --bind "$TS_IP" --directory "$SERVE_DIR" --port "$HTTP_PORT" >/dev/null 2>&1 &
 SERVER_PID=$!
 cleanup() {
   kill "$SERVER_PID" 2>/dev/null || true
