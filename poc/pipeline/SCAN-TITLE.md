@@ -74,9 +74,10 @@ tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 5).
 
 ## The prompt (copy-paste for an agent session)
 
+Just reference this file — the details live here, not in the prompt:
+
 ```text
-Scan a new title for blackout intervals using the latest poc/pipeline tools
-(see poc/pipeline/SCAN-TITLE.md — follow it exactly).
+Follow poc/pipeline/SCAN-TITLE.md exactly to scan a new title.
 
 Title: <e.g. "Oppenheimer" / "Tell Me Lies S1E4">
 Service: <Peacock | Disney+ | Hulu>
