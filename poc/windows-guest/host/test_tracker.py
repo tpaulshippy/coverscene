@@ -84,6 +84,36 @@ class TestAbsoluteTracker(unittest.TestCase):
             cs._parse_ax_clock(["0:59", "41:36"], slider_max=3012,
                                ref_pos=2953, slider_now=515), 516)
 
+    def test_stall_detector_triggers_reload_once(self):
+        import time
+        spawned = []
+
+        class FakeThread:
+            def __init__(self, target=None, daemon=None):
+                spawned.append(target)
+
+            def start(self):
+                pass
+
+        orig = cs.threading.Thread
+        cs.threading.Thread = FakeThread
+        try:
+            cs._STALL.update({"t": None, "since": 0.0, "last_reload": 0.0})
+            cs._maybe_unstick({"t": 100.0, "paused": False})
+            self.assertEqual(spawned, [])
+            cs._STALL["since"] = time.monotonic() - 13
+            cs._maybe_unstick({"t": 100.0, "paused": False})
+            self.assertEqual(len(spawned), 1)
+            # Cooldown + reset since: immediate re-call does not retrigger.
+            cs._maybe_unstick({"t": 100.0, "paused": False})
+            self.assertEqual(len(spawned), 1)
+            # Paused resets tracking.
+            cs._maybe_unstick({"t": 100.0, "paused": True})
+            self.assertIsNone(cs._STALL["t"])
+        finally:
+            cs.threading.Thread = orig
+            cs._STALL.update({"t": None, "since": 0.0, "last_reload": 0.0})
+
     def test_episode_reset(self):
         self.tr.update(state(0.0, 50.0))
         self.tr.update(state(300.0, 500.0))  # anchored on ep1

@@ -474,6 +474,62 @@ class AbsoluteTracker:
 TRACKER = AbsoluteTracker()
 TRACKER_LOCK = threading.Lock()
 
+# Stall watchdog: the Disney player occasionally wedges internally
+# (element reports playing with data buffered ahead, but currentTime
+# never advances -- seeks and pause/play don't clear it; a page
+# reload does). Detect from state polls: playing but t bit-frozen
+# for >=12s (and t > 5, cooldown 60s) -> reload + resume.
+_STALL = {"t": None, "since": 0.0, "last_reload": 0.0}
+_STALL_LOCK = threading.Lock()
+
+
+def _reload_and_resume():
+    async def _run():
+        async with CDP(page_ws()) as cdp:
+            await cdp.call("Page.enable")
+            await cdp.call("Page.reload", ignoreCache=False)
+            for _ in range(15):
+                await asyncio.sleep(1)
+                try:
+                    st = json.loads(await cdp.eval(STATE_EXPR))
+                except Exception:
+                    continue
+                if st.get("t") is not None:
+                    break
+            expr = ("(() => { const v = " + _BEST + ";"
+                    " if (!v) return 'no-video';"
+                    f" v.playbackRate = {DESIRED_RATE!r}; v.play();"
+                    " return 'ok'; })()")
+            await cdp.eval(expr)
+    try:
+        asyncio.run(_run())
+    except Exception as exc:
+        print(f"[control] auto-reload failed: {exc!r}",
+              file=sys.stderr, flush=True)
+
+
+def _maybe_unstick(state):
+    import time as _time
+    if state.get("paused") or not isinstance(state.get("t"), (int, float)):
+        with _STALL_LOCK:
+            _STALL["t"] = None
+        return
+    now = _time.monotonic()
+    t = float(state["t"])
+    with _STALL_LOCK:
+        if _STALL["t"] != t:
+            _STALL["t"] = t
+            _STALL["since"] = now
+            return
+        if (now - _STALL["since"] >= 12 and t > 5
+                and now - _STALL["last_reload"] >= 60):
+            _STALL["last_reload"] = now
+            _STALL["since"] = now
+            print("[control] stall detected (t frozen 12s while "
+                  "playing) -> reloading guest player",
+                  file=sys.stderr, flush=True)
+            threading.Thread(target=_reload_and_resume, daemon=True).start()
+
 
 def _enrich(state):
     state = dict(state)
@@ -486,6 +542,7 @@ def _enrich(state):
         abs_t, in_ad = TRACKER.update(state)
     state["abs_t"] = abs_t
     state["in_ad"] = in_ad
+    _maybe_unstick(state)
     return state
 
 _OPEN = "(()=>{const v=" + _BEST + "; if(!v) return 'no-video';"
