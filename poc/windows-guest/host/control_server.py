@@ -89,10 +89,35 @@ _HIDE_CHROME_EXPR = """(() => {
     return n;
   };
   const first = hide();
-  if (!window.__syftChromeObserver) {
+  // Version-gated reinstall so updated observer logic deploys live
+  // on the next eval (no page reload). Callback only walks the DOM
+  // when control bars actually mount/change -- Disney mutates
+  // constantly during playback, and walking every batch saturates
+  // guest CPU (observed ~0.34x effective playback while infected).
+  var SYFT_CHROME_V = 2;
+  if (window.__syftChromeObserverV !== SYFT_CHROME_V) {
+    if (window.__syftChromeObserver) { try { window.__syftChromeObserver.disconnect(); } catch (e) {} }
     window.__syftWatchedRoots = new WeakSet();
-    const obs = new MutationObserver(() => { hide(); });
+    const obs = new MutationObserver((recs) => {
+      var need = false;
+      for (var i = 0; i < recs.length && !need; i++) {
+        var r = recs[i];
+        if (r.type === 'childList') {
+          for (var j = 0; j < r.addedNodes.length && !need; j++) {
+            var n = r.addedNodes[j];
+            if (n.nodeType !== 1) continue;
+            if (n.classList && (n.classList.contains('controls-header') || n.classList.contains('controls-footer'))) need = true;
+            else if (n.querySelector && n.querySelector('.controls-header, .controls-footer')) need = true;
+          }
+        } else if (r.type === 'attributes' && r.target.classList
+                   && (r.target.classList.contains('controls-header') || r.target.classList.contains('controls-footer'))) {
+          need = true;
+        }
+      }
+      if (need) hide();
+    });
     window.__syftChromeObserver = obs;
+    window.__syftChromeObserverV = SYFT_CHROME_V;
     try { obs.observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class']}); } catch (e) {}
     hide();
   }

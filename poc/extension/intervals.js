@@ -23,10 +23,11 @@ globalThis.BLOODCLONE_INTERVALS = {
   // (poc/pipeline, rate 4x): confirmed tier only; suspects are in
   // runs/tell-me-lies-s1e1.asset.json review list, not yet applied.
   "2a2a3219-926d-44cc-9034-cbc35cc8b9fa": [
-    {
-      "start": 738.954,
-      "end": 740.954
-    },
+    // (Removed 2026-12-28: former confirmed [738.954,740.954] scan
+    // hit -- single sample at 0.6046, no verifier, and dense
+    // resampling of presentation ~620-1065 found no corroborating
+    // frames (only false-positive buttocks hits on clothed scenes).
+    // Likely covered-breast misread; treat as suspect only.)
     // Bedroom shot: user-flagged at presentation ~7:52 during live
     // verification (~3s of exposed nudity). Dense resample scored
     // FEMALE_BREAST_EXPOSED 0.71 at presentation ~471.5-475; the 4x
