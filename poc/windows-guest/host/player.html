@@ -166,7 +166,11 @@
   // /seek?pres= (control server converts to asset via its own bar).
   function posOf(st) {
     if (!st) return null;
-    if (st.abs_t != null) return { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
+    // abs_t is only meaningful on the verified Disney episode set
+    // (episode != null). On Peacock the tracker/AX still emits an
+    // abs_t junk value with runtime_s null -- keying off abs_t alone
+    // sent seeks down the Disney delta path against a bogus clock.
+    if (st.episode && st.abs_t != null) return { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
     if (st.pres_now != null) return { pos: st.pres_now, dur: st.pres_max, mode: 'pres' };
     return { pos: st.t, dur: st.dur, mode: 'asset' };
   }
