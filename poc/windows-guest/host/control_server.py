@@ -705,7 +705,18 @@ def _handle_skip(params):
         return 400, {"ok": False, "action": "skip",
                      "error": "delta must be a nonzero number"}
     try:
-        state = asyncio.run(_keyboard_skip(delta))
+        cur = json.loads(asyncio.run(eval_js(STATE_EXPR)))
+    except Exception as exc:
+        return 502, {"ok": False, "action": "skip", "error": repr(exc)}
+    url = cur.get("url") or ""
+    try:
+        if "disneyplus.com" in url or "hulu.com" in url:
+            state = asyncio.run(_keyboard_skip(delta))
+        else:
+            state = asyncio.run(_skip_pres_async(delta))
+            if state is None:
+                return 502, {"ok": False, "action": "skip",
+                             "error": "no playable video for skip"}
     except Exception as exc:
         return 502, {"ok": False, "action": "skip", "error": repr(exc)}
     return 200, {"ok": True, "action": "skip", **_enrich(state)}
@@ -800,6 +811,39 @@ _SEEK_INFO_EXPR = ("(() => { const s = [...document.querySelectorAll('[role=slid
                     " max: parseFloat(s.getAttribute('aria-valuemax'))}); })()")
 
 
+async def _click_seek_bar(cdp, target_pres):
+    """Wake player chrome, then click the seek bar at presentation
+    fraction target/max. Returns True when a usable slider was
+    clicked. (Idle-hidden controls report no rect, so the wake +
+    fresh rect read must happen here, not in callers.)"""
+    await cdp.call("Input.dispatchMouseEvent", type="mouseMoved", x=494, y=300)
+    await asyncio.sleep(1.0)
+    info = json.loads(await cdp.eval(_SEEK_INFO_EXPR))
+    maxv = info.get("max")
+    if not (info.get("w") and maxv and maxv > 0):
+        return False
+    frac = min(1.0, max(0.0, float(target_pres) / float(maxv)))
+    # Scrub-drag semantics (press, move, release): plain clicks on
+    # the Peacock track are ignored intermittently, drag-release
+    # seeks reliably (verified live). Release point determines the
+    # landing; +5px compensates the release inset (~5px short).
+    x_rel = float(info["x"]) + 5.0 + frac * float(info["w"])
+    y = float(info["y"]) + float(info["h"]) / 2.0
+    x0 = max(float(info["x"]), x_rel - 24.0)
+    await cdp.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0, y=y)
+    await asyncio.sleep(0.4)
+    await cdp.call("Input.dispatchMouseEvent", type="mousePressed",
+                   x=x0, y=y, button="left", clickCount=1)
+    await asyncio.sleep(0.35)
+    await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
+                   x=x_rel, y=y, button="left")
+    await asyncio.sleep(0.35)
+    await cdp.call("Input.dispatchMouseEvent", type="mouseReleased",
+                   x=x_rel, y=y, button="left", clickCount=1)
+    await asyncio.sleep(2.0)
+    return True
+
+
 async def _seek_pres_async(target):
     """Seek by PRESENTATION time via the player's own seek-bar click.
 
@@ -812,30 +856,22 @@ async def _seek_pres_async(target):
     when no usable slider exists."""
     async with CDP(page_ws()) as cdp:
         await cdp.call("Runtime.enable")
-        info = json.loads(await cdp.eval(_SEEK_INFO_EXPR))
-        maxv = info.get("max")
-        if info.get("w") and maxv and maxv > 0:
-            # Single click at the target fraction of the track. No
-            # thumb-inset compensation and no feedback iteration:
-            # aria-valuenow is segment-floor stepwise (lags true
-            # position by up to a segment), and asset-clock checks
-            # showed the plain fraction lands within ~10s while
-            # inset/feedback variants overshoot chasing stale reads.
-            frac = min(1.0, max(0.0, float(target) / float(maxv)))
-            # +8px thumb-inset compensation (measured on Peacock:
-            # plain click lands ~78s short, +6px ~33s short, +10px
-            # overshoots; the effective inset is ~8px).
-            x = float(info["x"]) + 8.0 + frac * float(info["w"])
-            y = float(info["y"]) + float(info["h"]) / 2.0
-            await cdp.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
-            await asyncio.sleep(0.4)
-            await cdp.call("Input.dispatchMouseEvent", type="mousePressed",
-                           x=x, y=y, button="left", clickCount=1)
-            await asyncio.sleep(0.25)
-            await cdp.call("Input.dispatchMouseEvent", type="mouseReleased",
-                           x=x, y=y, button="left", clickCount=1)
-            await asyncio.sleep(2.0)
-        else:
+        # Playing: direct asset-clock set is exact and does not wedge
+        # (wedges were seek-then-play from PAUSED). Offset from the
+        # two durations (asset dur - presentation dur), not from the
+        # stepwise-floor valuenow.
+        st0 = json.loads(await cdp.eval(STATE_EXPR))
+        if (not st0.get("paused") and st0.get("t") is not None
+                and st0.get("pres_max") and st0.get("dur")):
+            offset = float(st0["dur"]) - float(st0["pres_max"])
+            asset_target = float(target) + offset
+            await cdp.eval(js_action("seek", {"t": [repr(asset_target)]}))
+            await asyncio.sleep(1.2)
+            now = json.loads(await cdp.eval(STATE_EXPR))
+            if (now.get("t") is not None
+                    and abs(float(now["t"]) - asset_target) < 25):
+                return now, None
+        if not await _click_seek_bar(cdp, target):
             # No slider: convert via measured offset, set + play.
             st = json.loads(await cdp.eval(STATE_EXPR))
             if st.get("pres_now") is None or st.get("t") is None:
@@ -851,6 +887,41 @@ async def _seek_pres_async(target):
         await cdp.eval(play_expr)
         await asyncio.sleep(1.2)
         return json.loads(await cdp.eval(STATE_EXPR)), None
+
+
+async def _skip_pres_async(delta):
+    """Relative skip for non-Disney players (Peacock ignores arrow
+    keys entirely -- verified live: ArrowLeft moved t by <0.2s).
+    Computes the presentation target from the asset clock plus the
+    measured offset (asset dur - presentation dur), clicks the seek
+    bar, and restores the prior play/pause state at the current rate.
+    Falls back to a direct currentTime delta when no slider exists."""
+    async with CDP(page_ws()) as cdp:
+        await cdp.call("Runtime.enable")
+        st = json.loads(await cdp.eval(STATE_EXPR))
+        if st.get("t") is None:
+            return None
+        was_paused = bool(st.get("paused"))
+        # Direct currentTime delta: exact (+/-0s measured live) both
+        # playing and paused; bar clicks/drags land +-30s off, which
+        # makes a +/-10s skip meaningless. Never call play() after a
+        # paused set (seek+play from paused wedges this player);
+        # while playing the set alone keeps playback running.
+        tgt = float(st["t"]) + float(delta)
+        if tgt < 0:
+            tgt = 0.0
+        if st.get("dur"):
+            tgt = min(tgt, float(st["dur"]))
+        await cdp.eval(js_action("seek", {"t": [repr(tgt)]}))
+        await asyncio.sleep(0.8)
+        if not was_paused:
+            play_expr = ("(() => { const v = " + _BEST + ";"
+                         " if (v) { const p = v.play();"
+                         " if (p && p.catch) p.catch(() => {}); }"
+                         " return 'ok'; })()")
+            await cdp.eval(play_expr)
+            await asyncio.sleep(0.5)
+        return json.loads(await cdp.eval(STATE_EXPR))
 
 
 def _handle_seek_pres(params):
