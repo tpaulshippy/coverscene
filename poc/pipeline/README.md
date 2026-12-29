@@ -8,6 +8,13 @@ their packages (`nudenet`, Pillow, vncdotool's websockets — see
 live sampling never writes frames to disk — the tests run on synthetic
 frame records and a fake detector only.
 
+## Scanning a new title
+
+See **SCAN-TITLE.md** (reference workflow + copy-paste prompt) and
+**scan_title.sh** (automates preflight → localize pass → report/fragment;
+`scan_report.py` builds the deliverables). Refinement passes and
+intervals.js promotion stay manual by design.
+
 ## Stages
 
 ```text
