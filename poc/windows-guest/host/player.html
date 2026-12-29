@@ -46,13 +46,19 @@
   .live { background: #c00; border-radius: 4px; padding: 1px 6px;
           font-size: 11px; font-weight: 700; letter-spacing: .5px; }
   .spacer { flex: 1; }
-  #status { font-size: 17px; font-weight: 700; opacity: .95;
+  #status { font-size: 15px; font-weight: 600; opacity: .95; display: none;
             font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000; }
   #buttons { display: flex; gap: 10px; align-items: center; }
   #buttons button { min-width: 56px; min-height: 52px; padding: 0 14px;
                     font-size: 19px; border-radius: 14px; border: 1px solid #555;
                     background: #222d; color: #fff; backdrop-filter: blur(4px); }
   #buttons button:active { background: #555d; }
+  #seekrow { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+  #seekrow input[type="range"] { flex: 1; min-width: 0; height: 44px; accent-color: #fc0; }
+  #jumptime { width: 86px; min-height: 48px; padding: 0 10px; font-size: 16px;
+    border-radius: 12px; border: 1px solid #555; background: #222d; color: #fff; }
+  #jumpbtn { min-width: 60px; min-height: 48px; padding: 0 14px; font-size: 16px;
+    border-radius: 12px; border: 1px solid #555; background: #222d; color: #fff; }
   #toggle { flex: 2; font-size: 21px; }
   #fsbtn { min-width: 52px; }
   /* Timing bar lives INSIDE #topbar as its second row (in-flow, plain
@@ -102,16 +108,13 @@
     <span class="title" id="showTitle">Syft Watching</span>
     <span class="live">LIVE</span>
     <span class="spacer"></span>
-    <span id="status">connecting…</span>
+    <span id="status"></span>
    </div>
   <div id="epbar" style="display:flex !important; height:auto !important; visibility:visible !important; opacity:1 !important">
-      <button id="prevEp" type="button">⏮ Prev ep</button>
-      <span id="epLabel">—</span>
-      <span id="absClock">--:--</span>
-      <button id="nextEp" type="button">Next ep ⏭</button>
+      <button id="prevEp" type="button" aria-label="Previous episode">⏮</button>
+      <button id="nextEp" type="button" aria-label="Next episode">⏭</button>
       <button id="ccBtn" type="button" aria-pressed="false" title="Closed captions">CC</button>
       <span class="spacer"></span>
-      <label class="speedlab" for="speedsel">Speed</label>
       <select id="speedsel" aria-label="Playback speed">
         <option value="0.5">0.5×</option>
         <option value="1">1×</option>
@@ -125,6 +128,11 @@
   </div>
   <div id="flash" class="left"></div>
   <div id="bottombar" class="chrome">
+    <div id="seekrow">
+      <input id="seekbar" type="range" min="0" max="1000" value="0" aria-label="Seek">
+      <input id="jumptime" type="text" inputmode="numeric" placeholder="23:12" aria-label="Jump to time (minutes:seconds)">
+      <button id="jumpbtn" type="button">Go</button>
+    </div>
     <div id="buttons">
       <button id="back" type="button">⏪ 10</button>
       <button id="toggle" type="button">⏸</button>
@@ -139,12 +147,29 @@
   var msg = document.getElementById('status');
   var toggleBtn = document.getElementById('toggle');
   var titleEl = document.getElementById('showTitle');
-  var epLabel = document.getElementById('epLabel');
-  var absClock = document.getElementById('absClock');
+  var epbar = document.getElementById('epbar');
+  function showMsg(t) { msg.textContent = t; msg.style.display = ''; }
+  function hideMsg() { msg.style.display = 'none'; }
   var prevEpBtn = document.getElementById('prevEp');
   var nextEpBtn = document.getElementById('nextEp');
   var speedSel = document.getElementById('speedsel');
   var ccBtn = document.getElementById('ccBtn');
+  var seekbar = document.getElementById('seekbar');
+  var jumptime = document.getElementById('jumptime');
+  var jumpBtn = document.getElementById('jumpbtn');
+  var lastState = null;
+  var scrubbing = false;
+  // Display position/duration in the clock the viewer sees: Disney+
+  // presentation (abs_t), else Peacock presentation from the slider
+  // (pres_now/pres_max), else raw asset t/dur. Seeking follows the
+  // same clock: Disney+ via /skip delta (presentation), Peacock via
+  // /seek?pres= (control server converts to asset via its own bar).
+  function posOf(st) {
+    if (!st) return null;
+    if (st.abs_t != null) return { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
+    if (st.pres_now != null) return { pos: st.pres_now, dur: st.pres_max, mode: 'pres' };
+    return { pos: st.t, dur: st.dur, mode: 'asset' };
+  }
   // Guest tab titles are "<Show> | Disney+" / "<Show> - Peacock" etc.;
   // show just the show name. Falls back to the generic label until the
   // control server answers (refreshState polls every 3s, so a new show
@@ -182,7 +207,7 @@
   }
   v.addEventListener('playing', function () { v.style.opacity = ''; refreshState(); showChrome(); });
   v.addEventListener('error', function () {
-    msg.textContent = 'stream interrupted — reconnecting…';
+    showMsg('stream interrupted — reconnecting…');
     setTimeout(load, 3000);
   });
 
@@ -209,30 +234,24 @@
           document.title = ct + ' — Syft Watching live';
         }
       }
+      lastState = st;
       toggleBtn.textContent = st.paused ? '▶ Play' : '⏸ Pause';
+      var P = posOf(st);
       // NOTE: #epbar carries inline display:flex !important -- on the
       // owner's iPhone/Brave an external stylesheet suppresses #epbar
       // (0x0 rect despite display:flex in this file). Do not remove
       // the inline style; it is what keeps the timing bar visible.
-      if (st.abs_t != null) {
-        msg.textContent = fmt(st.abs_t) + ' / ' + fmt(st.runtime_s)
-          + (st.in_ad ? ' · AD' : '');
-      } else {
-        msg.textContent = fmt(st.t) + ' / ' + fmt(st.dur);
+      hideMsg();
+      if (!scrubbing && P && P.dur > 0 && P.pos != null) {
+        seekbar.value = String(Math.round(1000 * Math.min(1, Math.max(0, P.pos / P.dur))));
       }
-      if (st.abs_t != null) {
-        // Pill clock shows current position only; the full
-        // "current / runtime" remains in the top-right status.
-        absClock.textContent = fmt(st.abs_t) + (st.in_ad ? ' · AD' : '');
-      } else {
-        absClock.textContent = fmt(st.t);
-      }
+      // Timing bar carries only buttons; hide it entirely on movies
+      // (no episodes) so the picture gets the full stage.
+      epbar.style.setProperty('display', st.episode ? 'flex' : 'none', 'important');
       if (st.episode) {
-        epLabel.textContent = 'S1E' + st.episode.num + ' · ' + st.episode.title;
         prevEpBtn.disabled = st.episode.num <= 1;
         nextEpBtn.disabled = st.episode.num >= 3;
       } else {
-        epLabel.textContent = '—';
         prevEpBtn.disabled = nextEpBtn.disabled = true;
       }
       var dr = (st.desired_rate != null ? st.desired_rate : st.rate);
@@ -243,11 +262,12 @@
       }
       lastGuestPaused = st.paused;
     }).catch(function () {
-      msg.textContent = 'stream ok · control offline';
+      showMsg('stream ok · control offline');
     });
   }
   function act(path) {
-    var isSeek = path.indexOf('/skip') === 0 || path.indexOf('/episode') === 0;
+    var isSeek = path.indexOf('/skip') === 0 || path.indexOf('/episode') === 0
+      || path.indexOf('/seek') === 0;
     if (isSeek) {
       // Freeze + blank local playback NOW, reload after the guest
       // seek settles: buffered segments still contain pre-seek shots
@@ -263,9 +283,58 @@
     }
     fetch(CONTROL + path, { method: 'POST' }).then(function () {
       setTimeout(refreshState, 400);
-    }).catch(function () { msg.textContent = 'guest control offline'; });
+    }).catch(function () { showMsg('guest control offline'); });
     showChrome();
   }
+  function doSeekTo(targetPos) {
+    var st = lastState;
+    if (!st || targetPos == null || !isFinite(targetPos) || targetPos < 0) return;
+    var P = posOf(st);
+    if (P && P.mode === 'skip') {
+      var delta = Math.round(targetPos - st.abs_t);
+      if (delta !== 0) { act('/skip?delta=' + delta); doFlash(fmt(targetPos), 'right'); }
+    } else if (P && P.mode === 'pres') {
+      act('/seek?pres=' + Math.round(targetPos)); doFlash(fmt(targetPos), 'right');
+    } else {
+      act('/seek?t=' + Math.round(targetPos)); doFlash(fmt(targetPos), 'right');
+    }
+    setTimeout(refreshState, 3500);
+  }
+  seekbar.addEventListener('pointerdown', function () { scrubbing = true; });
+  seekbar.addEventListener('input', function () {
+    var P = posOf(lastState);
+    if (P && P.dur > 0) { doFlash(fmt(P.dur * seekbar.value / 1000), 'right'); }
+  });
+  seekbar.addEventListener('change', function () {
+    var P = posOf(lastState);
+    scrubbing = false;
+    if (P && P.dur > 0) { doSeekTo(P.dur * seekbar.value / 1000); }
+  });
+  function parseJump(text) {
+    var parts = String(text || '').trim().split(':');
+    var nums = [];
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === '') return null;
+      var n = parseFloat(parts[i]);
+      if (!isFinite(n) || n < 0) return null;
+      nums.push(n);
+    }
+    if (nums.length === 1) return nums[0] * 60; // bare number = minutes
+    if (nums.length === 2) return nums[0] * 60 + nums[1];
+    if (nums.length === 3) return nums[0] * 3600 + nums[1] * 60 + nums[2];
+    return null;
+  }
+  function doJump() {
+    var t = parseJump(jumptime.value);
+    if (t == null) { doFlash('time? mm:ss', 'left'); return; }
+    doSeekTo(t);
+    jumptime.blur();
+  }
+  jumpBtn.addEventListener('click', doJump);
+  jumptime.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') { ev.preventDefault(); doJump(); }
+  });
+
   document.getElementById('back').addEventListener('click', function () { act('/skip?delta=-10'); doFlash('⏪ 10s', 'left'); });
   document.getElementById('fwd').addEventListener('click', function () { act('/skip?delta=10'); doFlash('10s ⏩', 'right'); });
   toggleBtn.addEventListener('click', function () { act('/toggle'); });
@@ -306,7 +375,7 @@
       if (st && st.cc_on != null) { ccBtn.setAttribute('aria-pressed', String(!!st.cc_on)); }
       doFlash(st && st.cc_on ? 'CC on' : 'CC off', 'right');
       refreshState();
-    }).catch(function () { msg.textContent = 'guest control offline'; });
+    }).catch(function () { showMsg('guest control offline'); });
     showChrome();
   });
   document.addEventListener('fullscreenchange', function () {

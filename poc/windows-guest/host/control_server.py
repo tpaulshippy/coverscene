@@ -44,9 +44,13 @@ _BEST = ("[...document.querySelectorAll('video')].sort((a,b)=>{"
          "return rb.width*rb.height-ra.width*ra.height})[0]")
 
 STATE_EXPR = ("(() => { const v = " + _BEST + ";"
+              " const s = [...document.querySelectorAll('[role=slider]')]"
+              ".find(e => e.getBoundingClientRect().width > 100);"
               " return JSON.stringify({paused: v ? v.paused : null,"
               " t: v ? v.currentTime : null, dur: v ? v.duration : null,"
               " rate: v ? v.playbackRate : null, url: location.href,"
+              " pres_now: s ? parseFloat(s.getAttribute('aria-valuenow')) : null,"
+              " pres_max: s ? parseFloat(s.getAttribute('aria-valuemax')) : null,"
               " title: document.title}); })()")
 
 # Hide Disney+'s own player chrome (title bug top strip, seek bar +
@@ -788,6 +792,82 @@ def _handle_cc(params):
     return 200, {"ok": True, "action": "cc", **_enrich(state)}
 
 
+_SEEK_INFO_EXPR = ("(() => { const s = [...document.querySelectorAll('[role=slider]')]"
+                    ".find(e => e.getBoundingClientRect().width > 100);"
+                    " if (!s) return '{}'; const r = s.getBoundingClientRect();"
+                    " return JSON.stringify({x: r.x, y: r.y, w: r.width, h: r.height,"
+                    " now: parseFloat(s.getAttribute('aria-valuenow')),"
+                    " max: parseFloat(s.getAttribute('aria-valuemax'))}); })()")
+
+
+async def _seek_pres_async(target):
+    """Seek by PRESENTATION time via the player's own seek-bar click.
+
+    The slider's aria-valuemax is the presentation duration (Peacock:
+    10824 vs asset-element 11018.8), so clicking at fraction
+    target/max lands on the presentation position through the
+    player's native seek path. Raw video.currentTime sets wedge this
+    player (decode stall after seek+play, observed repeatedly);
+    player-native bar seeks do not. Falls back to currentTime+play
+    when no usable slider exists."""
+    async with CDP(page_ws()) as cdp:
+        await cdp.call("Runtime.enable")
+        info = json.loads(await cdp.eval(_SEEK_INFO_EXPR))
+        maxv = info.get("max")
+        if info.get("w") and maxv and maxv > 0:
+            # Single click at the target fraction of the track. No
+            # thumb-inset compensation and no feedback iteration:
+            # aria-valuenow is segment-floor stepwise (lags true
+            # position by up to a segment), and asset-clock checks
+            # showed the plain fraction lands within ~10s while
+            # inset/feedback variants overshoot chasing stale reads.
+            frac = min(1.0, max(0.0, float(target) / float(maxv)))
+            # +8px thumb-inset compensation (measured on Peacock:
+            # plain click lands ~78s short, +6px ~33s short, +10px
+            # overshoots; the effective inset is ~8px).
+            x = float(info["x"]) + 8.0 + frac * float(info["w"])
+            y = float(info["y"]) + float(info["h"]) / 2.0
+            await cdp.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+            await asyncio.sleep(0.4)
+            await cdp.call("Input.dispatchMouseEvent", type="mousePressed",
+                           x=x, y=y, button="left", clickCount=1)
+            await asyncio.sleep(0.25)
+            await cdp.call("Input.dispatchMouseEvent", type="mouseReleased",
+                           x=x, y=y, button="left", clickCount=1)
+            await asyncio.sleep(2.0)
+        else:
+            # No slider: convert via measured offset, set + play.
+            st = json.loads(await cdp.eval(STATE_EXPR))
+            if st.get("pres_now") is None or st.get("t") is None:
+                return None, "no presentation clock (no slider, no pres_now)"
+            asset_target = float(target) + (float(st["t"]) - float(st["pres_now"]))
+            expr = js_action("seek", {"t": [repr(asset_target)]})
+            await cdp.eval(expr)
+            await asyncio.sleep(1.0)
+        play_expr = ("(() => { const v = " + _BEST + ";"
+                     " if (v) { v.playbackRate = " + repr(DESIRED_RATE) + ";"
+                     " const p = v.play(); if (p && p.catch) p.catch(() => {}); }"
+                     " return 'ok'; })()")
+        await cdp.eval(play_expr)
+        await asyncio.sleep(1.2)
+        return json.loads(await cdp.eval(STATE_EXPR)), None
+
+
+def _handle_seek_pres(params):
+    try:
+        target = float(params.get("pres", [""])[0])
+    except (TypeError, ValueError, IndexError):
+        return 400, {"ok": False, "action": "seek",
+                     "error": "pres must be a number (presentation seconds)"}
+    try:
+        state, err = asyncio.run(_seek_pres_async(target))
+    except Exception as exc:
+        return 502, {"ok": False, "action": "seek", "error": repr(exc)}
+    if state is None:
+        return 409, {"ok": False, "action": "seek", "error": err or "seek failed"}
+    return 200, {"ok": True, "action": "seek", **_enrich(state)}
+
+
 def handle(action, params):
     global DESIRED_RATE
     if action == "episode":
@@ -796,6 +876,8 @@ def handle(action, params):
         return _handle_skip(params)
     if action == "cc":
         return _handle_cc(params)
+    if action == "seek" and "pres" in params:
+        return _handle_seek_pres(params)
     if action == "rate":
         try:
             rate = float(params.get("rate", [""])[0])
