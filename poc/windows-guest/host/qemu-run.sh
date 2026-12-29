@@ -8,7 +8,9 @@
 #   sh poc/windows-guest/host/qemu-run.sh [disk.qcow2] [vnc-display]
 #
 # Firmware: UTM bundle's edk2 (padded 64MiB NVRAM copy -- QEMU 11 rejects
-# UTM's 329K template at its native size). SSH: hostfwd 2222 -> guest 22
+# UTM's 329K template at its native size). SSH: hostfwd 2222 -> guest 22;
+# guest Chrome CDP: hostfwd 127.0.0.1:9223 -> guest 9222 (no SSH tunnel needed
+# when Chrome was launched with --remote-debugging-port=9222, see run-chrome-ext.bat)
 # (same key/profile as the tart disk). CDP: ssh -L via that jump:
 #   ssh -L 9223:127.0.0.1:9222 -p 2222 admin@127.0.0.1
 # Audio to the phone still needs the host Microphone TCC grant for the
@@ -51,7 +53,7 @@ qemu-system-aarch64 \
   -drive file="$CODE_FD",format=raw,if=pflash,readonly=on \
   -drive file="$STATE_DIR/vars.fd",format=raw,if=pflash \
   -device virtio-gpu-pci -device qemu-xhci -device usb-kbd -device usb-tablet \
-  -netdev user,id=net0,hostfwd=tcp::2222-:22 -device virtio-net-pci,netdev=net0 \
+  -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp:127.0.0.1:9223-:9222 -device virtio-net-pci,netdev=net0 \
   -audiodev coreaudio,id=audio0 -device intel-hda -device hda-output,audiodev=audio0 \
   -display vnc=127.0.0.1:$DISPLAY_NUM,password=on \
   -monitor unix:"$MON_SOCK",server,nowait &

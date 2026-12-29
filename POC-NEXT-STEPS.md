@@ -41,6 +41,40 @@ content-time mapping on Disney+ (pods present as separate timeline
 segments, no ad signals in light DOM — see extension README live
 findings) and any Hulu playback.
 
+**Update 2026-12-29 (fourth session):** verifier stage wired and
+live-tried on both platforms. `poc/pipeline/vlm_verifier.py`
+(Ollama `qwen3-vl:2b-instruct`, 1.9GB, ~4.2s/frame @672px on this M1
+Pro, structured-JSON severity per category nudity/sexual_activity/
+gore/violence + 1-line description, refusal/error => fail-to-review)
+and `safety_classifier.py` (OwenElliott ONNX NSFW/NSFL/SFW, ~0.03s/
+frame, not yet wired into the sampler). `rules.py` is multi-category
+(`category_bars` default {2,2,2,3}, confidence-0 => review,
+bar-1 => review; scalar records unchanged). `live_sample.py` gained
+`--mode step` (pause-seek 1s steps, drift 0.000 within chunk/asset;
+Disney+ chunk-end `ended` rollover fixed but paused-step traverse
+loops on short intro chunks — play-through remains the Disney+
+positioning method) and VLM triggers (`--vlm-on
+suspect|shot|always`, `--audit-every`). Live trials
+(`poc/pipeline/runs/trial-report-2026-12-29.md`, gitignored runs/):
+Disney+ Tell Me Lies 1x play — VLM descriptions accurate, bed/
+kissing scenes surfaced (sex 1-2), swimwear correctly 0, several
+NudeNet FPs correctly rejected, but ~4-5s effective spacing still
+samples brief exposure sparsely. Peacock Office clean control
+perfect (73 samples all-zero). Peacock Oppenheimer: BluRay part
+timings in intervals.js do NOT align with the Peacock asset clock
+(+202s incl. ad pods; paused stepping appears to skip SSAI pods so
+step/play timestamps diverge); one concordant nudity hit in a
+play traverse did not reproduce under stepping (likely ad pod).
+8B model benchmarked (~16.7s/frame, 5.5GB) — separate-pass only.
+Still open: severity calibration on labeled frames (2B over-fires
+sex=2 on kissing), safety-classifier sampler wiring, Disney+
+step positioning, full-episode slow scan + human verification.
+Guest access note: QEMU SSH key lives at `~/.t3/vm-spike-ssh/`
+(ephemeral per-session keys from earlier sessions are gone);
+`qemu-run.sh` now also hostfwds CDP 9223 but Chrome binds guest
+loopback only, so the SSH tunnel on another local port (9224 used
+here) is still the working CDP path.
+
 ## What is proven (evidence in repo)
 
 1. **Overlay extension blackout works.** MV3 extension in `poc/extension/`

@@ -24,7 +24,7 @@ keyframe images + timestamps.txt (content-time seconds)   in-memory frames + t
   v
 frame records {t, classifier, verifier, error}
   |
-  |  verifier, suspicious frames only       [NOT wired: see detect.py]
+  |  verifier, suspicious frames only       [vlm_verifier.py: Ollama Qwen3-VL]
   v
 rules.build_intervals()                     [implemented, deterministic]
   |
@@ -219,10 +219,19 @@ human has watched the edited episodes and verified the intervals.
    installed version, then implement `PySceneDetectKeyframeExtractor`
    (today it tries the import and raises `RuntimeError`). Live sampling
    currently gates on frame diff instead.
-2. **Verifier stage**: a local MLX-VLM verifier (or the TypeSafe Jev
-   cloud alternative — frames leave the machine) behind the `Verifier`
-   protocol. Until it exists, `live_sample.py` writes `verifier: null`,
-   so every suspect lands in the review queue (fail-to-review).
+2. **Verifier stage**: DONE (2026-12-29) — `vlm_verifier.py`
+   (`OllamaVLMVerifier`, local Ollama `qwen3-vl:2b-instruct`) returns
+   per-category severities (nudity/sexual_activity/gore/violence,
+   0-3) + a one-line description; errors/refusals fail to review.
+   `live_sample.py --vlm-on {suspect,shot,always}` triggers it
+   in-RAM; `--mode step` pause-steps (exact within a chunk/asset,
+   but Disney+ chunk rollover loops on short intro chunks when
+   paused — play-through positioning still required there, and
+   Peacock paused seeking skips ad pods so step/play clocks
+   diverge). `safety_classifier.py` (NSFW/NSFL/SFW ONNX) built but
+   not yet wired into the sampler. Threshold calibration on
+   labeled frames remains open (2B over-fires `sexual_activity=2`
+   on kissing close-ups).
 3. **Real labeled set**: labeled intervals on real content (with the
    swimwear/statuary/medical/breastfeeding edge cases) to validate
    precision/recall and tune every threshold above — starting with
