@@ -17,8 +17,43 @@
 //   ]
 
 globalThis.BLOODCLONE_INTERVALS = {
-  // Oppenheimer (asset id from the Peacock URL). No intervals precomputed yet.
-  "602fd345-3ad6-33fd-a70d-a0e059b8d38a": [],
+  // Oppenheimer (2023) (BluRay) (asset id from the Peacock URL).
+  // Supplied as sequential parts; even-numbered parts are the nudity
+  // segments to black out. Cumulative content-time derived from part
+  // lengths (no padding here; content.js adds +/-1.0s PAD):
+  //   Part 1 00:23:12 (1392s)             -> [0, 1392]
+  //   Part 2 00:01:27 (87s, nudity)       -> [1392, 1479]   00:23:12-00:24:39
+  //   Part 3 00:50:01 (3001s)             -> [1479, 4480]
+  //   Part 4 00:00:27 (27s, nudity)       -> [4480, 4507]   01:14:40-01:15:07
+  //   Part 5 00:00:29 (29s)               -> [4507, 4536]
+  //   Part 6 00:00:54 (54s, nudity)       -> [4536, 4590]   01:15:36-01:16:30
+  //   Part 7 01:43:46 (6226s)             -> [4590, 10816]  total 03:00:16
+  // Correction 2026-12-29 (measured live on the Peacock asset):
+  // exposure shot at asset t 1673-1677 (NudeNet FEMALE_BREAST_EXPOSED
+  // 0.66-0.69 + VLM nudity=2 on steps 1673-1676, clean at 1671/1677;
+  // one weak buttocks suspect at asset 1602 was VLM-rejected).
+  // Peacock presentation (content) clock = asset t - 194.8s (asset
+  // dur 11018.8 vs presentation dur 10824; measured offset ~195 at
+  // asset 1550, ~192 at asset 4519), so exposure is content-time
+  // ~[1478, 1482] -- at/just past this clip's BluRay end (1479).
+  // Part 2 end extended 1479 -> 1486 to cover the measured exposure
+  // plus offset uncertainty (~+/-4s; content.js adds +/-1.0s PAD).
+  // Start unchanged: scene dialogue begins content ~1392 (asset
+  // ~1587), no other exposure inside the clip.
+  "602fd345-3ad6-33fd-a70d-a0e059b8d38a": [
+    {
+      "start": 1392.0,
+      "end": 1486.0
+    },
+    {
+      "start": 4480.0,
+      "end": 4507.0
+    },
+    {
+      "start": 4536.0,
+      "end": 4590.0
+    }
+  ],
   // Tell Me Lies S1E1 (Disney+ playback UUID). First-pass live scan
   // (poc/pipeline, rate 4x): confirmed tier only; suspects are in
   // runs/tell-me-lies-s1e1.asset.json review list, not yet applied.
