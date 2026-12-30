@@ -349,7 +349,7 @@ async def run(args):
                  "--rate", str(args.sample_rate), "--interval", "0.25",
                  "--vlm-on", args.vlm_on, "--safety", "on",
                  "--seconds", str(secs), *state_extra_args, "--out", out],
-                cwd=ROOT, env=env, timeout=secs + 300)
+                cwd=ROOT, env=env, timeout=secs + 900)  # +900 headroom: ad-skipped wall time no longer counts toward --seconds (see live_sample._budget_elapsed)
             log(f"{name}: sampler exit={r.returncode}")
             if targets:
                 try:

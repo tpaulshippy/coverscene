@@ -622,6 +622,15 @@ class ChunkAdTracker:
         return self._provisional_ad()
 
 
+def _budget_elapsed(now, start_wall, excluded_s) -> float:
+    """Active sampling elapsed seconds for the --seconds budget:
+    wall elapsed minus ad-skipped time (ad ticks must not burn the
+    budget -- a refine window's seconds are sized to cover its
+    CONTENT span at the sample rate, and a pod inside the window
+    would otherwise consume it before post-ad content is sampled)."""
+    return max(0.0, (now - start_wall) - excluded_s)
+
+
 def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
                  step_target=None, chunk_roll=False, safety=None,
                  safety_error=None) -> dict:
@@ -1725,8 +1734,20 @@ async def run(args) -> int:
                 # ad pods). Only fed while skip_ads is on.
                 chunk_ad = ChunkAdTracker()
                 was_ad = False
+                # --seconds budget clock excludes ad-skipped ticks:
+                # ad_excluded_s accumulates each ad tick's full wall
+                # duration (probe + interval sleep) at the NEXT tick's
+                # top, so a pod inside the sampled span cannot burn
+                # the budget (see _budget_elapsed).
+                tick_start = None
+                prev_was_ad = False
+                ad_excluded_s = 0.0
                 while True:
                     tick_no += 1
+                    _now = time.monotonic()
+                    if prev_was_ad and tick_start is not None:
+                        ad_excluded_s += _now - tick_start
+                    tick_start = _now
                     state = json.loads(await cdp.eval(STATE_EXPR))
                     t = state.get("t")
                     if state.get("paused") or state.get("ended") or t is None:
@@ -1761,8 +1782,10 @@ async def run(args) -> int:
                                       "until content resumes",
                                       file=sys.stderr, flush=True)
                             was_ad = True
+                            prev_was_ad = True
                         else:
                             was_ad = False
+                            prev_was_ad = False
                             screenshot = await cdp.call("Page.captureScreenshot", format="png")
                             raw = base64.b64decode(screenshot["data"])
                             image = Image.open(io.BytesIO(raw)).convert("RGB")
@@ -1807,7 +1830,9 @@ async def run(args) -> int:
                                     line += f" safety={safety_score:.3f}"
                                 print(line, file=sys.stderr, flush=True)
                             del screenshot, raw, image, cur_small
-                    if args.seconds > 0 and time.monotonic() - start_wall >= args.seconds:
+                    if args.seconds > 0 and _budget_elapsed(
+                            time.monotonic(), start_wall,
+                            ad_excluded_s) >= args.seconds:
                         break
                     await asyncio.sleep(args.interval)
     print(f"[sample] done: scored={scored} gated={skipped_gate} "
@@ -1819,7 +1844,9 @@ async def run(args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seconds", type=float, default=0,
-                    help="wall-clock seconds to sample (0 = until Ctrl-C)")
+                    help="seconds to sample (0 = until Ctrl-C); in play "
+                         "mode, ad-skipped time does not count toward "
+                         "the budget")
     ap.add_argument("--mode", choices=("play", "step"), default="play",
                     help="play: sample the playing video (default); "
                          "step: pause and step currentTime by --step-s "

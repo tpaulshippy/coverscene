@@ -510,6 +510,24 @@ class DetectAdSnapshotTest(unittest.TestCase):
                     self.assertEqual(got_reason, reason)
 
 
+class BudgetElapsedTest(unittest.TestCase):
+    """_budget_elapsed: ad-skipped wall time must not count toward
+    the --seconds sampling budget (a pod inside a refine window
+    previously burned the whole window budget)."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_no_excluded_is_plain_wall_elapsed(self):
+        self.assertEqual(self.ls._budget_elapsed(100.0, 40.0, 0.0), 60.0)
+
+    def test_excluded_ad_time_subtracted(self):
+        self.assertEqual(self.ls._budget_elapsed(100.0, 40.0, 45.0), 15.0)
+
+    def test_never_negative(self):
+        self.assertEqual(self.ls._budget_elapsed(50.0, 40.0, 99.0), 0.0)
+
+
 class ChunkAdTrackerTest(unittest.TestCase):
     """ChunkAdTracker: provisional constant-short-duration chunk
     heuristic (tracker-style), chunk-local samples only."""
