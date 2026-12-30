@@ -199,17 +199,40 @@
   // (pres_now/pres_max), else raw asset t/dur. Seeking follows the
   // same clock: Disney+ via /skip delta (presentation), Peacock via
   // /seek?pres= (control server converts to asset via its own bar).
+  // Sticky whole-title clock: once a skip/pres sample establishes a
+  // whole-title duration for a title, later chunk-scale samples
+  // (slider unmounted/hidden at chunk swaps -> pres_now null) must
+  // not flip the display back to chunk length. They reuse the sticky
+  // duration/mode with position extrapolated from the anchor.
+  var stickyWhole = null;
   function posOf(st) {
     if (!st) return null;
     // abs_t is only meaningful on the verified Disney episode set
     // (episode != null). On Peacock the tracker/AX still emits an
     // abs_t junk value with runtime_s null -- keying off abs_t alone
     // sent seeks down the Disney delta path against a bogus clock.
-    if (st.episode && st.abs_t != null) return { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
+    var p = null;
+    if (st.episode && st.abs_t != null) p = { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
     // pres branch only when the slider max is whole-title scale
     // (>=10 min): a chunk/buffered-range slider reports a small max
     // and would show chunk length as the title duration.
-    if (st.pres_now != null && st.pres_max >= 600) return { pos: st.pres_now, dur: st.pres_max, mode: 'pres' };
+    else if (st.pres_now != null && st.pres_max >= 600) p = { pos: st.pres_now, dur: st.pres_max, mode: 'pres' };
+    if (p && p.dur >= 600) {
+      stickyWhole = { dur: p.dur, mode: p.mode, title: st.title || '' };
+      return p;
+    }
+    if (stickyWhole && (st.title || '') === stickyWhole.title) {
+      var ap = null;
+      if (clockAnchor) {
+        ap = extrapolatePos(clockAnchor.pos, clockAnchor.dur, clockAnchor.paused,
+                            clockAnchor.rate, Date.now() - clockAnchor.at, clockAnchor.inAd);
+      }
+      // On Disney+/Hulu the tracker abs_t tracks presentation well
+      // even outside the verified episode set; prefer it as a fresh
+      // re-anchor over pure extrapolation during slider gaps.
+      if (st.abs_t != null && /disneyplus|hulu/i.test(st.url || '')) ap = st.abs_t;
+      return { pos: ap, dur: stickyWhole.dur, mode: stickyWhole.mode };
+    }
     return { pos: st.t, dur: st.dur, mode: 'asset' };
   }
   // Pure clock extrapolation: advance a posOf() position by the
@@ -276,8 +299,14 @@
   var flash = document.getElementById('flash');
   var CONTROL = 'http://' + location.hostname + ':8081';
   var hideTimer = null;
+  // Explicit tap-to-hide: 'playing' re-fires after every stall/rebuffer
+  // (frequent at 4x live edge) and must not fade chrome back in over it.
+  // showChrome() clears this, so explicit actions (act/CC/fullscreen/
+  // tap-toggle show) still show chrome; only the 'playing' call is guarded.
+  var userChromeHidden = false;
 
   function showChrome() {
+    userChromeHidden = false;
     stage.classList.remove('ui-hidden');
     if (hideTimer) clearTimeout(hideTimer);
     // No auto-hide timer: controls stay until the viewer taps the video
@@ -286,7 +315,7 @@
   }
   function toggleChrome() {
     if (stage.classList.contains('ui-hidden')) { showChrome(); }
-    else { stage.classList.add('ui-hidden'); if (hideTimer) clearTimeout(hideTimer); }
+    else { userChromeHidden = true; stage.classList.add('ui-hidden'); if (hideTimer) clearTimeout(hideTimer); }
   }
   function doFlash(text, side) {
     flash.textContent = text;
@@ -299,7 +328,7 @@
     v.src = 'hls/index.m3u8?t=' + Date.now();
     v.play().catch(function () { /* tap video if autoplay is refused */ });
   }
-  v.addEventListener('playing', function () { setConnState('connected'); v.style.opacity = ''; refreshState(); showChrome(); });
+  v.addEventListener('playing', function () { setConnState('connected'); v.style.opacity = ''; refreshState(); if (!userChromeHidden) showChrome(); });
   v.addEventListener('error', function () {
     setConnState('disconnected');
     showMsg('stream interrupted — reconnecting…');
@@ -405,7 +434,7 @@
     if (!st || targetPos == null || !isFinite(targetPos) || targetPos < 0) return;
     var P = posOf(st);
     if (P && P.mode === 'skip') {
-      var delta = Math.round(targetPos - st.abs_t);
+      var delta = Math.round(targetPos - P.pos);
       if (delta !== 0) { act('/skip?delta=' + delta); doFlash(fmt(targetPos), 'right'); }
     } else if (P && P.mode === 'pres') {
       act('/seek?pres=' + Math.round(targetPos)); doFlash(fmt(targetPos), 'right');

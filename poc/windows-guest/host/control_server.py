@@ -54,18 +54,18 @@ _BEST = ("[...document.querySelectorAll('video')].sort((a,b)=>{"
 _FIND_SLIDER_JS = (
     "const findSlider = () => {"
     " if (window.__syftSlider && window.__syftSlider.isConnected) return window.__syftSlider;"
-    " const roots = [document]; let fb = null;"
+    " const roots = [document]; let fb = null; let fbBig = null;"
     " for (let i = 0; i < roots.length; i++) { const r = roots[i];"
     "  const cands = r.querySelectorAll ? r.querySelectorAll('[role=slider]') : [];"
-    "  for (const el of cands) { const b = el.getBoundingClientRect();"
-    "   if (b.width < 100) continue;"
+    "  for (const el of cands) {"
     "   if (el.getAttribute('data-qa') === 'progress-bar.seekableRange')"
     "     { window.__syftSlider = el; return el; }"
-    "   if (!fb) fb = el; }"
+    "   if (!fb && el.getBoundingClientRect().width >= 100) fb = el;"
+    "   if (!fbBig && parseFloat(el.getAttribute('aria-valuemax')) >= 600) fbBig = el; }"
     "  if (r.querySelectorAll) r.querySelectorAll('*').forEach("
     "    el => { if (el.shadowRoot) roots.push(el.shadowRoot); });"
     " }"
-    " window.__syftSlider = fb; return fb; };"
+    " return fb || fbBig; };"  # fallbacks NOT cached (only the qa slider is)
 )
 
 STATE_EXPR = ("(() => { const v = " + _BEST + "; " + _FIND_SLIDER_JS +
@@ -288,6 +288,7 @@ def fetch_ax_clock():
 
 
 _AX_WAKE_S = 0.6
+_AX_POLL_S = 0.04
 
 
 def _ax_midpoint(s1, s2):
@@ -328,10 +329,16 @@ async def _ax_clock_now():
     timeline slider is present and sane (slider_now/max both
     present, 0 <= now <= max); _parse_ax_clock alone is NOT
     sufficient evidence cold, where it returns a bogus most-common
-    candidate. Otherwise fall through to the cold path: mouse
-    wake + settle, hide chrome, re-read STATE, tree, parse, STATE,
-    hide -- and return that attempt's result even if still invalid
-    (negative caching handles Nones)."""
+    candidate. Otherwise fall through to the cold path: mouse wake,
+    then poll AX attempts every _AX_POLL_S until the slider is
+    present+sane or a _AX_WAKE_S deadline from the wake passes (at
+    least one poll attempt always; replaces the old fixed sleep so
+    hide-chrome runs as soon as the slider mounts, shortening the
+    visible-chrome window when the observer isn't installed yet),
+    hide chrome, re-read STATE, one final tree attempt, STATE,
+    hide -- and return that final attempt's result even if still
+    invalid (negative caching handles Nones). Poll exceptions
+    propagate like the warm path's (no retry-swallowing)."""
     async with CDP(page_ws()) as cdp:
         await cdp.call("Runtime.enable")
         await cdp.call("Accessibility.enable")
@@ -347,11 +354,25 @@ async def _ax_clock_now():
             s2 = json.loads(await cdp.eval(STATE_EXPR))
             t_mid, t2 = _ax_midpoint(s1, s2)
             return ax, t_mid, t2
-        # Cold fallback: wake the player chrome, then the original
-        # wake+fetch sequence.
+        # Cold fallback: wake the player chrome, poll for the slider
+        # (same sane predicate as the warm path) instead of sleeping
+        # a fixed _AX_WAKE_S -- the woken chrome can paint visible
+        # during that sleep, especially before the hide observer is
+        # installed. Deadline is _AX_WAKE_S from the wake, so the
+        # worst case is unchanged; at least one poll attempt runs
+        # even when _AX_WAKE_S is 0 (deadline checked after it).
+        # Raising polls propagate to _ax_perform_fetch, as warm.
         await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
                        x=494, y=300)
-        await asyncio.sleep(_AX_WAKE_S)
+        wake_deadline = time.monotonic() + _AX_WAKE_S
+        while True:
+            _poll_ax, poll_now, poll_max = await _ax_attempt(cdp)
+            if (poll_now is not None and poll_max is not None
+                    and 0 <= poll_now <= poll_max):
+                break
+            if time.monotonic() >= wake_deadline:
+                break
+            await asyncio.sleep(_AX_POLL_S)
         try:
             await cdp.eval(_HIDE_CHROME_EXPR)
         except Exception:
