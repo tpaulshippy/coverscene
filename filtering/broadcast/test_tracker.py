@@ -96,6 +96,26 @@ class TestAbsoluteTracker(unittest.TestCase):
         self.assertFalse(in_ad)
         self.assertEqual(abs_t, 1300.0)  # offset 1200 (700 seed + 500 chunk)
 
+    def test_grew_past_reported_duration_is_not_ad(self):
+        # MSE chunk first reports a short finite duration (35s), then
+        # duration goes unknown (Infinity/null) as the stream grows and
+        # t runs well past 35: the frozen dur_max must not pin in_ad.
+        self.tr.update(state(22.0, 35.0))
+        _, in_ad = self.tr.update(state(30.0, 35.0))
+        self.assertTrue(in_ad)
+        _, in_ad = self.tr.update(state(100.0, None))
+        self.assertFalse(in_ad)
+
+    def test_unknown_duration_first_chunk_clears_past_ad_max(self):
+        # First chunk observed mid-stream (dur unknown): presumed ad
+        # only within observed ad lengths; past 240s it is content.
+        self.tr.update(state(25.0, None))
+        self.tr.update(state(60.0, None))
+        _, in_ad = self.tr.update(state(120.0, None))
+        self.assertTrue(in_ad)
+        _, in_ad = self.tr.update(state(300.0, None))
+        self.assertFalse(in_ad)
+
     def test_ax_abs_interpolation(self):
         self.assertEqual(cs._ax_abs(1000.0, 200.0, 200.0), 1000.0)
         self.assertEqual(cs._ax_abs(1000.0, 200.0, 210.0), 1010.0)
@@ -953,6 +973,62 @@ class TestScanActiveEnrich(unittest.TestCase):
                 del os.environ["SCAN_RUNS_DIR"]
             else:
                 os.environ["SCAN_RUNS_DIR"] = old
+
+
+class TestScanStartEnv(unittest.TestCase):
+    def setUp(self):
+        self._orig_runs_dir = cs._scan_runs_dir
+        self._orig_active = cs._scan_is_active_for_slug
+        self._orig_popen = cs.subprocess.Popen
+        self._orig_seconds = os.environ.get("SCAN_SECONDS")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.runs_dir = Path(self._tmp.name)
+        self.captured = {}
+        cs._scan_runs_dir = lambda: self.runs_dir
+        cs._scan_is_active_for_slug = lambda slug: False
+
+        def fake_popen(*args, **kwargs):
+            self.captured["args"] = args
+            self.captured["kwargs"] = kwargs
+            return object()
+        cs.subprocess.Popen = fake_popen
+
+    def tearDown(self):
+        cs._scan_runs_dir = self._orig_runs_dir
+        cs._scan_is_active_for_slug = self._orig_active
+        cs.subprocess.Popen = self._orig_popen
+        if self._orig_seconds is None:
+            os.environ.pop("SCAN_SECONDS", None)
+        else:
+            os.environ["SCAN_SECONDS"] = self._orig_seconds
+        self._tmp.cleanup()
+
+    def _start(self, url):
+        return cs._handle_scan_start(
+            {"title": ["Show X"], "slug": ["show-x"], "url": [url]})
+
+    def test_disney_defaults_scan_seconds(self):
+        # Disney play pass dies in scan_title.sh without SCAN_SECONDS;
+        # the spawned scanner must get a 1h wall-clock default.
+        os.environ.pop("SCAN_SECONDS", None)
+        status, body = self._start(EP1)
+        self.assertEqual(status, 202)
+        env = self.captured["kwargs"].get("env")
+        self.assertIsNotNone(env)
+        self.assertEqual(env.get("SCAN_SECONDS"), "3600")
+
+    def test_disney_env_scan_seconds_respected(self):
+        os.environ["SCAN_SECONDS"] = "123"
+        status, _ = self._start(EP1)
+        self.assertEqual(status, 202)
+        self.assertIsNone(self.captured["kwargs"].get("env"))
+
+    def test_peacock_gets_no_scan_seconds_default(self):
+        os.environ.pop("SCAN_SECONDS", None)
+        status, body = self._start(PEACOCK_URL)
+        self.assertEqual(status, 202)
+        self.assertEqual(body["service"], "peacock")
+        self.assertIsNone(self.captured["kwargs"].get("env"))
 
 
 class TestServeTransition(unittest.TestCase):

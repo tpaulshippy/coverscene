@@ -1620,11 +1620,21 @@ class AbsoluteTracker:
         if chunk is None:
             return False
         if chunk["dur_max"] is None:
+            # Unknown-duration first chunk seen mid-stream: presume an
+            # ad pod only while t is within observed ad lengths (<=240s);
+            # a longer unknown-duration chunk is content.
             return (chunk["index"] == 0 and (chunk["t_min"] or 0) >= 20
-                    and chunk["samples"] >= 3)
+                    and chunk["samples"] >= 3
+                    and (chunk["t_max"] or 0) <= 240)
+        # Constant short duration = ad pod -- but only while t stays
+        # within it. An MSE chunk may first report a short finite
+        # duration and then grow (duration -> Infinity/null, which
+        # never updates dur_max); t running past dur_max means the
+        # chunk grew, not that it is still that short ad.
         return (chunk["samples"] >= 2
                 and (chunk["dur_max"] - chunk["dur_first"]) <= 1
-                and chunk["dur_max"] <= 240)
+                and chunk["dur_max"] <= 240
+                and (chunk["t_max"] or 0) <= chunk["dur_max"] + 5)
 
     def _finalize(self, chunk, next_dur):
         dur_max = chunk["dur_max"]
@@ -2680,12 +2690,18 @@ def _handle_scan_start(params):
             "--slug", slug, "--service", service, "--url", url]
     if profile:
         args += ["--profile", profile]
+    # Disney's play pass has no ended-stop: scan_title.sh dies without
+    # SCAN_SECONDS. Default it (1h wall) unless the server env set one;
+    # Peacock's step pass uses 0 = to asset end, so leave it alone.
+    env = None
+    if service == "disney" and not os.environ.get("SCAN_SECONDS"):
+        env = dict(os.environ, SCAN_SECONDS="3600")
     try:
         runs_dir.mkdir(parents=True, exist_ok=True)
         with open(log_path, "ab") as log_fh:
             subprocess.Popen(args, stdout=log_fh,
                              stderr=subprocess.STDOUT,
-                             start_new_session=True)
+                             start_new_session=True, env=env)
     except Exception as exc:
         return 502, {"ok": False, "error": repr(exc)}
     return 202, {"ok": True, "slug": slug, "url": url,
