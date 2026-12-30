@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Turn refine_window.py frames into presentation-aligned refined spans.
 
-Refine sampling records chunk-local ``t``; alignment anchors each
-window on its first sampled record: ``pres(t) ~= trigger_pres +
-(t - t_first)`` in-chunk (same alignment refine_window.py logs per
-window). A >25s drop in ``t`` inside a window means a chunk
-boundary/ad gap: alignment is invalid from there on, so those records
-are truncated (flagged in the report).
+Refine sampling records chunk-local ``t`` plus a presentation-clock
+estimate ``pres_t``. Alignment prefers ``pres_t`` whenever a record
+carries a finite one (``t := pres_t``), which survives >25s ``t``
+drops (chunk boundaries/ad gaps) inside a window; otherwise it
+anchors on the window's first sampled record: ``pres(t) ~=
+trigger_pres + (t - t_first)`` in-chunk (same alignment
+refine_window.py logs per window). A >25s ``t`` drop with no
+``pres_t`` invalidates trigger-relative alignment, so records from
+the drop onward are skipped until a ``pres_t`` record resumes
+alignment (flagged truncated in the report when any were skipped).
 
 Reads runs/<slug>-refine-<name>.frames.jsonl per window named in the
 refine log's ``trigger_pres`` lines, aligns every window onto the
@@ -48,12 +52,23 @@ def _finite_t(value):
 def align_window_records(records, trigger_pres):
     """Align one window's chunk-local records onto presentation time.
 
-    Returns ``(aligned_records, truncated)``: copies with
-    ``t = round(trigger_pres + (t - first_t), 3)`` (other keys
-    preserved). Records with a missing/non-finite ``t`` (or non-dict
-    records) are skipped. Records from the first >25s ``t`` drop
-    onward are dropped (chunk boundary/ad gap invalidates the
-    in-chunk arithmetic) and ``truncated`` is True when any dropped."""
+    Returns ``(aligned_records, truncated)``: copies (other keys
+    preserved, ``pres_t`` stripped) whose ``t`` is:
+
+    * the record's finite ``pres_t`` when it carries one -- this
+      never triggers truncation and resumes alignment after a chunk
+      drop, even mid-window;
+    * else ``round(trigger_pres + (t - first_t), 3)`` (the original
+      trigger-relative anchoring) when there has been no >25s ``t``
+      drop since the last record (or this is the first record).
+
+    Records with a missing/non-finite ``t`` (or non-dict records) are
+    skipped. A >25s ``t`` drop (chunk boundary/ad gap) without a
+    finite ``pres_t`` skips that record and every following record
+    without one -- trigger-relative arithmetic is invalid across the
+    boundary -- but a later finite-``pres_t`` record resumes
+    alignment. ``truncated`` is True when any record was skipped
+    that way."""
     trigger = _finite_t(trigger_pres)
     if trigger is None:
         return [], False
@@ -70,15 +85,32 @@ def align_window_records(records, trigger_pres):
     first_t = valid[0][0]
     aligned = []
     truncated = False
+    used_pres_t = False
+    dropped_pending = False
     prev_t = None
     for t, record in valid:
-        if prev_t is not None and prev_t - t > DROP_THRESHOLD_S:
+        pres_t = _finite_t(record.get("pres_t"))
+        drop = prev_t is not None and prev_t - t > DROP_THRESHOLD_S
+        if pres_t is not None:
+            # Presentation estimate is authoritative across chunk
+            # drops: keep the record, clear the dropped-pending state
+            # (subsequent pres_t records continue aligned).
+            out = dict(record)
+            out.pop("pres_t", None)  # alignment replaces it on the copy
+            out["t"] = pres_t
+            aligned.append(out)
+            used_pres_t = True
+            dropped_pending = False
+        elif drop or dropped_pending:
             truncated = True
-            break
-        out = dict(record)
-        out.pop("pres_t", None)  # stale chunk-session anchor; alignment is trigger-relative
-        out["t"] = round(trigger + (t - first_t), 3)
-        aligned.append(out)
+            dropped_pending = True
+            prev_t = t
+            continue
+        else:
+            out = dict(record)
+            out.pop("pres_t", None)  # alignment replaces it on the copy
+            out["t"] = round(trigger + (t - first_t), 3)
+            aligned.append(out)
         prev_t = t
     return aligned, truncated
 

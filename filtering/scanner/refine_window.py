@@ -6,23 +6,28 @@ Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
 * One continuous playback session. Traverse at --traverse-rate (default 2x;
   TRANSIT ONLY, not scanning -- re-applied per poll because Disney resets
   playbackRate at segment transitions) until the AX *presentation* clock
-  reaches the window start, then sample at --sample-rate (default 0.5x --
-  half-speed dense refinement of suspect windows only; the initial
-  localize scan runs at >=1fps realtime) with live_sample.py play mode.
-  Refinement VLM runs on every sampled frame in a window by default
-  (--vlm-on always): windows exist to verify flagged frames slowly,
-  and localize hits are often VLM-only (cheap classifiers score 0.0
-  on e.g. sexual_activity/kissing), so suspect-triggered VLM in
-  refine would never re-check the very frames that flagged the
-  window (verified live on 24: sex/kissing hits had classifier 0.00).
+  reaches the window start, then sample at --sample-rate (default 0.1x --
+  measurement-pass density: frame-by-frame-grade evidence over suspect
+  windows only; the initial localize scan runs at >=1fps realtime) with
+  live_sample.py play mode at maximum evaluation density
+  (--interval 0). Refinement VLM runs asynchronously by default
+  (--vlm-async, always passed): the cheap classifiers score every tick
+  and suspect frames are queued to the single-flight background VLM,
+  so non-suspect ticks never block on a multi-second sync verdict and
+  maximum sampling density holds; a dispatch dropped while the worker
+  is busy leaves the frame's cheap scores on its record for the rules
+  review queue. (This supersedes the earlier --vlm-on always sync
+  pass, whose results are still valid evidence but not dense.)
 * Windows are NOT wall-clock limited: the sampler runs unlimited
-  (--seconds 0) at maximum evaluation density (--interval 0), and
-  this parent polls the presentation clock until it reaches
-  window_pres + secs * sample_rate, however long that takes.
-  SECS sizes the window's content span (secs * sample_rate
-  presentation seconds), it is not a wall-clock sampling budget.
-  Ad pods inside the window are skipped by the sampler; they must
-  not end the window (their wall time does not consume the span).
+  (--seconds 0) and this parent polls the presentation clock until it
+  reaches the window end -- the explicit "end" from --windows-file
+  when present, else pres + secs * sample_rate -- however long that
+  takes, then SIGTERMs the sampler (which drains its in-flight VLM
+  verdict and flushes its buffered records). SECS sizes the window's
+  content span (secs * sample_rate presentation seconds), it is not a
+  wall-clock sampling budget. Ad pods inside the window are skipped
+  by the sampler; they must not end the window (their wall time does
+  not consume the span).
 * Presentation clock: AX remaining-time nodes converted via the Timeline
   slider's valuemax, disambiguated by continuity. The slider's own value
   (aria-valuenow) was observed frozen while video played on, so it is only
@@ -32,7 +37,7 @@ Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
   (/rate?rate=<sample-rate>): traverse leaves the player at the traverse
   rate, and live_sample --rate 1 is a no-op (SETRATE is only applied
   when != 1), so posting the rate explicitly is what actually slows the
-  player to the 0.5x refinement speed before sampling starts.
+  player to the --sample-rate refinement speed before sampling starts.
 * If the AX clock stays absent >~90s the player UI has wedged (controls
   unmounted): recover with Page.reload + autoplay (SCAN-TITLE.md), which
   resumes near the current position, then keep polling.
@@ -88,9 +93,12 @@ def log(*a):
 
 def load_windows_file(path) -> list:
     """Load a refine-windows JSON plan (scan_report.py
-    --refine-windows-out) as [(name, pres, secs), ...] in file order.
-    Entries are {"name", "pres", "secs"} dicts; types validated loosely
-    like --window parsing (name str, pres float, secs int)."""
+    --refine-windows-out) as [(name, pres, secs, end_or_None), ...] in
+    file order. Entries are {"name", "pres", "secs"} dicts, optionally
+    carrying an explicit presentation "end" (the plan's span end --
+    used as the sampling stop when present, since "secs" is sized at
+    the plan's sample rate); types validated loosely like --window
+    parsing (name str, pres/end finite floats, secs int)."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, list):
@@ -123,19 +131,37 @@ def load_windows_file(path) -> list:
                     f"windows file {path}: entry {idx} bad secs") from None
             if isinstance(secs_raw, str) and str(secs) != secs_raw.strip():
                 raise ValueError(f"windows file {path}: entry {idx} bad secs")
-        windows.append((name, pres, secs))
+        end_raw = entry.get("end")
+        if end_raw is None:
+            end = None
+        else:
+            if isinstance(end_raw, bool) or not isinstance(end_raw, (int, float)):
+                raise ValueError(f"windows file {path}: entry {idx} bad end")
+            end = float(end_raw)
+            if end != end or end in (float("inf"), float("-inf")):
+                raise ValueError(f"windows file {path}: entry {idx} bad end")
+        windows.append((name, pres, secs, end))
     return windows
 
 
-def window_end_pres(pres, secs, sample_rate) -> float:
+def window_end_pres(pres, secs, sample_rate, end=None) -> float:
     """Presentation time at which a window ends.
 
-    ``secs`` is the nominal wall-at-sample-rate sizing from
-    --window NAME:PRES:SECS / --windows-file, so the window's
+    An explicit finite ``end`` (from a --windows-file entry's "end")
+    wins; otherwise ``secs`` is the nominal wall-at-sample-rate sizing
+    from --window NAME:PRES:SECS / --windows-file, so the window's
     content span is ``secs * sample_rate`` presentation seconds
     (the convention scan_report.py's refine plan uses). Sampling
     runs until the presentation clock reaches this end, however
     long that takes in wall time."""
+    if end is not None and not isinstance(end, bool):
+        try:
+            end_f = float(end)
+        except (TypeError, ValueError):
+            end_f = None
+        if end_f is not None and end_f == end_f \
+                and end_f not in (float("inf"), float("-inf")):
+            return end_f
     return float(pres) + float(secs) * float(sample_rate)
 
 
@@ -314,7 +340,7 @@ async def run(args):
     windows = []
     for w in args.window or []:
         name, pres, secs = w.split(":")
-        windows.append((name, float(pres), int(secs)))
+        windows.append((name, float(pres), int(secs), None))
     if getattr(args, "windows_file", None):
         windows.extend(load_windows_file(args.windows_file))
     windows.sort(key=lambda x: x[1])
@@ -395,9 +421,10 @@ async def run(args):
                     _v = state_snapshot.get(_k)
                     if isinstance(_v, str) and _v:
                         state_extra_args += [_flag, _v]
-        targets = [(n, p) for n, p, _ in windows]
-        secs_by_name = {n: s for n, _, s in windows}
-        pres_by_name = {n: p for n, p, _ in windows}
+        targets = [(n, p) for n, p, _s, _e in windows]
+        secs_by_name = {n: s for n, _, s, _e in windows}
+        pres_by_name = {n: p for n, p, _, _e in windows}
+        end_by_name = {n: e for n, _, _, e in windows}
         while targets:
             name, pres = await traverse(cdp, targets, args.asset_uuid,
                                         args.traverse_rate,
@@ -416,19 +443,29 @@ async def run(args):
                 log(f"SKIP {name}: {out} exists")
                 continue
             end_pres = window_end_pres(pres_by_name[name], secs,
-                                       args.sample_rate)
+                                       args.sample_rate,
+                                       end_by_name.get(name))
             log(f"{name}: trigger_pres={pres:.1f} sampling {secs}s at "
                 f"{args.sample_rate}x until pres>={end_pres:g} -> {out}")
             # Unlimited sampler (--seconds 0) at maximum density
-            # (--interval 0): there is NO wall-clock budget and no
-            # subprocess timeout. This parent ends the window by
-            # presentation time (see below), so ad pods skipped by
-            # the sampler burn wall time without ending the window
-            # or consuming its content span.
+            # (--interval 0) with the async VLM queue (--vlm-async):
+            # there is NO wall-clock budget. This parent ends the
+            # window by presentation time (see below) and SIGTERMs
+            # the sampler, which drains + flushes before exiting
+            # (180s grace, then kill). Ad pods skipped by the sampler
+            # burn wall time without ending the window or consuming
+            # its content span. The async queue gate is lowered to
+            # safety>=0.2 (from the 0.5 suspect default): inside a
+            # flagged window we want verdicts on borderline frames
+            # too (verified live: a kissing-photo scene peaked at
+            # safety 0.47-0.59 and the 0.5 gate queued almost none
+            # of it); the single-flight queue drops most arrivals
+            # anyway, so this only changes WHICH frames get verdicts.
             proc = subprocess.Popen(
                 ["python3", "filtering/scanner/live_sample.py", "--mode", "play",
                  "--rate", str(args.sample_rate), "--interval", "0",
-                 "--vlm-on", args.vlm_on, "--safety", "on",
+                 "--vlm-on", args.vlm_on, "--vlm-async", "--safety", "on",
+                 "--safety-threshold", "0.2",
                  "--seconds", "0", *state_extra_args, "--out", out],
                 cwd=ROOT, env=env)
             prev_pres = pres
@@ -450,9 +487,16 @@ async def run(args):
                     if rc is not None:
                         break
                     log(f"window end reached (pres={polled_pres:.1f} >= "
-                        f"end={end_pres:g}); stopping sampler")
+                        f"end={end_pres:g}); stopping sampler (SIGTERM; "
+                        f"sampler drains its async VLM queue and flushes)")
                     proc.terminate()
-                    rc = proc.wait()
+                    try:
+                        rc = proc.wait(timeout=180)
+                    except subprocess.TimeoutExpired:
+                        log(f"{name}: sampler still alive 180s after "
+                            f"SIGTERM; killing")
+                        proc.kill()
+                        rc = proc.wait()
                     stopped_at_end = True
                     break
                 await asyncio.sleep(3)
@@ -492,12 +536,13 @@ def main():
     ap.add_argument("--window", action="append", required=False, default=None,
                     metavar="NAME:PRES:SECS",
                     help="repeatable; NAME:PRES:SECS where SECS sizes "
-                         "the window's content span (SECS * "
-                         "--sample-rate presentation seconds) -- "
-                         "sampling continues at maximum density until "
-                         "the presentation clock reaches "
-                         "PRES + SECS*sample-rate, regardless of wall "
-                         "time or ad pods inside the window (or use "
+                         "the window as SECS*sample-rate presentation "
+                         "seconds of content (at default 0.1x, "
+                         "secs=550 spans 55 pres-s) -- sampling "
+                         "continues at maximum density until the "
+                         "presentation clock reaches PRES + "
+                         "SECS*sample-rate, regardless of wall time "
+                         "or ad pods inside the window (or use "
                          "--windows-file; one is required)")
     ap.add_argument("--windows-file", default=None,
                     metavar="PATH",
@@ -519,15 +564,18 @@ def main():
     ap.add_argument("--traverse-rate", type=float, default=2.0,
                     help="transit-only playback rate to reach windows "
                          "(not a scanning rate)")
-    ap.add_argument("--sample-rate", type=float, default=0.5,
-                    help="half-speed dense refinement sampling rate "
-                         "(default 0.5x)")
+    ap.add_argument("--sample-rate", type=float, default=0.1,
+                    help="measurement-pass sampling rate: playback "
+                         "speed during refinement (default 0.1x = "
+                         "frame-by-frame-grade evidence density)")
     ap.add_argument("--vlm-on", choices=("off", "suspect", "shot", "always"),
-                    default="always",
+                    default="suspect",
                     help="VLM trigger inside refine windows (default "
-                         "always: windows verify flagged frames slowly, "
-                         "and localize hits are often VLM-only with "
-                         "cheap-classifier scores of 0)")
+                         "suspect: measurement mode -- the cheap "
+                         "classifiers score every tick and suspect "
+                         "frames are queued to the async VLM "
+                         "(--vlm-async), so non-suspect ticks never "
+                         "block on a sync verdict)")
     ap.add_argument("--cdp-port", type=int, default=9224)
     args = ap.parse_args()
     if not args.window and not args.windows_file:

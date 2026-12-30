@@ -969,5 +969,25 @@ class ScanStateWriterTest(unittest.TestCase):
                 "localize")
 
 
+class VlmAsyncSourceTest(unittest.TestCase):
+    """--vlm-async wiring (source-level: a behavioral test would need
+    run() against a live CDP session). Contract: opt-in store_true flag,
+    SIGTERM/SIGINT drain via stop_event, per-tick writes skipped only
+    in async mode, and a post-loop join+flush of buffered records."""
+
+    def test_vlm_async_flag_and_drain_wiring(self):
+        source = (Path(__file__).resolve().parent
+                  / "live_sample.py").read_text(encoding="utf-8")
+        self.assertIn('"--vlm-async", action="store_true"', source)
+        self.assertIn('getattr(args, "vlm_async", False)', source)
+        self.assertIn("add_signal_handler(_sig, stop_event.set)", source)
+        self.assertIn("signal.SIGTERM", source)
+        self.assertIn("signal.SIGINT", source)
+        self.assertIn("stop_event.is_set()", source)
+        # Deferred writes: both record sites guard the per-tick write.
+        self.assertEqual(source.count("if not vlm_async:"), 2)
+        self.assertIn("_worker.join(timeout=30)", source)
+
+
 if __name__ == "__main__":
     unittest.main()

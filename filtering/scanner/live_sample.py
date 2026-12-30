@@ -69,6 +69,15 @@ call also postpones the next audit (no audit spam right after a
 triggered call). Frames stay RAM-only either way: the image is passed to
 ``classify`` and deleted before the next tick, nothing hits disk.
 
+``--vlm-async`` (opt-in, default off -- sync behavior is unchanged):
+every trigger (suspect/shot/always or audit) queues on the existing
+single-flight background thread instead of blocking the tick, and the
+verdict attaches to its record on completion (dropped dispatches keep
+``vlm=None`` with the cheap scores still recorded). Records are then
+buffered in memory and flushed at loop end; SIGTERM/SIGINT (e.g. from
+refine_window.py at a window's presentation end) stop the loop
+gracefully, drain the in-flight verdict and flush the buffer.
+
 Step mode note: Disney+ may refuse -- or simply not move -- on direct
 ``currentTime`` sets (chunked player). Step mode therefore records the
 actual post-seek time, the target, and ``seek_drift`` (actual - target)
@@ -121,6 +130,7 @@ import json
 import math
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -1502,6 +1512,23 @@ async def run(args) -> int:
     vlm_model = getattr(args, "vlm_model", "qwen3-vl:2b-instruct")
     vlm_width = getattr(args, "vlm_width", 672)
     vlm_on = getattr(args, "vlm_on", "off") or "off"
+    # --vlm-async (opt-in, default off; sync behavior is unchanged when
+    # off): triggered VLM verdicts are queued on the single-flight
+    # background thread and attached to their records on completion;
+    # records are buffered in memory and flushed at loop end (see the
+    # drain after the loops below). stop_event is set by SIGTERM/SIGINT
+    # handlers installed only in async mode so a parent terminating the
+    # sampler at a window end (refine_window.py SIGTERM) drains the
+    # in-flight verdict and flushes the buffer instead of losing it.
+    vlm_async = bool(getattr(args, "vlm_async", False))
+    stop_event = asyncio.Event()
+    if vlm_async:
+        _loop = asyncio.get_running_loop()
+        for _sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                _loop.add_signal_handler(_sig, stop_event.set)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
     audit_every_value = _finite_number(getattr(args, "audit_every", 0))
     audit_every = (
         audit_every_value if audit_every_value and audit_every_value > 0 else 0.0
@@ -1681,6 +1708,18 @@ async def run(args) -> int:
         for the run. Any actual VLM run (or audit dispatch) resets the
         audit clock (``last_audit_t = t``), so triggered calls postpone
         the next periodic audit instead of audits piling up behind them.
+
+        With ``--vlm-async`` every trigger (suspect/shot/always OR an
+        audit hit) instead queues on the background thread and returns
+        (None, shot_flag) immediately -- ticks never block on the VLM.
+        The completion closure attaches the normalized verdict to the
+        record this tick is about to create: its index is
+        ``len(state_records)`` right now (records are appended exactly
+        once per scored tick, in order, after this returns), and by
+        completion time (>=1s later) that index exists. A dropped
+        dispatch (worker busy) leaves the record's vlm=None -- the
+        cheap scores are still on it for the rules review queue -- and
+        does NOT reset the audit clock, so the next tick retries.
         """
         nonlocal last_audit_t
         # Display at_t: presentation when anchored, chunk t otherwise.
@@ -1692,6 +1731,47 @@ async def run(args) -> int:
             last_audit_t is None or (float(t) - last_audit_t) >= audit_every
         )
         if vlm_disabled or vlm_on == "off":
+            return None, shot_flag
+        if vlm_async:
+            if not should_vlm(
+                    score, diff, shot_diff, vlm_on, audit_hit,
+                    safety_score=safety_score,
+                    safety_threshold=safety_threshold):
+                return None, shot_flag
+            if not _ensure_verifier():
+                return None, shot_flag
+            # Index of the record the caller appends right after this
+            # returns (see docstring). dispatch copies the image again
+            # internally; our own copy is for the completion closure's
+            # safe-frame publish after the caller drops its frame.
+            seq = len(state_records)
+            try:
+                copied = image.copy()
+            except Exception:
+                copied = image
+
+            def _done(result, _at_t, _seq=seq, _img=copied,
+                      _dt=display_t, _ct=float(t)):
+                result = _note_vlm_result(result, _dt)
+                # GIL makes this dict-item assignment safe against the
+                # main thread's appends; bounds-guarded because a
+                # (practically impossible) sub-microsecond completion
+                # could beat the append.
+                if 0 <= _seq < len(state_records):
+                    rec = state_records[_seq]
+                    rec["vlm"] = result
+                    rec["categories"] = (
+                        result.get("categories")
+                        if isinstance(result, dict) else None)
+                try:
+                    safe_frame_holder.publish(
+                        _img, result, _dt, chunk_t=_ct)
+                except Exception:
+                    pass
+
+            if desc_holder.dispatch(verifier, copied, display_t, _done,
+                                    chunk_t=float(t)):
+                last_audit_t = float(t)
             return None, shot_flag
         sync_hit = should_vlm(
             score, diff, shot_diff, vlm_on, False,
@@ -1837,6 +1917,8 @@ async def run(args) -> int:
                         return False, None
 
                     while True:
+                        if stop_event.is_set():
+                            break
                         if (
                             args.seconds > 0
                             and time.monotonic() - start_wall >= args.seconds
@@ -1924,8 +2006,9 @@ async def run(args) -> int:
                             pres_t=pres_t,
                         )
                         pending_chunk_roll = False
-                        fh.write(json.dumps(record) + "\n")
-                        fh.flush()
+                        if not vlm_async:
+                            fh.write(json.dumps(record) + "\n")
+                            fh.flush()
                         state_records.append(record)
                         scored += 1
                         write_state(state)
@@ -2019,6 +2102,8 @@ async def run(args) -> int:
                 prev_url = None
                 prev_pres_now = None
                 while True:
+                    if stop_event.is_set():
+                        break
                     tick_no += 1
                     _now = time.monotonic()
                     if prev_was_ad and tick_start is not None:
@@ -2127,8 +2212,9 @@ async def run(args) -> int:
                                     safety_error=safety_error,
                                     pres_t=pres_t,
                                 )
-                                fh.write(json.dumps(record) + "\n")
-                                fh.flush()
+                                if not vlm_async:
+                                    fh.write(json.dumps(record) + "\n")
+                                    fh.flush()
                                 state_records.append(record)
                                 scored += 1
                                 write_state(state)
@@ -2154,6 +2240,20 @@ async def run(args) -> int:
                     # spin at full rate through a whole pod.
                     await asyncio.sleep(
                         max(args.interval, 0.25) if is_ad else args.interval)
+            if vlm_async:
+                # Deferred write (async mode only): per-tick writes were
+                # skipped above because verdicts attach to records from
+                # the worker thread after creation. Join the in-flight
+                # worker (single-flight: only the latest thread can be
+                # running; join also covers its on_result callback),
+                # then flush every buffered record in order. Reached on
+                # natural loop end and on SIGTERM/SIGINT via stop_event.
+                _worker = desc_holder.thread
+                if _worker is not None:
+                    _worker.join(timeout=30)
+                for _record in state_records:
+                    fh.write(json.dumps(_record) + "\n")
+                fh.flush()
     print(f"[sample] done: scored={scored} gated={skipped_gate} "
           f"paused-skips={skipped_paused} ads-skipped={skipped_ad} "
           f"-> {out}", file=sys.stderr)
@@ -2210,6 +2310,15 @@ def main() -> int:
                     help="when to run the VLM: off (default), suspect "
                          "(classifier >= 0.08), shot (suspect or scene "
                          "change >= --shot-diff), always (every scored frame)")
+    ap.add_argument("--vlm-async", action="store_true",
+                    help="queue triggered VLM verdicts on a single "
+                         "background thread instead of blocking the tick "
+                         "(default off: synchronous VLM, byte-identical "
+                         "behavior). When on, every trigger from "
+                         "--vlm-on/--audit-every dispatches async and "
+                         "attaches to its record on completion (dropped "
+                         "when busy); records are buffered in memory and "
+                         "flushed on loop end or SIGTERM/SIGINT drain")
     ap.add_argument("--audit-every", type=float, default=0,
                     help="content seconds between forced VLM audits "
                          "(0 = off, default). Any VLM run resets the "

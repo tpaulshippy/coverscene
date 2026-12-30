@@ -73,13 +73,48 @@ class AlignWindowRecordsTest(unittest.TestCase):
         self.assertFalse(truncated)
         self.assertEqual([r["t"] for r in aligned], [500.0, 501.0])
 
+    def test_pres_t_preferred_over_trigger_relative_pre_drop(self):
+        # Finite pres_t wins over trigger-relative alignment even
+        # before any drop: aligned t == pres_t, not trigger+(t-first).
+        records = [dict(rec(100.0), pres_t=1100.0),
+                   dict(rec(102.0), pres_t=1102.0)]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 1150.0)
+        self.assertFalse(truncated)
+        self.assertEqual([r["t"] for r in aligned], [1100.0, 1102.0])
+
+    def test_crossover_drop_then_pres_t_records_kept_aligned(self):
+        # >25s drop without pres_t: skipped (truncated), but later
+        # pres_t records resume alignment at their pres_t.
+        records = [dict(rec(100.0), pres_t=1100.0),
+                   dict(rec(102.0), pres_t=1102.0),
+                   rec(50.0),
+                   rec(52.0),
+                   dict(rec(54.0), pres_t=1110.0),
+                   dict(rec(56.0), pres_t=1112.0)]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 1150.0)
+        self.assertTrue(truncated)
+        self.assertEqual([r["t"] for r in aligned],
+                         [1100.0, 1102.0, 1110.0, 1112.0])
+        for aligned_rec in aligned:
+            self.assertNotIn("pres_t", aligned_rec)
+
+    def test_pres_t_record_at_drop_does_not_truncate(self):
+        records = [rec(100.0), dict(rec(50.0), pres_t=1050.0),
+                   dict(rec(52.0), pres_t=1052.0)]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 1000.0)
+        self.assertFalse(truncated)
+        self.assertEqual([r["t"] for r in aligned], [1000.0, 1050.0, 1052.0])
+
     def test_pres_t_stripped_from_aligned_copies(self):
         records = [dict(rec(100.0), pres_t=9999.0),
                    dict(rec(102.0), pres_t=10001.0)]
         aligned, truncated = summarize_refine.align_window_records(
             records, 1150.0)
         self.assertFalse(truncated)
-        self.assertEqual([r["t"] for r in aligned], [1150.0, 1152.0])
+        self.assertEqual([r["t"] for r in aligned], [9999.0, 10001.0])
         for aligned_rec in aligned:
             self.assertNotIn("pres_t", aligned_rec)
         # Originals untouched (strip applies to the copies only).
@@ -170,7 +205,7 @@ class LoadWindowsFileTest(unittest.TestCase):
             ]), encoding="utf-8")
             self.assertEqual(
                 refine_window.load_windows_file(path),
-                [("w00", 1000.0, 90), ("w01", 2000.0, 120)])
+                [("w00", 1000.0, 90, 1045.0), ("w01", 2000.0, 120, None)])
 
     def test_rejects_bad_entries(self):
         import refine_window
@@ -180,6 +215,8 @@ class LoadWindowsFileTest(unittest.TestCase):
             [{"name": "w00", "pres": "soon", "secs": 90}],     # bad pres
             [{"name": "w00", "pres": 1.0, "secs": 90.5}],      # bad secs
             [{"name": "w00", "pres": 1.0}],                    # missing secs
+            [{"name": "w00", "pres": 1.0, "secs": 90,
+              "end": "soon"}],                                  # bad end
             ["w00:1:90"],                                      # not an object
         ]
         with TemporaryDirectory() as td:
@@ -196,6 +233,17 @@ class WindowEndPresTest(unittest.TestCase):
         # 110 nominal secs at 0.5x span 55 presentation seconds.
         self.assertEqual(
             refine_window.window_end_pres(1435, 110, 0.5), 1490.0)
+
+    def test_explicit_end_wins_over_secs_sizing(self):
+        import refine_window
+        self.assertEqual(
+            refine_window.window_end_pres(1435, 110, 0.1, 1500.0), 1500.0)
+        self.assertEqual(
+            refine_window.window_end_pres(1435, 110, 0.1, end=1500.0), 1500.0)
+        # No explicit end: secs * rate (550 nominal secs at the new
+        # 0.1x measurement default span 55 presentation seconds).
+        self.assertAlmostEqual(
+            refine_window.window_end_pres(1000, 550, 0.1), 1055.0)
 
     def test_none_pres_never_reaches_end(self):
         import refine_window
