@@ -9,8 +9,12 @@ Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
   reaches the window start, then sample at --sample-rate (default 0.5x --
   half-speed dense refinement of suspect windows only; the initial
   localize scan runs at >=1fps realtime) with live_sample.py play mode.
-  Refinement VLM is targeted -- it fires only on combined suspects
-  (NudeNet exposed >= 0.08 or safety max(NSFW, NSFL) >= safety threshold).
+  Refinement VLM runs on every sampled frame in a window by default
+  (--vlm-on always): windows exist to verify flagged frames slowly,
+  and localize hits are often VLM-only (cheap classifiers score 0.0
+  on e.g. sexual_activity/kissing), so suspect-triggered VLM in
+  refine would never re-check the very frames that flagged the
+  window (verified live on 24: sex/kissing hits had classifier 0.00).
 * Presentation clock: AX remaining-time nodes converted via the Timeline
   slider's valuemax, disambiguated by continuity. The slider's own value
   (aria-valuenow) was observed frozen while video played on, so it is only
@@ -41,6 +45,11 @@ Usage:
   refine_window.py --slug rivals-s1e1 --asset-uuid <uuid> --attach \
     --window bed:3050:380
 
+Automatic refinement (scan_title.sh, Disney): --windows-file takes a
+scan_report.py --refine-windows-out plan and --seek-start seeks before
+the first window and verifies the presentation clock is still before
+it (aborts rather than sampling the wrong content).
+
 Windows are processed in presentation order in ONE session. Outputs:
 runs/<slug>-refine-<name>.frames.jsonl (skipped if already present).
 Frames stay in RAM (live_sample); only records land on disk.
@@ -66,6 +75,47 @@ BEST = ("[...document.querySelectorAll('video')].sort((a,b)=>{"
 
 def log(*a):
     print(f"[{time.strftime('%H:%M:%S')}]", *a, flush=True)
+
+
+def load_windows_file(path) -> list:
+    """Load a refine-windows JSON plan (scan_report.py
+    --refine-windows-out) as [(name, pres, secs), ...] in file order.
+    Entries are {"name", "pres", "secs"} dicts; types validated loosely
+    like --window parsing (name str, pres float, secs int)."""
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, list):
+        raise ValueError(f"windows file {path}: expected a JSON list")
+    windows = []
+    for idx, entry in enumerate(data):
+        if not isinstance(entry, dict):
+            raise ValueError(f"windows file {path}: entry {idx} not an object")
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"windows file {path}: entry {idx} bad name")
+        pres_raw = entry.get("pres")
+        if isinstance(pres_raw, bool) or not isinstance(pres_raw, (int, float)):
+            raise ValueError(f"windows file {path}: entry {idx} bad pres")
+        pres = float(pres_raw)
+        if pres != pres or pres in (float("inf"), float("-inf")):
+            raise ValueError(f"windows file {path}: entry {idx} bad pres")
+        secs_raw = entry.get("secs")
+        if isinstance(secs_raw, bool):
+            raise ValueError(f"windows file {path}: entry {idx} bad secs")
+        if isinstance(secs_raw, float):
+            if not secs_raw.is_integer():
+                raise ValueError(f"windows file {path}: entry {idx} bad secs")
+            secs = int(secs_raw)
+        else:
+            try:
+                secs = int(secs_raw)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"windows file {path}: entry {idx} bad secs") from None
+            if isinstance(secs_raw, str) and str(secs) != secs_raw.strip():
+                raise ValueError(f"windows file {path}: entry {idx} bad secs")
+        windows.append((name, pres, secs))
+    return windows
 
 
 def control_url():
@@ -191,9 +241,11 @@ async def run(args):
     os.environ["CDP_PORT"] = str(args.cdp_port)
     ctrl = control_url()
     windows = []
-    for w in args.window:
+    for w in args.window or []:
         name, pres, secs = w.split(":")
         windows.append((name, float(pres), int(secs)))
+    if getattr(args, "windows_file", None):
+        windows.extend(load_windows_file(args.windows_file))
     windows.sort(key=lambda x: x[1])
 
     if not args.attach:
@@ -218,6 +270,60 @@ async def run(args):
                     "retry with --attach after positioning, or click the "
                     "episode row that starts from the beginning")
                 return 2
+        if getattr(args, "seek_start", None) is not None:
+            seek_target = float(args.seek_start)
+            try:
+                post(ctrl, f"/seek?pres={seek_target:g}")
+            except Exception as e:
+                log(f"WARNING: seek-start post failed: {e}")
+            await asyncio.sleep(2)
+            first_target = windows[0][1] if windows else None
+            pres = None
+            # Retry only on a missing reading (chrome not mounted yet);
+            # a valid reading at/past the first window aborts at once:
+            # traverse() would otherwise trigger immediately and sample
+            # the wrong content.
+            for _attempt in range(5):
+                pres, _smax = await poll_pres(cdp, seek_target, None)
+                if pres is not None:
+                    break
+                await asyncio.sleep(2)
+            if pres is None or first_target is None or pres >= first_target:
+                log(f"ABORT seek-start verify: pres={pres} "
+                    f"seek_target={seek_target:g} "
+                    f"first_window={first_target}; refusing to sample "
+                    f"the wrong content")
+                return 2
+            log(f"seek-start verified: pres={pres:.1f} < "
+                f"first window {first_target:g}")
+        # Publish live refine progress to the monitor via the main
+        # scan-state file, like the localize pass: the sampler gets
+        # --scan-state (phase "refine"), so the monitor's Now-scanning
+        # description, safe-shot still and counts update during the
+        # slow pass instead of freezing at localize-end. Counts during
+        # refine are window-local and found/flagged are window-local
+        # (chunk-local times) -- both are restored from the snapshot
+        # taken here when the loop ends, so the final state is the
+        # localize one again (callers may then stamp their own phase).
+        state_path = ROOT / "filtering/scanner/runs" \
+            / f"{args.slug}.scan-state.json"
+        state_snapshot = None
+        state_extra_args = []
+        if state_path.is_file():
+            try:
+                state_snapshot = json.loads(state_path.read_text())
+            except Exception:
+                state_snapshot = None
+            if isinstance(state_snapshot, dict):
+                state_extra_args = [
+                    "--scan-state", str(state_path),
+                    "--scan-phase", "refine",
+                    "--scan-slug", args.slug]
+                for _k, _flag in (("asset_id", "--asset-id"),
+                                  ("service", "--service")):
+                    _v = state_snapshot.get(_k)
+                    if isinstance(_v, str) and _v:
+                        state_extra_args += [_flag, _v]
         targets = [(n, p) for n, p, _ in windows]
         secs_by_name = {n: s for n, _, s in windows}
         while targets:
@@ -241,8 +347,8 @@ async def run(args):
             r = subprocess.run(
                 ["python3", "filtering/scanner/live_sample.py", "--mode", "play",
                  "--rate", str(args.sample_rate), "--interval", "0.25",
-                 "--vlm-on", "suspect", "--safety", "on",
-                 "--seconds", str(secs), "--out", out],
+                 "--vlm-on", args.vlm_on, "--safety", "on",
+                 "--seconds", str(secs), *state_extra_args, "--out", out],
                 cwd=ROOT, env=env, timeout=secs + 300)
             log(f"{name}: sampler exit={r.returncode}")
             if targets:
@@ -250,6 +356,19 @@ async def run(args):
                     post(ctrl, f"/rate?rate={args.traverse_rate}")
                 except Exception:
                     pass
+    if state_snapshot is not None and state_path.is_file():
+        try:
+            _cur = json.loads(state_path.read_text())
+            for _k in ("counts", "found", "flagged", "phase"):
+                if _k in state_snapshot:
+                    _cur[_k] = state_snapshot[_k]
+            _tmp = state_path.parent / (state_path.name + ".tmp")
+            _tmp.write_text(json.dumps(_cur, indent=2) + "\n")
+            _tmp.replace(state_path)
+            log("scan-state restored (pre-refine counts/flagged/phase); "
+                "final refine description/frame kept")
+        except Exception as e:
+            log(f"WARNING: scan-state restore failed: {e}")
     try:
         post(ctrl, "/pause")
     except Exception:
@@ -261,9 +380,19 @@ async def run(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--slug", required=True, help="output prefix runs/<slug>-refine-<name>.frames.jsonl")
-    ap.add_argument("--window", action="append", required=True,
+    ap.add_argument("--window", action="append", required=False, default=None,
                     metavar="NAME:PRES:SECS",
-                    help="repeatable; start presentation s + sample wall seconds")
+                    help="repeatable; start presentation s + sample wall "
+                         "seconds (or use --windows-file; one is required)")
+    ap.add_argument("--windows-file", default=None,
+                    metavar="PATH",
+                    help="JSON refine-window plan (scan_report.py "
+                         "--refine-windows-out); entries append to "
+                         "--window windows")
+    ap.add_argument("--seek-start", type=float, default=None, metavar="PRES",
+                    help="seek to this presentation time before traversing "
+                         "and verify pres is still before the first "
+                         "window (abort otherwise); --attach auto-refine")
     ap.add_argument("--attach", action="store_true",
                     help="reuse the current player session (no navigation)")
     ap.add_argument("--browse-url", default="",
@@ -278,8 +407,16 @@ def main():
     ap.add_argument("--sample-rate", type=float, default=0.5,
                     help="half-speed dense refinement sampling rate "
                          "(default 0.5x)")
+    ap.add_argument("--vlm-on", choices=("off", "suspect", "shot", "always"),
+                    default="always",
+                    help="VLM trigger inside refine windows (default "
+                         "always: windows verify flagged frames slowly, "
+                         "and localize hits are often VLM-only with "
+                         "cheap-classifier scores of 0)")
     ap.add_argument("--cdp-port", type=int, default=9224)
     args = ap.parse_args()
+    if not args.window and not args.windows_file:
+        ap.error("--window or --windows-file required")
     if not args.attach and not (args.browse_url and args.episode_needle):
         ap.error("--browse-url and --episode-needle required unless --attach")
     raise SystemExit(asyncio.run(run(args)))

@@ -2548,6 +2548,31 @@ async def _click_seek_bar(cdp, target_pres):
     return True
 
 
+def direct_seek_target(target, dur, pres_max):
+    """Asset-clock target for a direct (no bar-click) presentation seek,
+    or None when the direct path is unsafe.
+
+    The direct set is only valid when ``dur`` is the WHOLE-asset
+    duration: on chunked playback (Disney+) ``dur`` is the current
+    chunk's duration, far below the whole-title ``pres_max``, so
+    target + (dur - pres_max) goes negative and clamps to the chunk
+    start (the seek silently does nothing). Allow a small positive
+    offset (Peacock whole-asset case: dur >= pres_max - 30) only;
+    anything else falls through to the bar-click path. Pure helper."""
+    vals = []
+    for v in (target, dur, pres_max):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        f = float(v)
+        if f != f or f in (float("inf"), float("-inf")):
+            return None
+        vals.append(f)
+    tgt, dur_f, pres_max_f = vals
+    if dur_f < pres_max_f - 30:
+        return None
+    return tgt + (dur_f - pres_max_f)
+
+
 async def _seek_pres_async(target):
     """Seek by PRESENTATION time via the player's own seek-bar click.
 
@@ -2565,10 +2590,11 @@ async def _seek_pres_async(target):
         # two durations (asset dur - presentation dur), not from the
         # stepwise-floor valuenow.
         st0 = json.loads(await cdp.eval(STATE_EXPR))
-        if (not st0.get("paused") and st0.get("t") is not None
-                and st0.get("pres_max") and st0.get("dur")):
-            offset = float(st0["dur"]) - float(st0["pres_max"])
-            asset_target = float(target) + offset
+        asset_target = None
+        if not st0.get("paused") and st0.get("t") is not None:
+            asset_target = direct_seek_target(
+                target, st0.get("dur"), st0.get("pres_max"))
+        if asset_target is not None:
             await cdp.eval(js_action("seek", {"t": [repr(asset_target)]}))
             await asyncio.sleep(1.2)
             now = json.loads(await cdp.eval(STATE_EXPR))

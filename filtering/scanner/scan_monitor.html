@@ -79,6 +79,51 @@
   .now-meta { margin-top: 8px; color: #b9b9c2; font-size: 13.5px;
               font-variant-numeric: tabular-nums; }
   .now-chips { margin-top: 10px; }
+  /* Scan stage stepper: at-a-glance summary above "Now scanning".
+     State is never colour alone: completed = green dot with a check,
+     current = accent-filled dot with a ring + bold label, skipped =
+     dashed empty dot, upcoming = hollow dot. */
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px;
+             padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0);
+             white-space: nowrap; border: 0; }
+  .stepper-wrap { background: #16161a; border: 1px solid #555;
+                  border-radius: 12px; padding: 12px 10px 10px;
+                  margin-bottom: 14px; }
+  .stepper-title { font-size: 13px; font-weight: 700; letter-spacing: .08em;
+                   text-transform: uppercase; color: #b9b9c2;
+                   margin-bottom: 10px; }
+  .stepper { display: flex; list-style: none; margin: 0; padding: 0; }
+  .stepper.is-error { opacity: .45; }
+  .step { flex: 1 1 0; min-width: 0; position: relative; display: flex;
+          flex-direction: column; align-items: center; gap: 6px;
+          text-align: center; }
+  .step::before { content: ""; position: absolute; top: 11px; left: 0;
+                  right: 0; height: 2px; background: #555; }
+  .step:first-child::before { left: 50%; }
+  .step:last-child::before { right: 50%; }
+  .step-dot { position: relative; z-index: 1; width: 22px; height: 22px;
+              border-radius: 50%; border: 2px solid #555; background: #222d;
+              display: flex; align-items: center; justify-content: center;
+              box-sizing: border-box; color: #101013; font-size: 12px;
+              font-weight: 700; }
+  .step.is-done .step-dot { border-color: #34c759; background: #34c759; }
+  .step.is-done .step-dot::after { content: "✓"; }
+  .step.is-current .step-dot { border-color: #fc0; background: #fc0;
+              box-shadow: 0 0 0 3px rgba(252, 204, 0, .22); }
+  /* Done at phase=done is current + finished: green check, accent ring. */
+  .step.is-current.is-done .step-dot { border-color: #34c759;
+              box-shadow: 0 0 0 3px rgba(252, 204, 0, .35); }
+  .step.is-skipped .step-dot { border-style: dashed; background: transparent; }
+  .step.is-skipped .step-dot::after { content: "–"; color: #b9b9c2; }
+  .step-label { font-size: 12px; font-weight: 600; color: #b9b9c2;
+                line-height: 1.2; }
+  .step.is-done .step-label { color: #d7d7de; }
+  .step.is-current .step-label { color: #fff; font-weight: 700; }
+  .step.is-done::before { background: #34c759; }
+  .step.is-current::before { background: #fc0; }
+  .step.is-current.is-done::before { background: #34c759; }
+  .step.is-skipped + .step.is-done::before { background: #555; }
+  @media (max-width: 400px) { .step-label { font-size: 11px; } }
   /* Delayed safe-shot still: no live video -- only the latest
      VLM-cleared safe frame, held in a reserved 16:9 box so the
      first frame lands without shifting the block. The chip's text
@@ -222,6 +267,16 @@
 
   <section class="panel" aria-labelledby="statusHead">
     <h2 id="statusHead">Status</h2>
+    <div class="stepper-wrap">
+      <div class="stepper-title">Scan stage</div>
+      <ol class="stepper" id="scanStepper" aria-label="Scan stages">
+        <li class="step" data-stage="preflight"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Preflight</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="navigate"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Navigate</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="localize"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Localize</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="refine"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Refine</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="done"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Done</span><span class="step-note sr-only">upcoming</span></li>
+      </ol>
+    </div>
     <div class="now-block">
       <div class="now-title">Now scanning</div>
       <figure class="safe-frame">
@@ -291,6 +346,7 @@
   var initMsg = document.getElementById('initMsg');
   var currentSlugEl = document.getElementById('currentSlug');
   var scanPhaseEl = document.getElementById('scanPhase');
+  var stepperEl = document.getElementById('scanStepper');
   var scanErrorRow = document.getElementById('scanErrorRow');
   var scanErrorEl = document.getElementById('scanError');
   var posTitleEl = document.getElementById('posTitle');
@@ -335,6 +391,13 @@
   // episode/scan never inherits the previous one's duration.
   var stickyDur = null;
   var stickyKey = null;
+  // Presentation-offset anchor for display-only timestamp conversion:
+  // scan payloads carry chunk-local at_t values (Disney+ resets t per
+  // chunk), while /state abs_t is episode presentation time. The
+  // latest finite (abs_t - t) pair lets the "Now scanning" meta lines
+  // show episode time; payloads themselves stay chunk-local raw truth.
+  var lastAbsOffset = null;
+  var lastOffsetT = null;
 
   function querySlug() {
     var m = location.search.match(/[?&]slug=([^&]*)/);
@@ -608,6 +671,14 @@
         if (isFinite(pn)) { pos = pn; break; }
       }
     }
+    // Anchor for presentClock(): record the presentation offset
+    // whenever both clocks are present in this sample.
+    if (st.abs_t !== undefined && st.abs_t !== null && st.abs_t !== '' &&
+        st.t !== undefined && st.t !== null && st.t !== '' &&
+        isFinite(Number(st.abs_t)) && isFinite(Number(st.t))) {
+      lastAbsOffset = Number(st.abs_t) - Number(st.t);
+      lastOffsetT = Number(st.t);
+    }
     var durKeys = ['runtime_s', 'pres_max', 'dur'];
     for (var di = 0; di < durKeys.length; di++) {
       var dv = st[durKeys[di]];
@@ -824,6 +895,26 @@
     function pad(x) { return (x < 10 ? '0' : '') + x; }
     return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
   }
+  // Present a chunk-local payload timestamp (at_t from live_sample
+  // records) as episode presentation time for display only -- the
+  // payload value itself stays chunk-local. Conversion applies only
+  // when the timestamp plausibly belongs to the current chunk: an
+  // offset anchor exists and chunkT is no more than 60s ahead of the
+  // anchor's chunk-local t. A sticky description carried over from
+  // the previous chunk has at_t near that chunk's end, far ahead of
+  // the new chunk's small anchor t, so it stays raw rather than
+  // overshooting by a whole chunk; a same-chunk older description
+  // (chunkT behind the anchor) converts normally.
+  function presentClock(chunkT) {
+    if (chunkT === undefined || chunkT === null || chunkT === '') {
+      return fmtClock(chunkT);
+    }
+    var t = Number(chunkT);
+    if (lastAbsOffset !== null && isFinite(t) && t <= lastOffsetT + 60) {
+      return fmtClock(t + lastAbsOffset);
+    }
+    return fmtClock(chunkT);
+  }
   // Delayed safe-shot still: current.frame is published only after a
   // VLM clean verdict, so its presence means the shot is confirmed
   // safe. It is sticky -- a later payload without a frame (e.g. the
@@ -851,14 +942,15 @@
     shownFrameKey = key;
     safeFrameImgEl.src = uri;
     safeFrameImgEl.alt = 'Latest VLM-cleared safe frame (shot @ ' +
-      fmtClock(frame.at_t) + ')';
+      presentClock(frame.at_t) + ')';
     safeFrameImgEl.classList.remove('hidden');
     safeFramePlaceholderEl.classList.add('hidden');
     safeFrameChipEl.classList.remove('hidden');
-    safeFrameMetaEl.textContent = 'shot @ ' + fmtClock(frame.at_t) +
+    safeFrameMetaEl.textContent = 'shot @ ' + presentClock(frame.at_t) +
       ' · VLM updated ' + formatHMS(frame.updated_at);
   }
   function resetNowScanning() {
+    renderStepper(null);
     clearSafeFrame();
     nowDescEl.textContent = 'No VLM description yet — latest frame: — @ —';
     nowDescEl.className = 'now-fallback';
@@ -879,7 +971,7 @@
       nowDescEl.textContent = String(descText);
       nowDescEl.className = 'now-live';
       nowMetaEl.textContent = 'described frame at ' +
-        fmtClock(firstNumber(descObj, ['at_t', 'at', 't'])) +
+        presentClock(firstNumber(descObj, ['at_t', 'at', 't'])) +
         ' · updated ' + formatHMS(firstValue(descObj, ['updated_at', 'updatedAt']));
       var cats = descObj ? descObj.categories : null;
       if (cats && typeof cats === 'object') {
@@ -918,9 +1010,59 @@
     renderFlagged([], false);
     resetNowScanning();
   }
+  // Stage stepper summary of the raw phase (the Phase kv row below
+  // still shows the raw string). Mapping: stages before the current
+  // phase are completed, the phase itself is current (aria-current),
+  // later stages are upcoming. Two honest exceptions:
+  // - error: no current stage and no invented progress -- the whole
+  //   stepper dims and the Error row carries the message.
+  // - done: Refine is shown neutral/skipped, NOT completed, because
+  //   scan-state carries no refine-ran signal (refine may have run
+  //   or been skipped via AUTO_REFINE=0); claiming completion would
+  //   be false when it was skipped. Done itself is current+finished.
+  // Unknown/missing phase: every stage upcoming, no current.
+  function renderStepper(phase) {
+    if (!stepperEl) return;
+    var p = (phase === undefined || phase === null)
+      ? '' : String(phase).trim().toLowerCase();
+    var order = ['preflight', 'navigate', 'localize', 'refine', 'done'];
+    var idx = order.indexOf(p);
+    stepperEl.classList.toggle('is-error', p === 'error');
+    for (var i = 0; i < stepperEl.children.length; i++) {
+      var li = stepperEl.children[i];
+      var stage = li.getAttribute('data-stage');
+      var si = order.indexOf(stage);
+      var noteEl = li.querySelector('.step-note');
+      li.classList.remove('is-done');
+      li.classList.remove('is-current');
+      li.classList.remove('is-skipped');
+      li.removeAttribute('aria-current');
+      var note = 'upcoming';
+      if (p !== 'error' && idx >= 0 && si >= 0) {
+        if (p === 'done' && stage === 'refine') {
+          li.classList.add('is-skipped');
+          note = 'not reported, may have been skipped';
+        } else if (si < idx) {
+          li.classList.add('is-done');
+          note = 'completed';
+        } else if (si === idx) {
+          li.classList.add('is-current');
+          li.setAttribute('aria-current', 'step');
+          if (p === 'done') {
+            li.classList.add('is-done');
+            note = 'completed';
+          } else {
+            note = 'current stage';
+          }
+        }
+      }
+      if (noteEl) noteEl.textContent = note;
+    }
+  }
   function renderScanState(data) {
     var phase = firstValue(data, ['phase', 'status', 'state']);
     scanPhaseEl.textContent = phase !== undefined ? String(phase) : '—';
+    renderStepper(phase);
     var err = firstValue(data, ['error']);
     if (err !== undefined && err !== null && err !== '') {
       scanErrorEl.textContent = typeof err === 'string'
@@ -976,7 +1118,7 @@
   }
   function pollScanState() {
     var slug = currentSlug();
-    if (slug !== lastSeenSlug) { clearSafeFrame(); lastSeenSlug = slug; }
+    if (slug !== lastSeenSlug) { renderStepper(null); clearSafeFrame(); lastSeenSlug = slug; }
     currentSlugEl.textContent = slug || '—';
     if (scanInFlight || activeInFlight) return;
     if (!slug) {

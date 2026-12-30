@@ -1033,5 +1033,35 @@ class ControlPerfTestBase(unittest.TestCase):
                     os.environ["SERVE_DIR"] = orig_serve_env
 
 
+class DirectSeekTargetTest(unittest.TestCase):
+    """direct_seek_target: chunked dur (<< pres_max) must fall through
+    to the bar-click path; whole-asset dur takes the direct set."""
+
+    def test_chunked_disney_dur_rejected(self):
+        # Verified live bug: dur is the chunk asset duration, target
+        # 1150 + (chunk - 2562) went negative and clamped to chunk start.
+        self.assertIsNone(cs.direct_seek_target(1150.0, 600.0, 2562.0))
+        self.assertIsNone(cs.direct_seek_target(1150.0, 2531.0, 2562.0))
+
+    def test_whole_asset_offset_allowed(self):
+        # Peacock whole-asset: dur slightly above pres_max.
+        self.assertAlmostEqual(
+            cs.direct_seek_target(100.0, 11018.8, 10824.0), 294.8)
+        # Small negative offset within tolerance is still direct.
+        self.assertAlmostEqual(
+            cs.direct_seek_target(100.0, 2550.0, 2562.0), 88.0)
+        # Boundary: dur == pres_max - 30 exactly is allowed.
+        self.assertAlmostEqual(
+            cs.direct_seek_target(100.0, 2532.0, 2562.0), 70.0)
+
+    def test_missing_or_nonfinite_rejected(self):
+        self.assertIsNone(cs.direct_seek_target(100.0, None, 2562.0))
+        self.assertIsNone(cs.direct_seek_target(100.0, 2562.0, None))
+        self.assertIsNone(cs.direct_seek_target(100.0, float("inf"), 2562.0))
+        self.assertIsNone(cs.direct_seek_target(100.0, 2562.0, float("nan")))
+        self.assertIsNone(cs.direct_seek_target(100.0, "2562", 2562.0))
+        self.assertIsNone(cs.direct_seek_target(100.0, True, 2562.0))
+
+
 if __name__ == "__main__":
     unittest.main()

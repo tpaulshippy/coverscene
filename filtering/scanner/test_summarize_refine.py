@@ -1,0 +1,211 @@
+"""Tests for summarize_refine.py + refine_window.load_windows_file.
+
+Synthetic records/files only (no CDP, no guest, no classifier).
+
+Run from the repo root:
+    python3 -m unittest filtering.scanner.test_summarize_refine -v
+"""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+try:
+    from filtering.scanner import summarize_refine
+except ImportError:
+    import summarize_refine  # noqa: F401
+
+
+def rec(t, clf=0.0, cats=None, desc=""):
+    vlm = None
+    if cats is not None:
+        vlm = {"description": desc, "categories": cats, "confidence": 3,
+               "error": None, "model": "fake", "latency_s": 0.1}
+    return {"t": t, "classifier": clf, "verifier": None,
+            "hits": [], "vlm": vlm, "categories": cats}
+
+
+class AlignWindowRecordsTest(unittest.TestCase):
+    def test_basic_alignment_arithmetic(self):
+        records = [rec(100.0), rec(102.5), rec(104.0)]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 1150.0)
+        self.assertFalse(truncated)
+        self.assertEqual([r["t"] for r in aligned], [1150.0, 1152.5, 1154.0])
+        # Originals untouched; other keys preserved on the copies.
+        self.assertEqual([r["t"] for r in records], [100.0, 102.5, 104.0])
+        self.assertEqual(aligned[1]["classifier"], 0.0)
+
+    def test_truncation_at_first_large_drop(self):
+        records = [rec(100.0), rec(102.0), rec(50.0), rec(52.0)]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 1000.0)
+        self.assertTrue(truncated)
+        self.assertEqual([r["t"] for r in aligned], [1000.0, 1002.0])
+
+    def test_drop_of_exactly_25s_does_not_truncate(self):
+        records = [rec(100.0), rec(75.0)]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 1000.0)
+        self.assertFalse(truncated)
+        self.assertEqual([r["t"] for r in aligned], [1000.0, 975.0])
+
+    def test_nonfinite_t_skipped_not_crashing(self):
+        records = [
+            {"t": float("nan"), "classifier": 9.9},
+            {"t": float("inf"), "classifier": 9.9},
+            {"t": None},
+            {"t": "soon"},
+            {"classifier": 0.5},
+            "not-a-dict",
+            rec(200.0),
+            {"t": float("-inf")},
+            rec(201.0),
+        ]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 500.0)
+        self.assertFalse(truncated)
+        self.assertEqual([r["t"] for r in aligned], [500.0, 501.0])
+
+    def test_empty_and_all_invalid(self):
+        self.assertEqual(
+            summarize_refine.align_window_records([], 100.0), ([], False))
+        self.assertEqual(
+            summarize_refine.align_window_records(
+                [{"t": float("nan")}], 100.0), ([], False))
+
+
+class SummarizeTest(unittest.TestCase):
+    def _write_frames(self, runs, name, records):
+        path = runs / name
+        path.write_text(
+            "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        return path
+
+    def test_summarize_aligns_computes_spans_notes_missing(self):
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            (runs / "myshow.asset.json").write_text(json.dumps(
+                {"schema": 1, "asset_id": "asset-xyz",
+                 "intervals": [], "review": []}), encoding="utf-8")
+            # Chunk-local t anchored at trigger_pres=1000.0 below.
+            self._write_frames(runs, "myshow-refine-w00.frames.jsonl", [
+                rec(10.0, 0.0),
+                rec(12.0, 0.69, {"nudity": 2}, "exposed breasts"),
+                rec(14.0, 0.0),
+            ])
+            # Near-bar (bar-1) sample -> review span in w01 at pres 2000.
+            self._write_frames(runs, "myshow-refine-w01.frames.jsonl", [
+                rec(0.0, 0.0),
+                rec(2.0, 0.5, {"nudity": 1}, "maybe"),
+            ])
+            log_text = (
+                "[10:00:00] w00: trigger_pres=1000.0 sampling 90s at 0.5x "
+                "-> runs/myshow-refine-w00.frames.jsonl\n"
+                "w01: trigger_pres=2000.0 sampling 90s at 0.5x -> x\n"
+                "[10:05:00] w02: trigger_pres=3000.0 sampling 90s at 0.5x "
+                "-> runs/myshow-refine-w02.frames.jsonl\n"
+                "unrelated log line\n"
+            )
+            result = summarize_refine.summarize("myshow", runs, log_text)
+            self.assertEqual([w["name"] for w in result["windows"]],
+                             ["w00", "w01", "w02"])
+            w00, w01, w02 = result["windows"]
+            self.assertEqual(w00["trigger_pres"], 1000.0)
+            self.assertEqual([r["t"] for r in w00["records"]],
+                             [1000.0, 1002.0, 1004.0])
+            self.assertFalse(w00["truncated"])
+            self.assertNotIn("missing", w00)
+            self.assertEqual([r["t"] for r in w01["records"]],
+                             [2000.0, 2002.0])
+            # Missing frames file: still listed, flagged, no records.
+            self.assertTrue(w02["missing"])
+            self.assertTrue(w02["error"])
+            self.assertEqual(w02["records"], [])
+            # Rules spans over the aligned records (span/2 = 1s padding).
+            self.assertEqual(len(result["intervals"]), 1)
+            iv = result["intervals"][0]
+            self.assertAlmostEqual(iv["start"], 1001.0)
+            self.assertAlmostEqual(iv["end"], 1003.0)
+            self.assertEqual(iv.get("category"), "nudity")
+            self.assertEqual(len(result["review"]), 1)
+            self.assertAlmostEqual(result["review"][0]["start"], 2001.0)
+
+    def test_summarize_no_triggers_and_no_asset_file(self):
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            result = summarize_refine.summarize("myshow", runs, "no triggers\n")
+            self.assertEqual(result["windows"], [])
+            self.assertEqual(result["intervals"], [])
+            self.assertEqual(result["review"], [])
+
+
+class LoadWindowsFileTest(unittest.TestCase):
+    def test_loads_name_pres_secs_tuples(self):
+        import refine_window
+        with TemporaryDirectory() as td:
+            path = Path(td) / "windows.json"
+            path.write_text(json.dumps([
+                {"name": "w00", "pres": 1000.0, "secs": 90,
+                 "start": 1000.0, "end": 1045.0},
+                {"name": "w01", "pres": 2000, "secs": 120},
+            ]), encoding="utf-8")
+            self.assertEqual(
+                refine_window.load_windows_file(path),
+                [("w00", 1000.0, 90), ("w01", 2000.0, 120)])
+
+    def test_rejects_bad_entries(self):
+        import refine_window
+        bad_payloads = [
+            {"name": "w00", "pres": 1.0, "secs": 90},          # not a list
+            [{"name": 3, "pres": 1.0, "secs": 90}],            # bad name
+            [{"name": "w00", "pres": "soon", "secs": 90}],     # bad pres
+            [{"name": "w00", "pres": 1.0, "secs": 90.5}],      # bad secs
+            [{"name": "w00", "pres": 1.0}],                    # missing secs
+            ["w00:1:90"],                                      # not an object
+        ]
+        with TemporaryDirectory() as td:
+            for idx, payload in enumerate(bad_payloads):
+                path = Path(td) / f"bad{idx}.json"
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    refine_window.load_windows_file(path)
+
+
+class CliTest(unittest.TestCase):
+    def test_main_writes_report_and_exit_zero_with_missing_window(self):
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            (runs / "myshow-refine-w00.frames.jsonl").write_text(
+                json.dumps(rec(5.0, 0.0)) + "\n", encoding="utf-8")
+            log_path = runs / "myshow-refine.log"
+            log_path.write_text(
+                "w00: trigger_pres=100.0 sampling 10s at 0.5x\n"
+                "w01: trigger_pres=200.0 sampling 10s at 0.5x\n",
+                encoding="utf-8")
+            out_path = runs / "myshow-refine-report.md"
+            rc = summarize_refine.main([
+                "--slug", "myshow", "--runs-dir", str(runs),
+                "--log", str(log_path), "--out", str(out_path)])
+            self.assertEqual(rc, 0)
+            text = out_path.read_text(encoding="utf-8")
+            self.assertIn("w00", text)
+            self.assertIn("MISSING", text)
+
+    def test_main_exit2_when_no_triggers_and_no_frames(self):
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            rc = summarize_refine.main([
+                "--slug", "myshow", "--runs-dir", str(runs)])
+            self.assertEqual(rc, 2)
+            self.assertFalse((runs / "myshow-refine-report.md").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

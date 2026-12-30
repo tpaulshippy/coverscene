@@ -170,5 +170,75 @@ class ScanStateFinalTest(unittest.TestCase):
                          "exposed breasts")
 
 
+class BuildRefineWindowsTest(unittest.TestCase):
+    def test_margin_expands_and_clamps_at_zero(self):
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 10.0, "end": 20.0}], "review": []})
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(windows[0]["name"], "w00")
+        self.assertEqual(windows[0]["pres"], 0.0)  # 10 - 25 clamped
+        self.assertEqual(windows[0]["start"], 0.0)
+        self.assertEqual(windows[0]["end"], 45.0)
+        self.assertEqual(windows[0]["secs"], 90)  # 45 content-s at 0.5x
+
+    def test_overlapping_and_touching_merge(self):
+        windows = scan_report.build_refine_windows({
+            "intervals": [{"start": 100.0, "end": 120.0}],
+            "review": [{"start": 150.0, "end": 160.0},   # expanded overlaps
+                       {"start": 211.0, "end": 220.0}],  # expanded touches
+        })
+        # Expanded: [75,145], [125,185], [186,245] -> first two merge,
+        # third is 1s clear of 185? 211-25=186 > 185: separate window.
+        self.assertEqual(
+            [(w["start"], w["end"]) for w in windows],
+            [(75.0, 185.0), (186.0, 245.0)])
+        self.assertEqual([w["name"] for w in windows], ["w00", "w01"])
+
+    def test_touching_expanded_windows_merge(self):
+        windows = scan_report.build_refine_windows({
+            "intervals": [{"start": 100.0, "end": 100.0},
+                          {"start": 150.0, "end": 150.0}],
+            "review": [],
+        }, margin_s=25.0)
+        # Expanded [75,125] and [125,175] touch at 125 -> one window.
+        self.assertEqual(len(windows), 1)
+        self.assertEqual((windows[0]["start"], windows[0]["end"]),
+                         (75.0, 175.0))
+
+    def test_split_longer_than_max_content(self):
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 0.0, "end": 400.0}], "review": []},
+            margin_s=0.0, max_content_s=180.0, sample_rate=0.5)
+        self.assertEqual(
+            [(w["start"], w["end"], w["secs"]) for w in windows],
+            [(0.0, 180.0, 360), (180.0, 360.0, 360), (360.0, 400.0, 80)])
+        self.assertEqual([w["name"] for w in windows],
+                         ["w00", "w01", "w02"])
+        self.assertEqual([w["pres"] for w in windows], [0.0, 180.0, 360.0])
+
+    def test_include_review_false_and_empty(self):
+        asset = {"intervals": [{"start": 100.0, "end": 110.0}],
+                 "review": [{"start": 500.0, "end": 510.0}]}
+        confirmed = scan_report.build_refine_windows(
+            asset, include_review=False)
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(confirmed[0]["start"], 75.0)
+        both = scan_report.build_refine_windows(asset)
+        self.assertEqual(len(both), 2)
+        self.assertEqual(scan_report.build_refine_windows(
+            {"intervals": [], "review": []}), [])
+        self.assertEqual(scan_report.build_refine_windows({}), [])
+
+    def test_secs_ceils_wall_seconds(self):
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 100.0, "end": 101.0}], "review": []},
+            margin_s=0.0, sample_rate=0.5)
+        self.assertEqual(windows[0]["secs"], 2)
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 100.0, "end": 101.5}], "review": []},
+            margin_s=0.0, sample_rate=0.5)
+        self.assertEqual(windows[0]["secs"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
