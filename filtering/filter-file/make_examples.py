@@ -32,47 +32,6 @@ EXAMPLES = [
              "source": "syft-manual"},
         ],
     },
-    {
-        "slug": "tell-me-lies-s01e01",
-        "title": "Tell Me Lies",
-        "year": 2022,
-        "season": 1,
-        "episode": 1,
-        "identifiers": {"disneyplus": "2a2a3219-926d-44cc-9034-cbc35cc8b9fa"},
-        "offsets": {"disneyplus": 0},
-        "segments": [
-            {"start": 469.5, "end": 476.5, "category": "sex", "level": 3,
-             "action": "blank", "note": "bedroom shot, exposed nudity, human-verified in presentation coordinates",
-             "source": "syft-manual"},
-        ],
-    },
-    {
-        "slug": "tell-me-lies-s01e02",
-        "title": "Tell Me Lies",
-        "year": 2022,
-        "season": 1,
-        "episode": 2,
-        "identifiers": {"disneyplus": "dcf1f258-5d4b-449b-92e2-f7f41f07795d"},
-        "offsets": {"disneyplus": 0},
-        "segments": [],
-    },
-    {
-        "slug": "tell-me-lies-s01e03",
-        "title": "Tell Me Lies",
-        "year": 2022,
-        "season": 1,
-        "episode": 3,
-        "identifiers": {"disneyplus": "336aa7ca-7546-4dcc-8cb8-e5ca3e3128b9"},
-        "offsets": {"disneyplus": 0},
-        "segments": [
-            {"start": 2602.165, "end": 2618.257, "category": "sex", "level": 2,
-             "action": "blank", "note": "scanner confirmed tier, first-pass rescan",
-             "source": "syft-scanner"},
-            {"start": 3204.446, "end": 3206.446, "category": "sex", "level": 2,
-             "action": "blank", "note": "scanner confirmed tier, first-pass rescan",
-             "source": "syft-scanner"},
-        ],
-    },
 ]
 
 

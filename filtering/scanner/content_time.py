@@ -1,6 +1,6 @@
 """Reconstruct content-time from a Disney+ live_sampling frames file.
 
-Disney+ (guest, verified live 2026-12-28 on Tell Me Lies S1E1) does not
+Disney+ (guest, verified live 2026-12-28) does not
 present an episode as one continuous timeline. It plays a sequence of
 chunk assets -- ad pods and content chunks between pods -- each with its
 own ``currentTime`` starting near 0:

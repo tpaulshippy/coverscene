@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,8 +32,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rules import build_intervals, load_jsonl, write_json  # noqa: E402
 from run_pipeline import write_js_fragment  # noqa: E402
 
-CATEGORIES = ("nudity", "sexual_activity", "gore", "violence")
-DEFAULT_BARS = {"nudity": 2, "sexual_activity": 2, "gore": 2, "violence": 3}
+CATEGORIES = (
+    "nudity", "sexual_activity", "kissing", "immodesty", "violence",
+    "gore", "substance_use", "medical_body_process", "vulgar_gesture",
+    "frightening_disturbing",
+)
+DEFAULT_BARS = {
+    "nudity": 2, "sexual_activity": 2, "kissing": 2, "immodesty": 2,
+    "violence": 3, "gore": 2, "substance_use": 2,
+    "medical_body_process": 2, "vulgar_gesture": 2,
+    "frightening_disturbing": 3,
+}
 UUID_RE = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
@@ -126,17 +137,19 @@ def build_report(slug, service, asset_id, offset, raw_records, asset_out) -> str
         "",
         "## Flagged samples (asset t → content t)",
         "",
-        "| asset (s) | content | NudeNet | nudity | sex | gore | violence | What the VLM saw |",
-        "|---|---|---|---|---|---|---|---|",
+        "| asset (s) | content | NudeNet | " + " | ".join(CATEGORIES)
+        + " | What the VLM saw |",
+        "|" + "---|" * (3 + len(CATEGORIES) + 1),
     ]
     for r in rows:
         cats = (r.get("vlm") or {}).get("categories") or {}
         desc = ((r.get("vlm") or {}).get("description") or "").replace("|", "/")
         content_t = float(r["t"]) - offset
+        cat_cells = " | ".join(
+            str(cats.get(c, "-")) for c in CATEGORIES)
         lines.append(
             f"| {r['t']:.1f} | {fmt_ts(content_t)} | {r.get('classifier') or 0:.2f} "
-            f"| {cats.get('nudity', '-')} | {cats.get('sexual_activity', '-')} "
-            f"| {cats.get('gore', '-')} | {cats.get('violence', '-')} | {desc} |")
+            f"| {cat_cells} | {desc} |")
     lines += [
         "",
         "## Proposed intervals (content time, unpadded — NOT applied)",
@@ -147,6 +160,208 @@ def build_report(slug, service, asset_id, offset, raw_records, asset_out) -> str
         "",
     ]
     return "\n".join(lines)
+
+
+# -- scan-state finalization (--scan-state) ---------------------------------
+# live_sample.py maintains the state file during the scan (and
+# scan_title.sh seeds preflight/navigate phases); on completion this
+# module writes the final snapshot: phase "done", found = the final
+# content-time confirmed intervals (with tags) and flagged = confirmed
+# + review spans merged by start. When a state file already exists
+# its started_at / counts / current are preserved (merged); failures
+# before this point leave the file untouched (phase as-is), and
+# scan_title.sh's ERR trap stamps phase "error" best-effort.
+
+def _finite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value == value and value not in (float("inf"), float("-inf")) else None
+
+
+def _description_from_record(record):
+    """Sticky-description dict {text, at_t, updated_at, categories,
+    confidence} from one record's VLM result, or None."""
+    if not isinstance(record, dict):
+        return None
+    vlm = record.get("vlm") if isinstance(record.get("vlm"), dict) else None
+    if vlm is None or not vlm.get("description"):
+        return None
+    cats = vlm.get("categories")
+    if cats is None:
+        cats = record.get("categories")
+    return {"text": str(vlm["description"]), "at_t": _finite(record.get("t")),
+            "updated_at": None, "categories": cats,
+            "confidence": vlm.get("confidence")}
+
+
+def _sticky_description(records):
+    for record in reversed(records or []):
+        desc = _description_from_record(record)
+        if desc is not None:
+            return desc
+    return None
+
+
+def _current_from_record(record):
+    empty = {"classifier": None, "top_hit": None, "shot": None,
+             "vlm": None, "description": None}
+    if not isinstance(record, dict):
+        return dict(empty)
+    top_hit = None
+    hits = record.get("hits")
+    if isinstance(hits, list) and hits and isinstance(hits[0], dict):
+        label = hits[0].get("label") or hits[0].get("class")
+        score = _finite(hits[0].get("score"))
+        if label:
+            top_hit = f"{label} {score:.2f}" if score is not None else str(label)
+    vlm_out = None
+    vlm = record.get("vlm") if isinstance(record.get("vlm"), dict) else None
+    if vlm is not None:
+        cats = vlm.get("categories")
+        if cats is None:
+            cats = record.get("categories")
+        vlm_out = {"categories": cats, "confidence": vlm.get("confidence"),
+                   "description": vlm.get("description")}
+    shot = record.get("shot")
+    return {"classifier": _finite(record.get("classifier")),
+            "top_hit": top_hit,
+            "shot": shot if isinstance(shot, bool) else None,
+            "vlm": vlm_out,
+            "description": _description_from_record(record)}
+
+
+def _enrich_interval(iv, records):
+    """One content-time span -> state item {start,end,category,tags},
+    enriched with peak classifier / VLM description from the (shifted)
+    records inside the span when available."""
+    item = {"start": iv["start"], "end": iv["end"],
+            "category": iv.get("category"),
+            "tags": list(iv.get("tags") or [])}
+    candidates = [
+        r for r in records or []
+        if isinstance(r, dict) and _finite(r.get("t")) is not None
+        and iv["start"] <= float(r["t"]) <= iv["end"]
+    ]
+    peaks = [_finite(r.get("classifier")) for r in candidates]
+    peaks = [p for p in peaks if p is not None]
+    if peaks:
+        item["peak_classifier"] = max(peaks)
+    description, best = None, None
+    for r in candidates:
+        vlm = r.get("vlm") if isinstance(r.get("vlm"), dict) else None
+        desc = vlm.get("description") if vlm is not None else None
+        if desc:
+            score = _finite(r.get("classifier"))
+            key = score if score is not None else -1.0
+            if best is None or key > best:
+                description, best = desc, key
+    if description:
+        item["description"] = description
+    return item
+
+
+def _found_from_intervals(intervals, records):
+    """Final found list: confirmed content-time intervals (with tags)."""
+    return [_enrich_interval(iv, records) for iv in intervals or []]
+
+
+def _flagged_from_intervals(intervals, review, records):
+    """Final flagged list: confirmed (tier "confirmed") + review
+    (tier "review", with reason) content-time spans merged and sorted
+    by start, enriched like found."""
+    flagged = []
+    for iv in intervals or []:
+        item = _enrich_interval(iv, records)
+        item["tier"] = "confirmed"
+        flagged.append(item)
+    for span in review or []:
+        item = _enrich_interval(span, records)
+        item["tier"] = "review"
+        item["reason"] = span.get("reason")
+        flagged.append(item)
+    flagged.sort(key=lambda s: (s["start"], s["end"]))
+    return flagged
+
+
+def build_final_scan_state(existing, *, slug, service, asset_id, intervals,
+                           records, raw_records=None, review=None,
+                           now_iso=None):
+    """Final (phase "done") scan-state payload. Pure: ``existing`` is the
+    parsed current state file ({} / None when absent) and is not mutated.
+    ``records`` are the shifted (content-time) records used for
+    peak/description enrichment; ``raw_records`` (asset clock) feed the
+    summarize-derived counts when no existing counts are preserved.
+    ``review`` spans (final content-time, with tags/reason) join
+    ``intervals`` in the ``flagged`` list merged by start.
+    """
+    base = dict(existing) if isinstance(existing, dict) else {}
+    now = now_iso or datetime.now(timezone.utc).isoformat()
+    service_key = {"disney": "disneyplus"}.get(service, service)
+    existing_counts = base.get("counts") if isinstance(base.get("counts"), dict) else None
+    if existing_counts:
+        def _int(key):
+            v = _finite(existing_counts.get(key))
+            return int(v) if v is not None else 0
+        counts = {"samples": _int("samples"), "scored": _int("scored"),
+                  "gated": _int("gated"), "vlm_calls": _int("vlm_calls"),
+                  "vlm_errors": _int("vlm_errors")}
+    else:
+        s = summarize(raw_records if raw_records is not None else records)
+        counts = {"samples": s["samples"], "scored": s["samples"], "gated": 0,
+                  "vlm_calls": s["vlm_calls"], "vlm_errors": s["vlm_errors"]}
+    existing_current = base.get("current") if isinstance(base.get("current"), dict) else None
+    if existing_current:
+        current = dict(existing_current)
+    else:
+        current = _current_from_record(records[-1] if records else None)
+        current["description"] = _sticky_description(records)
+    existing_position = base.get("position") if isinstance(base.get("position"), dict) else None
+    if existing_position:
+        position = dict(existing_position)
+    else:
+        last_raw = raw_records[-1] if raw_records else None
+        last = records[-1] if records else None
+        tab = last_raw.get("tab_visible") if isinstance(last_raw, dict) else None
+        position = {
+            "asset_t": _finite(last_raw.get("t")) if isinstance(last_raw, dict) else None,
+            "dur": _finite(last_raw.get("dur")) if isinstance(last_raw, dict) else None,
+            "content_t": _finite(last.get("t")) if isinstance(last, dict) else None,
+            "paused": None,
+            "ended": None,
+            "tab_visible": tab if isinstance(tab, bool) else None,
+        }
+    elapsed = _finite(base.get("elapsed_s"))
+    return {
+        "schema": 1,
+        "slug": slug,
+        "service": base.get("service") or service_key,
+        "asset_id": asset_id,
+        "phase": "done",
+        "mode": base.get("mode"),
+        "started_at": base.get("started_at") or now,
+        "updated_at": now,
+        "elapsed_s": elapsed if elapsed is not None else 0.0,
+        "position": position,
+        "counts": counts,
+        "current": current,
+        "found": _found_from_intervals(intervals, records),
+        "flagged": _flagged_from_intervals(intervals, review, records),
+        "error": None,
+    }
+
+
+def write_scan_state(path, payload) -> None:
+    """Atomically write ``payload`` as JSON to ``path`` (tmp + replace)."""
+    path = Path(path)
+    if path.parent and str(path.parent) not in ("", "."):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
 
 
 def main(argv=None) -> int:
@@ -163,6 +378,12 @@ def main(argv=None) -> int:
     ap.add_argument("--title", default=None,
                     help="title/series name for filter files (default: slug, title-cased)")
     ap.add_argument("--year", type=int, default=None)
+    ap.add_argument("--scan-state", default=None,
+                    help="scan-state JSON path: on completion write the "
+                         "final state (phase done, content-time found "
+                         "intervals with tags), preserving started_at / "
+                         "counts / current from the existing file when "
+                         "present")
     args = ap.parse_args(argv)
 
     records, errors = load_jsonl(args.frames)
@@ -195,6 +416,22 @@ def main(argv=None) -> int:
     report = build_report(args.slug, args.service, asset_id, args.offset,
                           records, asset_out)
     (out / f"{args.slug}-report.md").write_text(report, encoding="utf-8")
+    if args.scan_state:
+        existing = {}
+        state_path = Path(args.scan_state)
+        if state_path.exists():
+            try:
+                loaded = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+        final_state = build_final_scan_state(
+            existing, slug=args.slug, service=args.service,
+            asset_id=asset_id, intervals=asset_out["intervals"],
+            records=shifted, raw_records=records,
+            review=asset_out["review"])
+        write_scan_state(state_path, final_state)
     s = summarize(records)
     print(f"[scan-report] samples={s['samples']} vlm={s['vlm_calls']} "
           f"errors={s['vlm_errors']} rejected={s['verifier_rejected_suspects']} "

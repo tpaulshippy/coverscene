@@ -11,7 +11,7 @@ This is an advisory report only -- asset.json intervals are unchanged.
 
 Usage:
     python3 report.py EPISODE.mapped.jsonl EPISODE.asset.json \
-        --title "Tell Me Lies S1E1" --out EPISODE.review.md \
+        --title "Example S1E1" --out EPISODE.review.md \
         [--note "first-pass scan at 4x; ..."]
 """
 
@@ -23,6 +23,30 @@ import sys
 from pathlib import Path
 
 __all__ = ["mmss", "suggested_windows", "build_report", "main"]
+
+#: Canonical scanner tag order (rules.py KNOWN_CATEGORIES).
+CANONICAL_TAGS = (
+    "nudity", "sexual_activity", "kissing", "immodesty", "violence",
+    "gore", "substance_use", "medical_body_process", "vulgar_gesture",
+    "frightening_disturbing",
+)
+
+
+def _span_tags(span) -> set:
+    """Tags of one asset span: its ``tags`` list when present (even
+    empty), else its legacy singular ``category`` as a single tag."""
+    raw = span.get("tags")
+    if isinstance(raw, list):
+        return {t for t in raw if isinstance(t, str) and t}
+    cat = span.get("category")
+    return {str(cat)} if cat else set()
+
+
+def _ordered_tags(tags) -> list:
+    seen = set(tags)
+    ordered = [t for t in CANONICAL_TAGS if t in seen]
+    ordered.extend(sorted(seen.difference(CANONICAL_TAGS)))
+    return ordered
 
 
 def mmss(seconds: float) -> str:
@@ -69,24 +93,31 @@ def _peak_and_labels(records: list, start: float, end: float):
 
 
 def suggested_windows(asset: dict, gap_s: float = 20.0, pad_s: float = 3.0):
-    """Merge confirmed+review spans whose gap is <= gap_s, padded."""
+    """Merge confirmed+review spans whose gap is <= gap_s, padded.
+
+    Each window carries ``tags``: the union of the constituent spans'
+    tags (see :func:`_span_tags`) in canonical order.
+    """
     spans = []
     for kind, key in (("confirmed", "intervals"), ("review", "review")):
         for span in asset.get(key, []):
             spans.append({"start": float(span["start"]),
-                          "end": float(span["end"]), "kinds": {kind}})
+                          "end": float(span["end"]), "kinds": {kind},
+                          "tags": _span_tags(span)})
     spans.sort(key=lambda s: s["start"])
     merged: list = []
     for span in spans:
         if merged and span["start"] - merged[-1]["end"] <= gap_s:
             merged[-1]["end"] = max(merged[-1]["end"], span["end"])
             merged[-1]["kinds"] |= span["kinds"]
+            merged[-1]["tags"] |= span["tags"]
         else:
             merged.append({"start": span["start"], "end": span["end"],
-                           "kinds": set(span["kinds"])})
+                           "kinds": set(span["kinds"]),
+                           "tags": set(span["tags"])})
     return [
         {"start": max(0.0, m["start"] - pad_s), "end": m["end"] + pad_s,
-         "kinds": m["kinds"]}
+         "kinds": m["kinds"], "tags": _ordered_tags(m["tags"])}
         for m in merged
     ]
 
@@ -145,14 +176,15 @@ def build_report(title: str, asset: dict, records: list, note: str = "") -> str:
     if not windows:
         lines.append("- none")
     else:
-        lines.append("| window | seconds | kinds | peak |")
-        lines.append("|---|---|---|---|")
+        lines.append("| window | seconds | kinds | tags | peak |")
+        lines.append("|---|---|---|---|---|")
         for win in windows:
             peak, _ = _peak_and_labels(records, win["start"], win["end"])
+            tags = ",".join(win.get("tags") or []) or "—"
             lines.append(
                 f"| {mmss(win['start'])}–{mmss(win['end'])} "
                 f"| {win['start']:.0f}–{win['end']:.0f} "
-                f"| {','.join(sorted(win['kinds']))} | {peak:.2f} |")
+                f"| {','.join(sorted(win['kinds']))} | {tags} | {peak:.2f} |")
     lines.append("")
     return "\n".join(lines)
 

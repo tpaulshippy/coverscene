@@ -29,13 +29,26 @@ except ImportError:  # imported as a top-level test module inside filtering/scan
     import vlm_verifier
 
 
+ALL_CATEGORIES = (
+    "nudity", "sexual_activity", "kissing", "immodesty", "violence",
+    "gore", "substance_use", "medical_body_process", "vulgar_gesture",
+    "frightening_disturbing",
+)
+
+
 def content_dict(**over):
     data = {
         "description": "A person standing in a kitchen.",
         "nudity": 0,
         "sexual_activity": 0,
-        "gore": 0,
+        "kissing": 0,
+        "immodesty": 0,
         "violence": 0,
+        "gore": 0,
+        "substance_use": 0,
+        "medical_body_process": 0,
+        "vulgar_gesture": 0,
+        "frightening_disturbing": 0,
         "confidence": 3,
     }
     data.update(over)
@@ -96,14 +109,22 @@ class FakePILImage:
 class ParseVlmContentTest(unittest.TestCase):
     def test_valid_content(self):
         parsed, error = vlm_verifier.parse_vlm_content(
-            content_str(nudity=2, violence=1, confidence=2)
+            content_str(nudity=2, violence=1, kissing=2,
+                        substance_use=1, frightening_disturbing=3,
+                        confidence=2)
         )
         self.assertIsNone(error)
         self.assertEqual(parsed["description"], "A person standing in a kitchen.")
         self.assertEqual(parsed["nudity"], 2)
         self.assertEqual(parsed["sexual_activity"], 0)
+        self.assertEqual(parsed["kissing"], 2)
+        self.assertEqual(parsed["immodesty"], 0)
         self.assertEqual(parsed["gore"], 0)
         self.assertEqual(parsed["violence"], 1)
+        self.assertEqual(parsed["substance_use"], 1)
+        self.assertEqual(parsed["medical_body_process"], 0)
+        self.assertEqual(parsed["vulgar_gesture"], 0)
+        self.assertEqual(parsed["frightening_disturbing"], 3)
         self.assertEqual(parsed["confidence"], 2)
 
     def test_invalid_json(self):
@@ -153,14 +174,17 @@ class ParseVlmContentTest(unittest.TestCase):
         self.assertIn("confidence", error)
 
     def test_constants_match_spec(self):
-        self.assertEqual(
-            vlm_verifier.CATEGORIES,
-            ("nudity", "sexual_activity", "gore", "violence"),
-        )
+        self.assertEqual(vlm_verifier.CATEGORIES, ALL_CATEGORIES)
         self.assertEqual(
             vlm_verifier.SCHEMA["required"],
-            ["description", "nudity", "sexual_activity", "gore", "violence", "confidence"],
+            ["description", *ALL_CATEGORIES, "confidence"],
         )
+        # Every category is defined in the prompt; visual-only scoring.
+        for cat in ALL_CATEGORIES:
+            self.assertIn(cat, vlm_verifier.PROMPT)
+        self.assertIn("Score only what is visible in the frame",
+                      vlm_verifier.PROMPT)
+        self.assertIn("no audio categories", vlm_verifier.PROMPT)
         for cat in vlm_verifier.CATEGORIES + ("confidence",):
             self.assertEqual(
                 vlm_verifier.SCHEMA["properties"][cat],
@@ -187,7 +211,10 @@ class OllamaVLMVerifierTest(unittest.TestCase):
         self.assertEqual(out["description"], "A person standing in a kitchen.")
         self.assertEqual(
             out["categories"],
-            {"nudity": 1, "sexual_activity": 0, "gore": 0, "violence": 0},
+            {"nudity": 1, "sexual_activity": 0, "kissing": 0,
+             "immodesty": 0, "violence": 0, "gore": 0, "substance_use": 0,
+             "medical_body_process": 0, "vulgar_gesture": 0,
+             "frightening_disturbing": 0},
         )
         self.assertEqual(out["confidence"], 2)
         self.assertEqual(out["model"], "qwen3-vl:2b-instruct")
@@ -518,8 +545,11 @@ class LazyImportTest(unittest.TestCase):
 
             content = json.dumps({
                 "description": "clean frame",
-                "nudity": 0, "sexual_activity": 0, "gore": 0,
-                "violence": 0, "confidence": 3,
+                "nudity": 0, "sexual_activity": 0, "kissing": 0,
+                "immodesty": 0, "violence": 0, "gore": 0,
+                "substance_use": 0, "medical_body_process": 0,
+                "vulgar_gesture": 0, "frightening_disturbing": 0,
+                "confidence": 3,
             })
             verifier = vlm_verifier.OllamaVLMVerifier(
                 transport=lambda payload: {"message": {"content": content}}

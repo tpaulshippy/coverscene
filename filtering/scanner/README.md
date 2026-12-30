@@ -48,7 +48,10 @@ asset.json  {schema, asset_id, intervals[], review[], stats}
   v
 run_pipeline.py --filter-json/--filter-skp/--filter-mcf
   (via ../filter-file/filterfile.py; scanner categories map
-   nudity/sexual_activity->sex, gore->violence)
+   nudity/sexual_activity/kissing/immodesty->sex, violence/gore->violence,
+   substance_use->substance, frightening_disturbing->intense,
+   medical_body_process/vulgar_gesture->other; segment tags keep the
+   scanner names verbatim)
   |
   v
 filter extension imports the file (Options page, or
@@ -73,6 +76,20 @@ current work.
 | `verifier_reject` | 0.30 | Verifier at/below rejects it. Between 0.30 and 0.70 the verifier abstains -> human review. |
 | `gap_merge_s` | 5.0 s | Confirmed spans (and review spans, separately) merge when the gap between them is <= 5 s, so a brief score dip inside one scene doesn't fragment one moment into many skips. |
 | `point_span_s` | 2.0 s | Hysteresis: a confirmed point expands to `[t - span/2, t + span/2]`. A single sampled frame is a point; without this it would black out zero seconds. |
+
+### Visual category taxonomy (VLM tier)
+
+Ten VidAngel-like VISUAL categories (bar = confirmation severity;
+language/audio content is deliberately excluded — frames only). Segment
+`tags` keep these names verbatim; CMN `category` collapses per the map:
+
+| VidAngel main | Scanner categories (bar) | CMN category |
+|---|---|---|
+| Intimacy | `sexual_activity` (2), `kissing` (2) | sex |
+| Nudity | `nudity` (2), `immodesty` (2) | sex |
+| Violence | `violence` (3), `gore` (2) | violence |
+| Substances | `substance_use` (2) | substance |
+| Other-visual | `medical_body_process` (2), `vulgar_gesture` (2), `frightening_disturbing` (3) | other, other, intense |
 
 Decision per point, fail-to-review (errors are never silently dropped):
 
@@ -170,6 +187,14 @@ python3 run_pipeline.py runs/the-office-s1e1.frames.jsonl \
     --asset 58fabbf4-9291-3575-bcdc-bd25eee192c8 --out runs/the-office-s1e1.asset.json
 ```
 
+Scan-rate policy: the initial localize scan always runs at >=1fps
+realtime (Peacock step `--step-s 1`; Disney play `--rate 1 --interval 0.5`
+—the tick sleeps a full interval after capture+score, so interval 1
+measured ~0.7fps live and 0.5 sustains >=1fps);
+no 2x/4x speedups). Only suspect windows are refined afterwards at half
+speed with dense frames (Peacock `--step-s 0.5`; Disney
+`refine_window.py --sample-rate 0.5 --interval 0.25`).
+
 Defaults are dense on purpose: `--interval 1` with every tick scored
 (`--force-every 1`, diff gate inert). A measured tick costs ~0.22s
 (screenshot 0.19s + decode 0.01s + score 0.02s), so 1s sampling is
@@ -216,7 +241,7 @@ durations), and `--episode-starts` resets offsets per episode. It
 prints the chunk table to stderr — eyeball it before trusting output.
 Drift caveat: a pod spliced *inside* a content chunk asset inflates
 that chunk's duration, shifting later mapped times late by the pod
-length (observed +45–60s by episode end on Tell Me Lies; no reliable
+length (observed +45–60s by episode end on Disney+ chunked assets in trials;
 auto-detection signal yet — confirm boundaries against picture).
 
 `report.py` turns an asset + mapped records into a human-review
@@ -233,9 +258,7 @@ frame becomes a black placeholder. Interior/suspect frames are never
 written. Output lands in gitignored `runs/qa/<episode>/` as JPEGs +
 `qa-manifest.json`.
 
-Tell Me Lies scope gate (2026-12-28): S1E1–S1E3 scanned first-pass
-(4x live sampler); further episodes are **not** to be scanned until a
-human has watched the edited episodes and verified the intervals.
+Further episodes/titles are scanned only after a human has watched the edited results and verified the intervals.
 
 ## What `detect.py` still needs
 
@@ -245,8 +268,8 @@ human has watched the edited episodes and verified the intervals.
    currently gates on frame diff instead.
 2. **Verifier stage**: DONE (2026-12-29) — `vlm_verifier.py`
    (`OllamaVLMVerifier`, local Ollama `qwen3-vl:2b-instruct`) returns
-   per-category severities (nudity/sexual_activity/gore/violence,
-   0-3) + a one-line description; errors/refusals fail to review.
+   per-category severities for the ten visual categories above
+   (0-3) + a one-line description; errors/refusals fail to review.
    `live_sample.py --vlm-on {suspect,shot,always}` triggers it
    in-RAM; `--mode step` pause-steps (exact within a chunk/asset,
    but Disney+ chunk rollover loops on short intro chunks when
@@ -254,8 +277,9 @@ human has watched the edited episodes and verified the intervals.
    Peacock paused seeking skips ad pods so step/play clocks
    diverge). `safety_classifier.py` (NSFW/NSFL/SFW ONNX) built but
    not yet wired into the sampler. Threshold calibration on
-   labeled frames remains open (2B over-fires `sexual_activity=2`
-   on kissing close-ups).
+   labeled frames remains open (kissing now scores in its own
+   category; the 2B may still over-fire `sexual_activity` on
+   intimate close-ups).
 3. **Real labeled set**: labeled intervals on real content (with the
    swimwear/statuary/medical/breastfeeding edge cases) to validate
    precision/recall and tune every threshold above — starting with

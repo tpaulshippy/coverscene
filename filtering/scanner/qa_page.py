@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -24,8 +25,6 @@ try:  # package import
     from .report import _peak_and_labels, mmss, suggested_windows
 except ImportError:  # script import
     from report import _peak_and_labels, mmss, suggested_windows
-
-EPISODES = (1, 2, 3)
 
 _CSS = """
 body { font-family: system-ui, sans-serif; margin: 2rem; background: #111; color: #eee; }
@@ -63,9 +62,9 @@ def build_qa_page(episodes_data: list) -> str:
     parts = [
         "<!DOCTYPE html>",
         '<html lang="en"><head><meta charset="utf-8">',
-        "<title>Tell Me Lies QA review — S1E1–S1E3</title>",
+        "<title>QA review — scanned episodes</title>",
         f"<style>{_CSS}</style></head><body>",
-        "<h1>Tell Me Lies QA review — S1E1–S1E3</h1>",
+        "<h1>QA review — scanned episodes</h1>",
         "<p>Suggested blank windows (confirmed+review merged across "
         "gaps ≤20s, padded ±3s). Peak % is the strongest exposed-class "
         "score among scored frames in the window; most review windows "
@@ -126,15 +125,29 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     runs = Path(args.runs_dir)
     episodes_data = []
-    for num in EPISODES:
+    qa_dir = runs / "qa"
+    episode_dirs = []
+    if qa_dir.is_dir():
+        for entry in qa_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            match = re.fullmatch(r"s1e(\d+)", entry.name)
+            if match and (entry / "qa-manifest.json").is_file():
+                episode_dirs.append((int(match.group(1)), entry))
+    episode_dirs.sort(key=lambda item: item[0])
+    for num, ep_dir in episode_dirs:
+        asset_matches = sorted(runs.glob(f"*s1e{num}.asset.json"))
+        mapped_matches = sorted(runs.glob(f"*s1e{num}.mapped.jsonl"))
+        if not asset_matches or not mapped_matches:
+            print(f"[qa_page] skipping {ep_dir}: missing asset/mapped "
+                  f"for s1e{num}", file=sys.stderr)
+            continue
         episodes_data.append({
             "num": num,
-            "asset": json.loads(
-                (runs / f"tell-me-lies-s1e{num}.asset.json").read_text()),
-            "records": _load_jsonl(
-                runs / f"tell-me-lies-s1e{num}.mapped.jsonl"),
+            "asset": json.loads(asset_matches[0].read_text()),
+            "records": _load_jsonl(mapped_matches[0]),
             "qa_manifest": json.loads(
-                (runs / "qa" / f"s1e{num}" / "qa-manifest.json").read_text()),
+                (ep_dir / "qa-manifest.json").read_text()),
         })
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

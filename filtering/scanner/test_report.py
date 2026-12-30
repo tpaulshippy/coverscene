@@ -21,9 +21,10 @@ class TestReport(unittest.TestCase):
 
     def test_suggested_windows_merge_gap_20(self):
         asset = {
-            "intervals": [{"start": 100.0, "end": 102.0}],
-            "review": [{"start": 115.0, "end": 117.0},
-                       {"start": 200.0, "end": 202.0}],
+            "intervals": [{"start": 100.0, "end": 102.0, "tags": ["gore"]}],
+            "review": [{"start": 115.0, "end": 117.0,
+                        "tags": ["nudity", "gore"]},
+                       {"start": 200.0, "end": 202.0, "tags": []}],
         }
         windows = suggested_windows(asset)
         self.assertEqual(len(windows), 2)
@@ -31,6 +32,19 @@ class TestReport(unittest.TestCase):
         self.assertEqual(windows[0]["start"], 97.0)   # pad 3
         self.assertEqual(windows[0]["end"], 120.0)
         self.assertEqual(windows[1]["kinds"], {"review"})
+        # Tags are the union across merged spans, canonical order.
+        self.assertEqual(windows[0]["tags"], ["nudity", "gore"])
+        self.assertEqual(windows[1]["tags"], [])
+
+    def test_suggested_windows_legacy_category_fallback(self):
+        # Spans without a tags list fall back to their singular category.
+        asset = {
+            "intervals": [{"start": 100.0, "end": 102.0,
+                           "category": "violence"}],
+            "review": [],
+        }
+        windows = suggested_windows(asset)
+        self.assertEqual(windows[0]["tags"], ["violence"])
 
     def test_context_labels_exclude_exposed(self):
         records = [
@@ -58,7 +72,7 @@ class TestReport(unittest.TestCase):
             rec(740.0, 0.72, ("FEMALE_BREAST_EXPOSED", "FACE_FEMALE")),
             rec(581.0, 0.30, ("BUTTOCKS_EXPOSED",)),
         ]
-        report = build_report("Tell Me Lies S1EX", asset, records, note="test")
+        report = build_report("Example S1EX", asset, records, note="test")
         self.assertIn("12:19", report)  # 739s -> mm:ss within rounding
         self.assertIn("FEMALE_BREAST_EXPOSED", report)
         self.assertIn("BUTTOCKS_EXPOSED", report)

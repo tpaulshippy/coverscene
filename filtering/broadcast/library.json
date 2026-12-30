@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "service": "peacock",
+      "asset_id": "602fd345-3ad6-33fd-a70d-a0e059b8d38a",
+      "title": "Oppenheimer",
+      "season": null,
+      "episode": null,
+      "year": 2023,
+      "cuts": 3,
+      "url": "https://www.peacocktv.com/watch/playback/vod/_/602fd345-3ad6-33fd-a70d-a0e059b8d38a"
+    },
+    {
+      "service": "disneyplus",
+      "asset_id": "c2548fd7-95c1-47bd-8cda-b4fe1bfa3803",
+      "title": "Rivals",
+      "season": 1,
+      "episode": 1,
+      "year": 2024,
+      "cuts": 2,
+      "url": "https://www.disneyplus.com/play/c2548fd7-95c1-47bd-8cda-b4fe1bfa3803"
+    }
+  ]
+}

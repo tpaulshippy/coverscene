@@ -1,0 +1,877 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Syft Watching — scan monitor</title>
+<style>
+  /* Desktop operator page: dark theme matched to the player's bar
+     idiom (#222d surfaces, #555 borders, white text, system-ui).
+     Text and chips only -- there is deliberately no playback media
+     element on this page; scanning happens in the guest browser and
+     filtered playback happens in the player. */
+  html, body { margin: 0; background: #101013; color: #fff;
+               font: 15px system-ui, sans-serif; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 20px 16px 40px; }
+  /* Header is a single-column stack at every width (title row,
+     controls row, description): a side-by-side flex header squeezed
+     the title/description into a narrow column beside the status
+     controls at phone widths. */
+  .top { display: block; margin-bottom: 16px; }
+  .title-row { display: flex; align-items: flex-start;
+               justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: clamp(20px, 6vw, 28px); margin: 0 0 6px;
+       white-space: nowrap; }
+  h2 { font-size: 16px; margin: 0 0 14px; letter-spacing: .02em; }
+  .sub { margin: 10px 0 0; color: #b9b9c2; font-size: 14px;
+         line-height: 1.45; max-width: none; }
+  .serve-row { display: flex; align-items: center;
+               justify-content: space-between; gap: 10px;
+               width: 100%; margin-top: 10px; box-sizing: border-box; }
+  #serveModeText { font-size: 13px; color: #b9b9c2; white-space: nowrap; }
+  .conn { flex: 0 0 auto; padding: 7px 12px; border-radius: 999px;
+          border: 1px solid #555; background: #222d; font-size: 13px;
+          font-weight: 600; white-space: nowrap; margin-top: 4px; }
+  .conn.ok { border-color: #34c759; }
+  .conn.bad { border-color: #ff3b30; }
+  .panel { background: #222d; border: 1px solid #555; border-radius: 14px;
+           padding: 16px; margin-bottom: 16px; }
+  .form-row { display: flex; gap: 10px; align-items: flex-end;
+              margin-bottom: 12px; flex-wrap: wrap; }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field.grow { flex: 1 1 260px; }
+  .field label { font-size: 13px; font-weight: 600; color: #d7d7de; }
+  input[type="text"], select { min-height: 42px; padding: 0 12px;
+    font-size: 15px; border-radius: 12px; border: 1px solid #555;
+    background: #16161a; color: #fff; width: 100%; box-sizing: border-box; }
+  button { min-height: 42px; padding: 0 16px; font-size: 15px;
+           font-weight: 600; white-space: nowrap; border-radius: 12px;
+           border: 1px solid #555; background: #34343c; color: #fff;
+           cursor: pointer; }
+  button:hover { background: #3f3f48; }
+  button.primary { background: #e8e8e8; color: #111; border-color: #e8e8e8; }
+  button.primary:hover { background: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  input:focus-visible, select:focus-visible, button:focus-visible {
+    outline: 2px solid #fc0; outline-offset: 1px; }
+  #initMsg { min-height: 20px; font-size: 14px; color: #d7d7de;
+             line-height: 1.45; }
+  #initMsg.err { color: #ff9d97; }
+  .kv { display: flex; gap: 10px; align-items: baseline; padding: 5px 0;
+        font-size: 15px; }
+  .kv .k { flex: 0 0 128px; color: #b9b9c2; font-size: 13px;
+           font-weight: 600; }
+  .kv .v { min-width: 0; overflow-wrap: anywhere; }
+  #scanError { color: #ff9d97; }
+  /* "Now scanning" live description: the most prominent text on the
+     page -- this is what the operator watches while a scan runs. */
+  .now-block { background: #16161a; border: 1px solid #555;
+               border-left: 4px solid #fc0; border-radius: 12px;
+               padding: 14px 16px; margin-bottom: 14px; }
+  .now-title { font-size: 13px; font-weight: 700; letter-spacing: .08em;
+               text-transform: uppercase; color: #fc0; }
+  .now-live { font-size: 21px; font-weight: 600; line-height: 1.4;
+              margin-top: 8px; overflow-wrap: anywhere; }
+  .now-fallback { font-size: 16px; line-height: 1.5; color: #d7d7de;
+                  margin-top: 8px; overflow-wrap: anywhere; }
+  .now-meta { margin-top: 8px; color: #b9b9c2; font-size: 13.5px;
+              font-variant-numeric: tabular-nums; }
+  .now-chips { margin-top: 10px; }
+  .progress { height: 10px; border-radius: 999px; border: 1px solid #555;
+              background: #16161a; overflow: hidden; margin: 10px 0 8px; }
+  #posFill { height: 100%; width: 0%; background: #fc0; }
+  .pos-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+              font-size: 14px; font-variant-numeric: tabular-nums; }
+  .mini-chip { display: inline-block; padding: 2px 9px; border-radius: 999px;
+               border: 1px solid #555; background: #34343c; font-size: 12.5px;
+               font-weight: 700; }
+  .mini-chip.ad { border-color: #fc0; background: rgba(252,204,0,.18); }
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+  @media (max-width: 640px) { .stats { grid-template-columns: repeat(3, 1fr); } }
+  .stat { background: #16161a; border: 1px solid #555; border-radius: 12px;
+          padding: 10px 12px; }
+  .stat-val { font-size: 21px; font-weight: 700;
+              font-variant-numeric: tabular-nums; }
+  .stat-lab { font-size: 12px; color: #b9b9c2; margin-top: 2px; }
+  .stat-val.small { font-size: 15px; padding-top: 4px; }
+  .empty { color: #b9b9c2; font-size: 14px; padding: 6px 0; }
+  .found-row { display: flex; gap: 14px; padding: 10px 2px;
+               border-top: 1px solid rgba(255,255,255,.14);
+               align-items: flex-start; }
+  .found-row:first-child { border-top: none; }
+  .found-time { flex: 0 0 118px; font-weight: 700; font-size: 15px;
+                font-variant-numeric: tabular-nums; padding-top: 3px; }
+  .found-main { flex: 1; min-width: 0; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  /* Tag chips: neutral-dark surface, meaning carried by the text
+     label; the coloured left border + dot are reinforcement only. */
+  .tag-chip { display: inline-flex; align-items: center; gap: 6px;
+              padding: 3px 9px 3px 7px; border-radius: 999px;
+              border: 1px solid #555; border-left: 4px solid #888;
+              background: #2b2b31; font-size: 12.5px; font-weight: 600;
+              white-space: nowrap; }
+  .tag-chip .dot { width: 8px; height: 8px; border-radius: 50%;
+                   background: #888; flex: 0 0 auto; }
+  .tag-nudity { border-left-color: #ff9f0a; }
+  .tag-nudity .dot { background: #ff9f0a; }
+  .tag-sexual_activity { border-left-color: #ff375f; }
+  .tag-sexual_activity .dot { background: #ff375f; }
+  .tag-gore { border-left-color: #bf5af2; }
+  .tag-gore .dot { background: #bf5af2; }
+  .tag-violence { border-left-color: #ffd60a; }
+  .tag-violence .dot { background: #ffd60a; }
+  .tag-substance { border-left-color: #2fd4c4; }
+  .tag-substance .dot { background: #2fd4c4; }
+  .tag-intense { border-left-color: #ff453a; }
+  .tag-intense .dot { background: #ff453a; }
+  /* Tier chips in the flagged list: text carries the meaning,
+     colour is reinforcement (green = confirmed, amber = review). */
+  .tier-chip { display: inline-flex; align-items: center; padding: 3px 9px;
+               border-radius: 999px; border: 1px solid #555;
+               background: #16161a; font-size: 12.5px; font-weight: 700;
+               white-space: nowrap; }
+  .tier-confirmed { border-color: #34c759;
+                    background: rgba(52,199,89,.22); }
+  .tier-review { border-color: #fc0; background: rgba(252,204,0,.18); }
+  .found-reason { margin-top: 4px; color: #b9b9c2; font-size: 12.5px;
+                  line-height: 1.45; }
+  .cat-chip { display: inline-flex; align-items: center; padding: 3px 9px;
+              border-radius: 999px; border: 1px solid #555;
+              background: #16161a; color: #b9b9c2; font-size: 12.5px;
+              font-weight: 600; white-space: nowrap; }
+  .found-desc { margin-top: 5px; color: #b9b9c2; font-size: 13px;
+                line-height: 1.45; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <div class="title-row">
+      <h1>Scan monitor</h1>
+      <div id="controlStatus" class="conn">Control: …</div>
+    </div>
+    <div class="serve-row">
+      <span id="serveModeText">8080 serving: …</span>
+      <button id="servePlayerBtn" type="button" title="Switch :8080 to the player page">⇄ Player</button>
+    </div>
+    <p class="sub">Operator view for title scans: start a scan, then watch
+      its phase, counts and findings here. Scanning runs in the guest
+      browser; filtered playback belongs to the player page.</p>
+  </header>
+
+  <section class="panel" aria-labelledby="initHead">
+    <h2 id="initHead">Start a scan</h2>
+    <div class="form-row">
+      <div class="field grow">
+        <label for="titleInput">Title</label>
+        <input id="titleInput" type="text" autocomplete="off"
+               placeholder="e.g. Rivals">
+      </div>
+      <button id="lookupBtn" type="button">Look up</button>
+    </div>
+    <div class="form-row">
+      <div class="field grow">
+        <label for="episodeSelect">Episode</label>
+        <select id="episodeSelect" disabled>
+          <option value="">Look up a title first</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field grow">
+        <label for="slugInput">Slug (auto-derived — editable)</label>
+        <input id="slugInput" type="text" autocomplete="off"
+               placeholder="rivals-s1e1">
+      </div>
+      <button id="startBtn" class="primary" type="button">Start scan</button>
+    </div>
+    <div id="initMsg" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="statusHead">
+    <h2 id="statusHead">Status</h2>
+    <div class="now-block">
+      <div class="now-title">Now scanning</div>
+      <div id="nowDesc" class="now-fallback">No VLM description yet — latest frame: — @ —</div>
+      <div id="nowMeta" class="now-meta"></div>
+      <div id="nowChips" class="chips now-chips"></div>
+    </div>
+    <div class="form-row">
+      <div class="field grow">
+        <label for="watchSlugInput">Watch slug</label>
+        <input id="watchSlugInput" type="text" autocomplete="off"
+               placeholder="Slug to monitor">
+      </div>
+      <button id="watchBtn" type="button">Watch</button>
+    </div>
+    <div class="kv"><span class="k">Slug</span>
+      <span class="v" id="currentSlug">—</span></div>
+    <div class="kv"><span class="k">Phase</span>
+      <span class="v" id="scanPhase">—</span></div>
+    <div class="kv hidden" id="scanErrorRow"><span class="k">Error</span>
+      <span class="v" id="scanError"></span></div>
+    <div class="kv"><span class="k">Position</span>
+      <span class="v" id="posTitle">—</span></div>
+    <div class="kv"><span class="k">Episode</span>
+      <span class="v" id="posCatalogue">—</span></div>
+    <div class="progress"><div id="posFill"></div></div>
+    <div class="pos-meta">
+      <span id="posTimes">—</span>
+      <span id="adChip" class="mini-chip ad hidden">AD</span>
+      <span id="pausedState" class="mini-chip">—</span>
+    </div>
+    <div class="kv" style="margin-top:8px"><span class="k">Library status</span>
+      <span class="v" id="filterLine">—</span></div>
+  </section>
+
+  <section class="panel" aria-labelledby="countsHead">
+    <h2 id="countsHead">Counts</h2>
+    <div class="stats">
+      <div class="stat"><div class="stat-val" id="cSamples">—</div>
+        <div class="stat-lab">Samples</div></div>
+      <div class="stat"><div class="stat-val" id="cScored">—</div>
+        <div class="stat-lab">Scored</div></div>
+      <div class="stat"><div class="stat-val" id="cGated">—</div>
+        <div class="stat-lab">Gated</div></div>
+      <div class="stat"><div class="stat-val" id="cVlmCalls">—</div>
+        <div class="stat-lab">VLM calls</div></div>
+      <div class="stat"><div class="stat-val" id="cErrors">—</div>
+        <div class="stat-lab">Errors</div></div>
+      <div class="stat"><div class="stat-val small" id="cUpdated">—</div>
+        <div class="stat-lab">Updated</div></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="foundHead">
+    <h2 id="foundHead">Flagged items</h2>
+    <div id="foundEmpty" class="empty">Nothing flagged yet.</div>
+    <div id="foundList"></div>
+  </section>
+</main>
+<script>
+  var CONTROL = 'http://' + location.hostname + ':8081';
+  var titleInput = document.getElementById('titleInput');
+  var slugInput = document.getElementById('slugInput');
+  var episodeSelect = document.getElementById('episodeSelect');
+  var lookupBtn = document.getElementById('lookupBtn');
+  var startBtn = document.getElementById('startBtn');
+  var initMsg = document.getElementById('initMsg');
+  var watchSlugInput = document.getElementById('watchSlugInput');
+  var watchBtn = document.getElementById('watchBtn');
+  var currentSlugEl = document.getElementById('currentSlug');
+  var scanPhaseEl = document.getElementById('scanPhase');
+  var scanErrorRow = document.getElementById('scanErrorRow');
+  var scanErrorEl = document.getElementById('scanError');
+  var posTitleEl = document.getElementById('posTitle');
+  var posCatalogueEl = document.getElementById('posCatalogue');
+  var posFillEl = document.getElementById('posFill');
+  var posTimesEl = document.getElementById('posTimes');
+  var adChipEl = document.getElementById('adChip');
+  var pausedStateEl = document.getElementById('pausedState');
+  var filterLineEl = document.getElementById('filterLine');
+  var controlStatusEl = document.getElementById('controlStatus');
+  var servePlayerBtn = document.getElementById('servePlayerBtn');
+  var serveModeTextEl = document.getElementById('serveModeText');
+  var cSamplesEl = document.getElementById('cSamples');
+  var cScoredEl = document.getElementById('cScored');
+  var cGatedEl = document.getElementById('cGated');
+  var cVlmCallsEl = document.getElementById('cVlmCalls');
+  var cErrorsEl = document.getElementById('cErrors');
+  var cUpdatedEl = document.getElementById('cUpdated');
+  var foundEmptyEl = document.getElementById('foundEmpty');
+  var foundListEl = document.getElementById('foundList');
+  var nowDescEl = document.getElementById('nowDesc');
+  var nowMetaEl = document.getElementById('nowMeta');
+  var nowChipsEl = document.getElementById('nowChips');
+
+  var catalogueEpisodes = [];
+  var scanInFlight = false;
+  var stateInFlight = false;
+
+  function querySlug() {
+    var m = location.search.match(/[?&]slug=([^&]*)/);
+    if (!m) return '';
+    try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); }
+    catch (e) { return m[1]; }
+  }
+  // Slug being monitored: an explicit Watch/start choice first, then
+  // the ?slug= page parameter, then whatever is in the slug input.
+  var watchedSlug = querySlug();
+  function currentSlug() {
+    return watchedSlug || slugInput.value.trim() || '';
+  }
+  if (watchedSlug) watchSlugInput.value = watchedSlug;
+
+  function setControlStatus(online) {
+    controlStatusEl.textContent = online
+      ? 'Control connected' : 'Control offline — retrying…';
+    controlStatusEl.className = 'conn ' + (online ? 'ok' : 'bad');
+  }
+  function setInitMsg(text, isError) {
+    initMsg.textContent = text || '';
+    initMsg.className = isError ? 'err' : '';
+  }
+  // Best-effort error text from a non-ok response body
+  // ({error|detail|message} JSON, or plain text).
+  function responseErrorText(r) {
+    return r.text().then(function (t) {
+      var s = String(t || '').trim();
+      try {
+        var j = JSON.parse(s);
+        var m = j && (j.error || j.detail || j.message);
+        return m ? String(m) : s;
+      } catch (e) { return s; }
+    }).catch(function () { return ''; });
+  }
+  function fmtClock(t) {
+    if (t == null || !isFinite(t)) return '--:--';
+    var s = Math.max(0, Math.floor(t));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60),
+        sec = s % 60;
+    var mm = (h ? (m < 10 ? '0' : '') + m : String(m));
+    return (h ? h + ':' : '') + mm + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+  // Same guest-title cleanup as the player: "<Show> | Disney+" etc.
+  function cleanTitle(raw) {
+    var t = String(raw || '').trim().replace(/^watch\s+/i, '');
+    t = t.replace(/\s*\|\s*.*$/, '');
+    t = t.replace(/\s*(?:-|–|—)\s*(Disney\+|Peacock|Hulu|Netflix|Max|HBO Max|Paramount\+|Prime Video|Apple TV\+)\s*$/i, '');
+    return t.trim();
+  }
+  function slugify(text) {
+    return String(text || '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+  function firstValue(obj, keys) {
+    if (!obj || typeof obj !== 'object') return undefined;
+    for (var i = 0; i < keys.length; i++) {
+      var v = obj[keys[i]];
+      if (v !== undefined && v !== null && v !== '') return v;
+    }
+    return undefined;
+  }
+  function firstNumber(obj, keys) {
+    var v = firstValue(obj, keys);
+    if (v === undefined) return null;
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+  function setCount(el, value) {
+    el.textContent = (value === undefined || value === null || value === '')
+      ? '—' : String(value);
+  }
+  // updated_at may be epoch seconds/ms, an ISO string, or a ready-made
+  // clock string -- normalise to a local time where we can.
+  function formatUpdated(raw) {
+    if (raw === undefined || raw === null || raw === '') return '—';
+    if (typeof raw === 'number' && isFinite(raw)) {
+      var ms = raw > 1e11 ? raw : raw * 1000;
+      return new Date(ms).toLocaleTimeString();
+    }
+    var s = String(raw);
+    var n = Number(s);
+    if (s.trim() !== '' && isFinite(n)) {
+      return formatUpdated(n);
+    }
+    var d = new Date(s);
+    return isNaN(d.getTime()) ? s : d.toLocaleTimeString();
+  }
+
+  // ---- Catalogue lookup + start scan ---------------------------------
+  function episodeLabel(ep) {
+    var title = String((ep && (ep.title || ep.name)) || '');
+    var prefix = '';
+    if (ep && ep.season != null && ep.episode != null) {
+      prefix = 'S' + ep.season + ':E' + ep.episode;
+    }
+    return [prefix, title].filter(Boolean).join(' — ');
+  }
+  function playUuidOf(ep) {
+    var u = firstValue(ep, ['play_uuid', 'uuid', 'asset_id']);
+    if (u) return String(u);
+    var url = String((ep && (ep.url || ep.link)) || '');
+    var m = url.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    return m ? m[0] : '';
+  }
+  function playUrlOf(ep) {
+    var uuid = playUuidOf(ep);
+    if (uuid) return 'https://www.disneyplus.com/play/' + uuid;
+    var url = String((ep && (ep.url || ep.link)) || '');
+    return url.indexOf('http') === 0 ? url : '';
+  }
+  function renderEpisodes(episodes) {
+    catalogueEpisodes = episodes;
+    episodeSelect.textContent = '';
+    var placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = episodes.length
+      ? 'Choose an episode…' : 'No episodes found';
+    episodeSelect.appendChild(placeholder);
+    episodes.forEach(function (ep, i) {
+      var opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = episodeLabel(ep) || ('Episode ' + (i + 1));
+      episodeSelect.appendChild(opt);
+    });
+    episodeSelect.disabled = !episodes.length;
+  }
+  function doLookup() {
+    var title = titleInput.value.trim();
+    if (!title) { setInitMsg('Enter a title to look up.', true); titleInput.focus(); return; }
+    lookupBtn.disabled = true;
+    setInitMsg('Looking up “' + title + '”…', false);
+    fetch(CONTROL + '/catalogue?title=' + encodeURIComponent(title))
+      .then(function (r) {
+        if (!r.ok) {
+          return responseErrorText(r).then(function (t) {
+            throw new Error('Lookup failed (' + r.status + ')' + (t ? ': ' + t : ''));
+          });
+        }
+        return r.json();
+      })
+      .then(function (data) {
+        var episodes = null;
+        if (Array.isArray(data)) episodes = data;
+        else if (data && Array.isArray(data.episodes)) episodes = data.episodes;
+        else if (data && Array.isArray(data.catalogue)) episodes = data.catalogue;
+        else if (data && Array.isArray(data.items)) episodes = data.items;
+        if (!episodes) throw new Error('Unexpected catalogue response.');
+        renderEpisodes(episodes);
+        slugInput.value = slugify(title);
+        setInitMsg(episodes.length
+          ? episodes.length + (episodes.length === 1 ? ' episode' : ' episodes') +
+            ' found for “' + title + '”. Choose one, check the slug, then Start scan.'
+          : 'No episodes found for “' + title + '”.', false);
+        setControlStatus(true);
+      })
+      .catch(function (err) {
+        var m = err && err.message ? String(err.message) : '';
+        if (m.indexOf('Lookup failed') === 0 || m.indexOf('Unexpected') === 0) {
+          setInitMsg(m, true);
+        } else {
+          setInitMsg('Control offline — lookup failed.', true);
+          setControlStatus(false);
+        }
+      })
+      .then(function () { lookupBtn.disabled = false; },
+            function () { lookupBtn.disabled = false; });
+  }
+  function selectedEpisode() {
+    if (!episodeSelect.value) return null;
+    var ep = catalogueEpisodes[Number(episodeSelect.value)];
+    return ep || null;
+  }
+  function watchSlug(slug) {
+    watchedSlug = slug;
+    if (slug) watchSlugInput.value = slug;
+    currentSlugEl.textContent = slug || '—';
+    pollScanState();
+  }
+  function doStartScan() {
+    var slug = slugInput.value.trim();
+    var title = titleInput.value.trim();
+    var ep = selectedEpisode();
+    if (!title) { setInitMsg('Enter a title first (Look up fills the episode list).', true); titleInput.focus(); return; }
+    if (!ep) { setInitMsg('Look up the title and choose an episode first.', true); episodeSelect.focus(); return; }
+    if (!slug) { setInitMsg('Enter a slug (or look up the title to derive one).', true); slugInput.focus(); return; }
+    var url = playUrlOf(ep);
+    if (!url) { setInitMsg('That episode has no Disney+ play link to scan from.', true); return; }
+    var qs = '?slug=' + encodeURIComponent(slug) +
+      '&title=' + encodeURIComponent(title) +
+      '&season=' + encodeURIComponent(ep.season == null ? '' : ep.season) +
+      '&episode=' + encodeURIComponent(ep.episode == null ? '' : ep.episode) +
+      '&url=' + encodeURIComponent(url) +
+      '&service=disney';
+    setInitMsg('Starting scan for “' + title + '”…', false);
+    fetch(CONTROL + '/scan' + qs, { method: 'POST' })
+      .then(function (r) {
+        if (r.status === 202) {
+          setInitMsg('Scan started for slug “' + slug + '” (202). Monitoring it below.', false);
+          setControlStatus(true);
+          watchSlug(slug);
+          return null;
+        }
+        if (r.status === 409) {
+          setInitMsg('Already scanning slug “' + slug + '” (409) — monitoring it below.', false);
+          setControlStatus(true);
+          watchSlug(slug);
+          return null;
+        }
+        return responseErrorText(r).then(function (t) {
+          setInitMsg('Start failed (' + r.status + ')' + (t ? ': ' + t : ''), true);
+        });
+      })
+      .catch(function () {
+        setInitMsg('Control offline — could not start the scan.', true);
+        setControlStatus(false);
+      });
+  }
+  lookupBtn.addEventListener('click', doLookup);
+  startBtn.addEventListener('click', doStartScan);
+  titleInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') doLookup();
+  });
+  watchBtn.addEventListener('click', function () {
+    var slug = watchSlugInput.value.trim();
+    if (!slug) {
+      scanPhaseEl.textContent = 'Enter a slug to watch.';
+      watchSlugInput.focus();
+      return;
+    }
+    watchSlug(slug);
+  });
+  watchSlugInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') watchBtn.click();
+  });
+  // Manual switch back to the player on :8080: record the override,
+  // then reload (which lands on the player when this page was served
+  // from :8080; via :8081/scan it simply re-serves the monitor, with
+  // the override still recorded for :8080). No auto-reload here --
+  // the monitor never switches away from the scan view unprompted.
+  servePlayerBtn.addEventListener('click', function () {
+    fetch(CONTROL + '/serve-mode?mode=player', { method: 'POST' }).then(function () {
+      location.reload();
+    }).catch(function () {
+      setInitMsg('Control offline — could not switch to player.', true);
+      setControlStatus(false);
+    });
+  });
+
+  // ---- Position + library status (from /state) ------------------------
+  function renderPosition(st) {
+    var cleaned = cleanTitle(st.title);
+    posTitleEl.textContent = cleaned || String(st.title || '—');
+    var cat = st.episode_catalogue;
+    if (cat && (cat.season != null || cat.episode != null)) {
+      posCatalogueEl.textContent = 'S' + cat.season + ' E' + cat.episode +
+        (cat.count != null ? ' of ' + cat.count : '');
+    } else {
+      posCatalogueEl.textContent = '—';
+    }
+    var pos, dur;
+    if (st.episode && st.abs_t != null && st.runtime_s) {
+      pos = st.abs_t; dur = st.runtime_s;
+    } else {
+      pos = st.t; dur = st.dur;
+    }
+    posTimesEl.textContent = fmtClock(pos) + ' / ' + fmtClock(dur);
+    var pct = (isFinite(pos) && isFinite(dur) && dur > 0)
+      ? Math.min(100, Math.max(0, 100 * pos / dur)) : 0;
+    posFillEl.style.width = pct + '%';
+    adChipEl.classList.toggle('hidden', !st.in_ad);
+    pausedStateEl.textContent = st.paused ? 'Paused' : 'Playing';
+    if (st.filter_status === 'filtered') {
+      var fc = Number(st.filter_count) || 0;
+      filterLineEl.textContent = 'Filtered' +
+        (fc > 0 ? ' · ' + fc + (fc === 1 ? ' cut' : ' cuts') : '');
+    } else if (st.filter_status === 'checked') {
+      filterLineEl.textContent = 'Checked — no cuts';
+    } else {
+      filterLineEl.textContent = 'Unfiltered';
+    }
+    serveModeTextEl.textContent = st.serve_mode === 'scan'
+      ? '8080 serving: Scan monitor'
+      : (st.serve_mode === 'player' ? '8080 serving: Player' : '8080 serving: —');
+  }
+  function pollState() {
+    if (stateInFlight) return;
+    stateInFlight = true;
+    fetch(CONTROL + '/state')
+      .then(function (r) {
+        if (!r.ok) throw new Error('state ' + r.status);
+        return r.json();
+      })
+      .then(function (st) {
+        if (!st || st.ok === false) throw new Error('control offline');
+        renderPosition(st);
+        setControlStatus(true);
+      })
+      .catch(function () { setControlStatus(false); })
+      .then(function () { stateInFlight = false; },
+            function () { stateInFlight = false; });
+  }
+
+  // ---- Scan status, counts, findings (from /scan-state) ---------------
+  // Tag/category labels are rendered generically from whatever the
+  // server sends (nudity, sexual_activity, gore, violence, substance,
+  // intense, …): underscores become spaces and the first letter is
+  // capitalised — "sexual_activity" reads "Sexual activity".
+  function humanizeTag(name) {
+    var s = String(name == null ? '' : name).replace(/_/g, ' ').trim();
+    return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+  }
+  function tagChip(name, severity) {
+    // Colour class is keyed off a sanitised tag name; tags without a
+    // dedicated colour fall back to the chip's neutral default while
+    // still rendering their (humanised) label.
+    var safe = String(name).toLowerCase().replace(/[^a-z0-9-]/g, '-');
+    var chip = document.createElement('span');
+    chip.className = 'tag-chip tag-' + safe;
+    var dot = document.createElement('span');
+    dot.className = 'dot';
+    chip.appendChild(dot);
+    var label = document.createElement('span');
+    var text = humanizeTag(name);
+    if (severity !== null && severity !== undefined && severity !== '' &&
+        isFinite(Number(severity))) {
+      text += ' ' + Number(severity);
+    }
+    label.textContent = text;
+    chip.appendChild(label);
+    return chip;
+  }
+  function foundTags(f) {
+    var out = [], seen = {};
+    function add(name, severity) {
+      if (name === undefined || name === null || name === '') return;
+      name = String(name);
+      if (seen[name]) return;
+      seen[name] = true;
+      out.push({ name: name, severity: severity });
+    }
+    if (Array.isArray(f.tags)) {
+      f.tags.forEach(function (t) {
+        if (t && typeof t === 'object') {
+          add(t.tag || t.name || t.category,
+              t.severity != null ? t.severity : t.value);
+        } else { add(t, null); }
+      });
+    }
+    if (f.categories && typeof f.categories === 'object') {
+      Object.keys(f.categories).forEach(function (k) {
+        var v = f.categories[k];
+        if (Number(v) > 0) add(k, v);
+      });
+    }
+    if (typeof f.tag === 'string') add(f.tag, null);
+    if (typeof f.category === 'string') add(f.category, null);
+    return out;
+  }
+  function foundStart(f) {
+    return firstNumber(f, ['start', 'start_s', 'start_sec', 't_start',
+                           'begin', 'from', 't0', 't']);
+  }
+  function foundEnd(f) {
+    var e = firstNumber(f, ['end', 'end_s', 'end_sec', 't_end', 'to',
+                            'until', 't1']);
+    return e === null ? foundStart(f) : e;
+  }
+  // Flagged list: flagged[] (confirmed + review tiers) supersedes
+  // found[] when present; a found[] fallback renders as confirmed.
+  function renderFlagged(list, isFoundFallback) {
+    foundListEl.textContent = '';
+    if (!Array.isArray(list) || !list.length) {
+      foundEmptyEl.classList.remove('hidden');
+      return;
+    }
+    foundEmptyEl.classList.add('hidden');
+    list.forEach(function (f) {
+      if (!f || typeof f !== 'object') return;
+      var row = document.createElement('div');
+      row.className = 'found-row';
+      var time = document.createElement('div');
+      time.className = 'found-time';
+      time.textContent = fmtClock(foundStart(f)) + '–' + fmtClock(foundEnd(f));
+      row.appendChild(time);
+      var main = document.createElement('div');
+      main.className = 'found-main';
+      var isReview = !isFoundFallback &&
+        String(f.tier || '').toLowerCase() === 'review';
+      var chips = document.createElement('div');
+      chips.className = 'chips';
+      var tierChip = document.createElement('span');
+      tierChip.className = 'tier-chip ' +
+        (isReview ? 'tier-review' : 'tier-confirmed');
+      tierChip.textContent = isReview ? 'Needs review' : 'Confirmed';
+      chips.appendChild(tierChip);
+      var tags = foundTags(f);
+      tags.forEach(function (t) { chips.appendChild(tagChip(t.name, t.severity)); });
+      var cat = typeof f.category === 'string' ? f.category : '';
+      var catInTags = tags.some(function (t) { return t.name === cat; });
+      if (cat && !catInTags) {
+        var catChip = document.createElement('span');
+        catChip.className = 'cat-chip';
+        catChip.textContent = 'category: ' + humanizeTag(cat);
+        chips.appendChild(catChip);
+      }
+      main.appendChild(chips);
+      var desc = firstValue(f, ['description', 'desc']) ||
+        ((f.vlm && typeof f.vlm === 'object') ? f.vlm.description : '');
+      if (desc) {
+        var d = document.createElement('div');
+        d.className = 'found-desc';
+        d.textContent = String(desc);
+        main.appendChild(d);
+      }
+      if (isReview) {
+        var reason = firstValue(f, ['reason']);
+        if (reason !== undefined && reason !== null && reason !== '') {
+          var r = document.createElement('div');
+          r.className = 'found-reason';
+          r.textContent = String(reason);
+          main.appendChild(r);
+        }
+      }
+      row.appendChild(main);
+      foundListEl.appendChild(row);
+    });
+    if (!foundListEl.children.length) foundEmptyEl.classList.remove('hidden');
+  }
+  // "Now scanning": the sticky latest VLM description (current.
+  // description) is the headline; before the first VLM run, fall back
+  // to the latest frame's top hit + classifier score.
+  function displayScalar(v) {
+    if (v === undefined || v === null || v === '') return '';
+    if (typeof v === 'object') {
+      var picked = firstValue(v, ['label', 'category', 'tag', 'name', 'title', 'text']);
+      return picked !== undefined ? String(picked) : JSON.stringify(v);
+    }
+    return String(v);
+  }
+  function formatClassifier(v) {
+    if (v === undefined || v === null || v === '') return '';
+    var n = Number(v);
+    if (isFinite(n)) return (n >= 0 && n <= 1) ? n.toFixed(2) : String(n);
+    return String(v);
+  }
+  // HH:MM:SS wall clock for the "Now scanning" sub-line, whatever
+  // shape updated_at arrives in (epoch s/ms, ISO string, clock text).
+  function formatHMS(raw) {
+    var d = null;
+    if (typeof raw === 'number' && isFinite(raw)) {
+      d = new Date(raw > 1e11 ? raw : raw * 1000);
+    } else if (raw !== undefined && raw !== null && raw !== '') {
+      var s = String(raw), n = Number(s);
+      if (s.trim() !== '' && isFinite(n)) {
+        d = new Date(n > 1e11 ? n : n * 1000);
+      } else {
+        var p = new Date(s);
+        if (!isNaN(p.getTime())) d = p; else return s;
+      }
+    }
+    if (!d || isNaN(d.getTime())) return '—';
+    function pad(x) { return (x < 10 ? '0' : '') + x; }
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function resetNowScanning() {
+    nowDescEl.textContent = 'No VLM description yet — latest frame: — @ —';
+    nowDescEl.className = 'now-fallback';
+    nowMetaEl.textContent = '';
+    nowChipsEl.textContent = '';
+  }
+  function renderNowScanning(data) {
+    var cur = (data.current && typeof data.current === 'object')
+      ? data.current : null;
+    var descObj = (cur && cur.description &&
+      typeof cur.description === 'object') ? cur.description : null;
+    var descText = descObj
+      ? firstValue(descObj, ['text', 'description'])
+      : (cur && typeof cur.description === 'string' ? cur.description : undefined);
+    nowChipsEl.textContent = '';
+    if (descText !== undefined && descText !== null && String(descText) !== '') {
+      nowDescEl.textContent = String(descText);
+      nowDescEl.className = 'now-live';
+      nowMetaEl.textContent = 'described frame at ' +
+        fmtClock(firstNumber(descObj, ['at_t', 'at', 't'])) +
+        ' · updated ' + formatHMS(firstValue(descObj, ['updated_at', 'updatedAt']));
+      var cats = descObj ? descObj.categories : null;
+      if (cats && typeof cats === 'object') {
+        Object.keys(cats).forEach(function (k) {
+          var v = Number(cats[k]);
+          if (isFinite(v) && v > 0) nowChipsEl.appendChild(tagChip(k, v));
+        });
+      }
+      return;
+    }
+    var topHit = cur ? displayScalar(firstValue(cur, ['top_hit', 'topHit', 'hit'])) : '';
+    var classifier = cur
+      ? formatClassifier(firstValue(cur, ['classifier', 'classifier_score', 'score']))
+      : '';
+    nowDescEl.textContent = 'No VLM description yet — latest frame: ' +
+      (topHit || '—') + ' @ ' + (classifier || '—');
+    nowDescEl.className = 'now-fallback';
+    nowMetaEl.textContent = '';
+  }
+  function setCounts(counts, data) {
+    function countVal(keys) {
+      var v = firstValue(counts, keys);
+      return v === undefined ? firstValue(data, keys) : v;
+    }
+    setCount(cSamplesEl, countVal(['samples', 'sample_count', 'frames', 'frame_count']));
+    setCount(cScoredEl, countVal(['scored', 'scored_count']));
+    setCount(cGatedEl, countVal(['gated', 'gated_count', 'gated_samples']));
+    setCount(cVlmCallsEl, countVal(['vlm_calls', 'vlmCalls', 'calls']));
+    setCount(cErrorsEl, countVal(['errors', 'vlm_errors', 'error_count']));
+    cUpdatedEl.textContent = formatUpdated(countVal(['updated_at', 'updatedAt', 'last_update']));
+  }
+  function clearScanDisplay() {
+    setCount(cSamplesEl, undefined); setCount(cScoredEl, undefined);
+    setCount(cGatedEl, undefined); setCount(cVlmCallsEl, undefined);
+    setCount(cErrorsEl, undefined); cUpdatedEl.textContent = '—';
+    renderFlagged([], false);
+    resetNowScanning();
+  }
+  function renderScanState(data) {
+    var phase = firstValue(data, ['phase', 'status', 'state']);
+    scanPhaseEl.textContent = phase !== undefined ? String(phase) : '—';
+    var err = firstValue(data, ['error']);
+    if (err !== undefined && err !== null && err !== '') {
+      scanErrorEl.textContent = typeof err === 'string'
+        ? err : JSON.stringify(err);
+      scanErrorRow.classList.remove('hidden');
+    } else {
+      scanErrorEl.textContent = '';
+      scanErrorRow.classList.add('hidden');
+    }
+    var counts = (data.counts && typeof data.counts === 'object')
+      ? data.counts : data;
+    setCounts(counts, data);
+    renderNowScanning(data);
+    if (Array.isArray(data.flagged)) {
+      renderFlagged(data.flagged, false);
+    } else {
+      renderFlagged(data.found || data.findings || [], true);
+    }
+  }
+  function pollScanState() {
+    if (scanInFlight) return;
+    var slug = currentSlug();
+    currentSlugEl.textContent = slug || '—';
+    if (!slug) {
+      scanPhaseEl.textContent = 'No slug yet — look up a title, start a scan, or Watch a slug.';
+      resetNowScanning();
+      return;
+    }
+    scanInFlight = true;
+    fetch(CONTROL + '/scan-state?slug=' + encodeURIComponent(slug))
+      .then(function (r) {
+        if (r.status === 404) {
+          scanPhaseEl.textContent = 'No scan running for this slug yet.';
+          scanErrorEl.textContent = '';
+          scanErrorRow.classList.add('hidden');
+          clearScanDisplay();
+          setControlStatus(true);
+          return null;
+        }
+        if (!r.ok) throw new Error('scan-state ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data) return;
+        renderScanState(data);
+        setControlStatus(true);
+      })
+      .catch(function () { setControlStatus(false); })
+      .then(function () { scanInFlight = false; },
+            function () { scanInFlight = false; });
+  }
+
+  currentSlugEl.textContent = currentSlug() || '—';
+  pollScanState();
+  pollState();
+  setInterval(pollScanState, 2000);
+  setInterval(pollState, 2000);
+</script>
+</body>
+</html>

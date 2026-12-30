@@ -6,12 +6,17 @@ second-level TP/FP/FN seconds via a sweep over sorted breakpoints,
 precision/recall/F1, event-level hit rate (fraction of GT intervals
 overlapped by any prediction), and per-category FP/FN seconds.
 
-Attribution rules for per-category seconds (documented because predicted
-intervals from ``rules.py`` carry no category): FN segments take the GT
-interval's category, FP segments take the predicted interval's category
-(``"unknown"`` when absent), TP segments take the GT category. If several
-intervals are active on one segment the first by (start, category) wins,
-so per-category seconds always sum to the totals.
+Attribution rules for per-category seconds: attribution is per *tag*.
+Each interval's tags are exploded (``tags`` list when present and
+non-empty, else the singular ``category``/``label``, else
+``["unknown"]``) and a segment's width is credited in full to *every*
+tag of the attributing interval: FN segments take the GT interval's
+tags, FP segments the predicted interval's tags, TP segments the GT
+interval's tags. If several intervals are active on one segment the
+first by (start, category) wins as the attributing interval. With
+single-tag intervals per-category seconds sum to the totals; with
+multi-tag intervals they intentionally sum to more (each tag is
+measured against the full segment width).
 
 CLI: ``python3 evaluate.py ground_truth.json predicted.json`` prints JSON.
 Input files may be a bare interval list, ``{"intervals": [...]}`` (the
@@ -73,8 +78,17 @@ def _normalize(data: Any) -> list:
         end = max(0.0, float(end))
         if end <= start:
             continue
-        category = item.get("category") or item.get("label") or "unknown"
-        out.append({"start": start, "end": end, "category": str(category)})
+        # Per-tag attribution keys: explicit non-empty string tags win,
+        # else the singular category/label, else "unknown".
+        raw_tags = item.get("tags")
+        tags = ([str(t) for t in raw_tags if isinstance(t, str) and t]
+                if isinstance(raw_tags, list) else [])
+        category = item.get("category") or item.get("label")
+        if not tags:
+            tags = [str(category)] if category else ["unknown"]
+        singular = str(category) if category else tags[0]
+        out.append({"start": start, "end": end, "category": singular,
+                    "tags": tags})
     out.sort(key=lambda iv: (iv["start"], iv["category"], iv["end"]))
     return out
 
@@ -127,9 +141,11 @@ def evaluate(predicted=None, ground_truth=None, **kwargs) -> dict:
         )
 
     for iv in gt:
-        bucket(iv["category"])
+        for tag in iv["tags"]:
+            bucket(tag)
     for iv in pred:
-        bucket(iv["category"])
+        for tag in iv["tags"]:
+            bucket(tag)
 
     for a, b in zip(points, points[1:]):
         width = b - a
@@ -140,13 +156,16 @@ def evaluate(predicted=None, ground_truth=None, **kwargs) -> dict:
         active_pred = [iv for iv in pred if iv["start"] <= mid < iv["end"]]
         if active_gt and active_pred:
             tp += width
-            bucket(active_gt[0]["category"])["tp"] += width
+            for tag in active_gt[0]["tags"]:
+                bucket(tag)["tp"] += width
         elif active_pred:
             fp += width
-            bucket(active_pred[0]["category"])["fp"] += width
+            for tag in active_pred[0]["tags"]:
+                bucket(tag)["fp"] += width
         elif active_gt:
             fn += width
-            bucket(active_gt[0]["category"])["fn"] += width
+            for tag in active_gt[0]["tags"]:
+                bucket(tag)["fn"] += width
 
     if tp + fp > 0:
         precision = tp / (tp + fp)

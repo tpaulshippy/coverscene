@@ -8,7 +8,13 @@
 #   ./scan_title.sh --slug SLUG --service peacock|disney --url URL --profile NAME
 #
 # Env knobs: VM_SSH_KEY, CDP_PORT (9224), SCAN_SECONDS (0 = to asset end;
-# required for disney play pass), SCAN_STEP_S (5), SCAN_RATE (2, disney play).
+# required for disney play pass), SCAN_STEP_S (1, peacock step pass),
+# SCAN_RATE (1, disney play pass; realtime 1x with --interval 0.5: the
+# tick sleeps a full interval AFTER capture+score, so interval 1 measured
+# ~0.7fps live; 0.5 sustains >=1 frame per content-second).
+# The initial localize scan always runs at >=1fps realtime (no 2x/4x
+# speedups); suspect windows are refined afterwards at half speed with
+# dense frames (see SCAN-TITLE.md).
 set -eu
 
 SLUG="" SERVICE="peacock" URL="" PROFILE=""
@@ -29,13 +35,72 @@ cd "$ROOT"
 SSH_KEY="${VM_SSH_KEY:-$HOME/.t3/vm-spike-ssh/id_ed25519}"
 CDP_PORT="${CDP_PORT:-9224}"
 SCAN_SECONDS="${SCAN_SECONDS:-0}"
-SCAN_STEP_S="${SCAN_STEP_S:-5}"
-SCAN_RATE="${SCAN_RATE:-2}"
+SCAN_STEP_S="${SCAN_STEP_S:-1}"
+SCAN_RATE="${SCAN_RATE:-1}"
 TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
 [ -n "$TS_IP" ] || TS_IP=127.0.0.1
 CONTROL="http://$TS_IP:8081"
 RUNS=filtering/scanner/runs
 mkdir -p "$RUNS"
+
+# --- scan-state file (no-video monitor snapshot) -------------------------------
+# live_sample.py maintains this file during the localize pass (after
+# each scored sample) and scan_report.py stamps the final "done" state.
+# We seed it now (phase preflight, then navigate below) so a monitor
+# polling the file sees the scan from the very start. Best-effort: the
+# python snippet is guarded with || true and must never fail the scan.
+STATE="$RUNS/$SLUG.scan-state.json"
+ASSET_ID=$(printf '%s' "$URL" | grep -oE '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' | head -1 || true)
+STATE_SERVICE="$SERVICE"
+[ "$STATE_SERVICE" = disney ] && STATE_SERVICE=disneyplus
+write_state() {
+  python3 - "$STATE" "$SLUG" "$STATE_SERVICE" "$ASSET_ID" "$1" "${2:-}" <<'PYEOF' || true
+import json, os, sys
+from datetime import datetime, timezone
+path, slug, service, asset_id, phase, err = sys.argv[1:7]
+now = datetime.now(timezone.utc).isoformat()
+state = {}
+try:
+    with open(path, encoding="utf-8") as fh:
+        loaded = json.load(fh)
+    if isinstance(loaded, dict):
+        state = loaded
+except Exception:
+    state = {}
+state.update({
+    "schema": 1,
+    "slug": slug,
+    "service": service or None,
+    "asset_id": asset_id or None,
+    "phase": phase,
+    "mode": state.get("mode"),
+    "started_at": state.get("started_at") or now,
+    "updated_at": now,
+    "elapsed_s": state.get("elapsed_s", 0),
+    "position": state.get("position") or {
+        "asset_t": None, "dur": None, "content_t": None,
+        "paused": None, "ended": None, "tab_visible": None},
+    "counts": state.get("counts") or {
+        "samples": 0, "scored": 0, "gated": 0, "vlm_calls": 0, "vlm_errors": 0},
+    "current": state.get("current") or {
+        "classifier": None, "top_hit": None, "shot": None, "vlm": None},
+    "found": state.get("found") or [],
+    "error": err or None,
+})
+parent = os.path.dirname(path)
+if parent:
+    os.makedirs(parent, exist_ok=True)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(state, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp, path)
+PYEOF
+}
+# Best-effort: stamp phase "error" (+ message) into the state file if
+# the script fails out. (No-op where ERR traps are unsupported.)
+trap 'write_state error "scan_title.sh failed (rc=$?)"' ERR || true
+write_state preflight
 
 log() { printf '[scan] %s\n' "$*"; }
 die() { printf '[scan] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -108,6 +173,7 @@ fi
 log "control server ok"
 
 # --- navigate + profile --------------------------------------------------------
+write_state navigate
 log "navigating guest Chrome to $URL"
 CDP_PORT="$CDP_PORT" python3 filtering/windows-vm/cdp_nav_host.py goto "$URL" >/dev/null 2>&1 || true
 sleep 8
@@ -153,12 +219,17 @@ SECONDS_ARG=""
 log "localize pass -> $FRAMES (frames in RAM only; records flushed per sample)"
 if [ "$SERVICE" = peacock ]; then
   CDP_PORT="$CDP_PORT" python3 filtering/scanner/live_sample.py \
-    --mode step --step-s "$SCAN_STEP_S" --vlm-on suspect --audit-every 20 \
+    --mode step --step-s "$SCAN_STEP_S" --vlm-on suspect --audit-every 10 \
+    --scan-state "$STATE" --scan-phase localize --scan-slug "$SLUG" \
+    --asset-id "$ASSET_ID" --service "$STATE_SERVICE" \
     $SECONDS_ARG --out "$FRAMES"
 else
   CDP_PORT="$CDP_PORT" python3 filtering/scanner/live_sample.py \
     --mode play --rate "$SCAN_RATE" --interval 0.5 --vlm-on suspect \
-    --audit-every 15 $SECONDS_ARG --out "$FRAMES"
+    --audit-every 10 \
+    --scan-state "$STATE" --scan-phase localize --scan-slug "$SLUG" \
+    --asset-id "$ASSET_ID" --service "$STATE_SERVICE" \
+    $SECONDS_ARG --out "$FRAMES"
 fi
 
 # --- report --------------------------------------------------------------------
@@ -171,10 +242,11 @@ if [ "$SERVICE" = disney ]; then
   OFFSET=0
 fi
 python3 filtering/scanner/scan_report.py --frames "$REPORT_FRAMES" --slug "$SLUG" \
-  --service "$SERVICE" --url "$URL" --offset "$OFFSET" --out-dir "$RUNS"
+  --service "$SERVICE" --url "$URL" --offset "$OFFSET" --out-dir "$RUNS" \
+  --scan-state "$STATE"
 
 log "done. Report: $RUNS/$SLUG-report.md"
 log "Asset JSON: $RUNS/$SLUG.asset.json · Fragment: $RUNS/$SLUG.fragment.js"
 log "Filter files: $RUNS/$SLUG.syft.json (+ .skp/.mcf) — import via the extension Options page"
-log "NEXT (manual): refine hit clusters at --step-s 1 (see SCAN-TITLE.md),"
+log "NEXT (manual): refine hit clusters at --step-s 0.5 (see SCAN-TITLE.md),"
 log "verify windows by watching, THEN promote the filter file. Nothing was applied."

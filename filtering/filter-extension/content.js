@@ -20,6 +20,7 @@
 
   var assetId = null;
   var baseIntervals = []; // bundled or storage-override intervals for assetId
+  var hasFilterList = false; // a list exists for assetId (bundled and/or storage), even if empty
   var intervals = [];     // baseIntervals + optional one-off test interval
   var testInterval = null;
   var testCreated = false; // guard: create the test interval only once per page load
@@ -104,11 +105,33 @@
   // ---- intervals: bundled, with storage override -------------------------
   // Storage (chrome.storage.local `intervalsByAsset`, same shape) wins per
   // asset when it holds a non-empty array for the current asset.
+  // Publish the merged-list status to the shared DOM (dataset on <html>)
+  // so the host control server (main-world CDP) can read it in /state and
+  // the player page can badge Filtered / Checked-no-cuts / Unfiltered.
+  // Count/status reflect baseIntervals (pre-test-interval), not the test
+  // interval added by recomputeIntervals().
+  function publishFilterStatus() {
+    try {
+      var count = baseIntervals.length;
+      var status = count > 0 ? 'filtered' : (hasFilterList ? 'checked' : 'unfiltered');
+      document.documentElement.dataset.bloodcloneFilter = JSON.stringify({
+        asset: assetId,
+        status: status,
+        count: count
+      });
+    } catch (e) { /* never throw into the page */ }
+  }
+
   function loadIntervals(done) {
-    var bundled = sane(lookupAsset(globalThis.BLOODCLONE_INTERVALS, assetId));
+    var bundledRaw = lookupAsset(globalThis.BLOODCLONE_INTERVALS, assetId);
+    var bundledHit = bundledRaw !== undefined;
+    var bundled = sane(bundledRaw);
     function apply(storageList) {
+      var storedHit = storageList !== undefined;
+      var hasList = bundledHit || storedHit;
       var stored = sane(storageList);
       baseIntervals = stored.length > 0 ? stored : bundled;
+      hasFilterList = hasList;
       recomputeIntervals();
       log('intervals loaded', {
         assetId: assetId,
@@ -116,6 +139,7 @@
         intervals: baseIntervals,
         source: stored.length > 0 ? 'storage' : 'bundled'
       });
+      publishFilterStatus();
       if (done) done();
     }
     try {
@@ -638,6 +662,7 @@
       overlay = null;
     }
     assetId = parseAssetId(location.pathname);
+    try { delete document.documentElement.dataset.bloodcloneFilter; } catch (e) { /* ignore */ }
     log('urlchange / re-init', { href: location.href, assetId: assetId });
     loadIntervals(function () { startVideoWatch(); });
   }

@@ -14,6 +14,9 @@ seams (page_ws / CDP class / _ax_clock_now):
 import asyncio
 import importlib.util
 import json
+import os
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -29,7 +32,23 @@ _spec = importlib.util.spec_from_file_location(
 cs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cs)
 
-EP1 = "https://www.disneyplus.com/play/2a2a3219-926d-44cc-9034-cbc35cc8b9fa"
+EP1 = "https://www.disneyplus.com/play/11111111-1111-4111-8111-111111111111"
+EP1_UUID = "11111111-1111-4111-8111-111111111111"
+EP2_UUID = "22222222-2222-4222-8222-222222222222"
+# Production EPISODES is empty (no titles verified); stub a synthetic
+# verified set so the canned EP1 state enriches as episode 1.
+cs.EPISODES = {
+    1: (EP1_UUID, "Ep1", 3072),
+    2: (EP2_UUID, "Ep2", 2762),
+}
+PEACOCK_UUID = "602fd345-3ad6-33fd-a70d-a0e059b8d38a"
+PEACOCK_URL = ("https://www.peacocktv.com/watch/asset/movies/oppenheimer/"
+               + PEACOCK_UUID)
+# The asset DETAIL page above autoplays its trailer hero; library
+# playback must navigate to the direct player URL instead.
+PEACOCK_PLAY_URL = ("https://www.peacocktv.com/watch/playback/vod/_/"
+                    + PEACOCK_UUID)
+UNKNOWN_UUID = "11111111-1111-1111-1111-111111111111"
 CANNED_STATE = {"paused": False, "t": 300.0, "dur": 500.0, "rate": 4.0,
                 "url": EP1, "pres_now": None, "pres_max": None,
                 "title": "Test Show | Disney+"}
@@ -47,6 +66,7 @@ class ControlPerfTestBase(unittest.TestCase):
         self._orig_ax_now = cs._ax_clock_now
         self._orig_fetch = cs.fetch_ax_clock
         self._orig_unstick = cs._maybe_unstick
+        self._orig_jw_fetch = cs._jw_fetch_catalogue
 
         self.ax_calls = 0
         self.page_ws_calls = 0
@@ -104,6 +124,10 @@ class ControlPerfTestBase(unittest.TestCase):
         cs.page_ws = fake_page_ws
         cs._ax_clock_now = fake_ax_now
         cs.fetch_ax_clock = counting_fetch_ax_clock
+        # The canned state names a Disney+ show, so _enrich kicks a
+        # catalogue refresh on cache miss: stub JW (never call it
+        # live in tests) with an instant empty catalogue.
+        cs._jw_fetch_catalogue = lambda cleaned_title: []
         # Canned t is frozen; keep the (separately tested) stall
         # watchdog from spawning a real reload thread mid-suite.
         cs._maybe_unstick = lambda state: None
@@ -132,7 +156,14 @@ class ControlPerfTestBase(unittest.TestCase):
             cs._AX_FETCH_COUNT = 0
             cs._AX_COND.notify_all()
         cs.TRACKER = cs.AbsoluteTracker()
-        cs._LAST_EP_NUM["value"] = cs._AX_EP_UNSET
+        cs._LAST_ASSET_KEY["value"] = cs._AX_ASSET_UNSET
+        cs._AX_PLAY_NEXT["value"] = None
+        with cs._SERVE_LOCK:
+            cs._SERVE.update({"mode": "player", "manual": False,
+                              "was_active": False})
+        with cs._CATALOGUE_LOCK:
+            cs._CATALOGUE.clear()
+            cs._CATALOGUE_FETCHING.clear()
         cs._PAGE_WS_CACHE["url"] = None
         cs.DESIRED_RATE = 4.0
         cs._STALL.update({"t": None, "since": 0.0, "last_reload": 0.0})
@@ -147,6 +178,7 @@ class ControlPerfTestBase(unittest.TestCase):
             cs.page_ws = self._orig_page_ws
             cs._ax_clock_now = self._orig_ax_now
             cs.fetch_ax_clock = self._orig_fetch
+            cs._jw_fetch_catalogue = self._orig_jw_fetch
             cs._maybe_unstick = self._orig_unstick
             self._reset_server_state()
 
@@ -305,7 +337,7 @@ class ControlPerfTestBase(unittest.TestCase):
         self.assertEqual(self.ax_calls, 1)
 
         # Same URL stream switches to a non-episode player: the
-        # episode-number change clears the negative entry, so the
+        # asset-key change clears the negative entry, so the
         # next poll retries the AX fetch exactly once...
         self.canned_state["url"] = ("https://www.peacocktv.com/watch/"
                                    "playback/vod/_/abc")
@@ -574,7 +606,7 @@ class ControlPerfTestBase(unittest.TestCase):
         info = tr.pending_seed()
         self.assertEqual(info["t"], 300.0)
         ax_abs = cs._ax_abs(1000.0, 300.0, info["t"])
-        self.assertTrue(tr.seed_from_ax(ax_abs, info["t"], info["ep_num"],
+        self.assertTrue(tr.seed_from_ax(ax_abs, info["t"], info["asset_key"],
                                         info["chunk_index"],
                                         info["generation"]))
         self.assertTrue(tr.anchored)
@@ -590,6 +622,335 @@ class ControlPerfTestBase(unittest.TestCase):
         self.assertEqual(abs_t, 1010.0)
         self.assertFalse(in_ad)
         self.assertTrue(tr.anchored)
+
+
+    # -- (e) library / play-asset --------------------------------------
+    def test_library_endpoint_sorted_with_status(self):
+        orig_load = cs._load_library
+        cs._load_library = lambda: {"schema": 1, "entries": [
+            {"service": "disneyplus", "asset_id": EP2_UUID,
+             "title": "Rivals", "season": 1, "episode": 2,
+             "year": 2022, "cuts": 0,
+             "url": f"https://www.disneyplus.com/play/{EP2_UUID}"},
+            {"service": "peacock", "asset_id": PEACOCK_UUID,
+             "title": "Oppenheimer", "season": None, "episode": None,
+             "year": 2023, "cuts": 3, "url": PEACOCK_URL},
+            {"service": "disneyplus", "asset_id": EP1_UUID,
+             "title": "Rivals", "season": 1, "episode": 1,
+             "year": 2022, "cuts": 1, "url": EP1},
+        ]}
+        try:
+            r = self._request("/library")
+        finally:
+            cs._load_library = orig_load
+        self.assertEqual(r["status"], 200)
+        self.assertTrue(r["body"]["ok"])
+        entries = r["body"]["entries"]
+        self.assertEqual([e["title"] for e in entries],
+                         ["Oppenheimer", "Rivals", "Rivals"])
+        self.assertEqual([e["episode"] for e in entries], [None, 1, 2])
+        self.assertEqual([e["status"] for e in entries],
+                         ["filtered", "filtered", "checked"])
+
+    def test_play_asset_bad_uuid_400_and_unknown_404(self):
+        orig_goto = cs._goto_url_and_apply
+        calls = []
+
+        async def fake_goto(url, expect=None):
+            calls.append((url, expect))
+            return dict(self.canned_state)
+
+        cs._goto_url_and_apply = fake_goto
+        try:
+            bad = self._request("/play-asset?asset=not-a-uuid",
+                                method="POST")
+            self.assertEqual(bad["status"], 400)
+            unknown = self._request(
+                f"/play-asset?asset={UNKNOWN_UUID}", method="POST")
+            self.assertEqual(unknown["status"], 404)
+            self.assertEqual(unknown["body"]["error"],
+                             "not in filtered library")
+            self.assertEqual(calls, [])
+        finally:
+            cs._goto_url_and_apply = orig_goto
+
+    def test_play_asset_goto_entry_url_200(self):
+        orig_goto = cs._goto_url_and_apply
+        orig_load = cs._load_library
+        calls = []
+
+        async def fake_goto(url, expect=None):
+            calls.append((url, expect))
+            return dict(self.canned_state)
+
+        cs._goto_url_and_apply = fake_goto
+        cs._load_library = lambda: {"schema": 1, "entries": [
+            {"asset_id": EP1_UUID, "title": "Rivals", "url": EP1},
+            {"asset_id": PEACOCK_UUID, "title": "Oppenheimer",
+             "url": PEACOCK_URL},
+        ]}
+        try:
+            r = self._request(f"/play-asset?asset={EP1_UUID}",
+                              method="POST")
+            self.assertEqual(r["status"], 200)
+            self.assertTrue(r["body"]["ok"])
+            self.assertEqual(calls, [(EP1, EP1_UUID)])
+            self.assertEqual(r["body"]["episode"]["num"], 1)
+            calls.clear()
+            r = self._request(f"/play-asset?asset={PEACOCK_UUID}",
+                              method="POST")
+            self.assertEqual(r["status"], 200)
+            # Asset-page URL normalized to the playback URL (the asset
+            # page would play its trailer hero, not the feature).
+            self.assertEqual(calls, [(PEACOCK_PLAY_URL, PEACOCK_UUID)])
+        finally:
+            cs._goto_url_and_apply = orig_goto
+            cs._load_library = orig_load
+
+    def test_play_asset_peacock_missing_url_uses_playback_url(self):
+        orig_goto = cs._goto_url_and_apply
+        orig_load = cs._load_library
+        calls = []
+
+        async def fake_goto(url, expect=None):
+            calls.append((url, expect))
+            return dict(self.canned_state)
+
+        cs._goto_url_and_apply = fake_goto
+        cs._load_library = lambda: {"schema": 1, "entries": [
+            {"asset_id": PEACOCK_UUID, "service": "peacock",
+             "title": "Oppenheimer", "url": None},
+        ]}
+        try:
+            r = self._request(f"/play-asset?asset={PEACOCK_UUID}",
+                              method="POST")
+            self.assertEqual(r["status"], 200)
+            self.assertEqual(calls, [(PEACOCK_PLAY_URL, PEACOCK_UUID)])
+        finally:
+            cs._goto_url_and_apply = orig_goto
+            cs._load_library = orig_load
+
+    # -- (f) scan-state / catalogue ------------------------------------
+    def _request_raw(self, path):
+        req = urllib.request.Request(self.base + path, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return (resp.status, resp.headers.get_content_type(),
+                        resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            return (exc.code, exc.headers.get_content_type(),
+                    exc.read().decode())
+
+    def test_scan_state_slug_validation_passthrough_missing_corrupt(self):
+        orig_runs = cs._scan_runs_dir
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            try:
+                (Path(td) / "myshow.scan-state.json").write_text(json.dumps(
+                    {"asset_id": UNKNOWN_UUID, "phase": "done",
+                     "progress": 50}))
+                (Path(td) / "badshow.scan-state.json").write_text("{nope")
+                ok = self._request("/scan-state?slug=myshow")
+                self.assertEqual(ok["status"], 200)
+                self.assertTrue(ok["body"]["ok"])
+                self.assertEqual(ok["body"]["phase"], "done")
+                self.assertEqual(ok["body"]["progress"], 50)
+                missing = self._request("/scan-state?slug=nosuch")
+                self.assertEqual(missing["status"], 404)
+                self.assertEqual(missing["body"]["error"],
+                                 "no scan state for slug")
+                bad = self._request("/scan-state?slug=Bad%20Slug!")
+                self.assertEqual(bad["status"], 400)
+                corrupt = self._request("/scan-state?slug=badshow")
+                self.assertEqual(corrupt["status"], 502)
+            finally:
+                cs._scan_runs_dir = orig_runs
+
+    def test_catalogue_endpoint(self):
+        orig_for_title = cs._catalogue_for_title
+        eps = [{"season": 1, "episode": 1, "title": "A",
+                "runtime_min": 40, "play_uuid": UNKNOWN_UUID}]
+        seen = []
+
+        def fake_for_title(title, allow_fetch=False):
+            seen.append((title, allow_fetch))
+            return list(eps)
+
+        cs._catalogue_for_title = fake_for_title
+        try:
+            r = self._request(
+                "/catalogue?title=Agents+of+S.H.I.E.L.D.+%7C+Disney%2B")
+            self.assertEqual(r["status"], 200)
+            self.assertTrue(r["body"]["ok"])
+            self.assertEqual(r["body"]["title"], "Agents of S.H.I.E.L.D.")
+            self.assertEqual(r["body"]["count"], 1)
+            self.assertEqual(r["body"]["episodes"], eps)
+            self.assertEqual(seen, [("Agents of S.H.I.E.L.D.", True)])
+            cs._catalogue_for_title = lambda title, allow_fetch=False: None
+            failed = self._request("/catalogue?title=Whatever")
+            self.assertEqual(failed["status"], 502)
+            self.assertEqual(failed["body"]["error"],
+                             "catalogue lookup failed")
+        finally:
+            cs._catalogue_for_title = orig_for_title
+
+    # -- (g) scan spawn + monitor ---------------------------------------
+    def _stub_popen(self, calls):
+        orig_popen = cs.subprocess.Popen
+
+        def fake_popen(args, **kwargs):
+            calls.append((list(args), dict(kwargs),
+                          getattr(kwargs.get("stdout"), "name", None)))
+            return object()
+
+        cs.subprocess.Popen = fake_popen
+        return orig_popen
+
+    def test_scan_spawn_url_param_and_active_409(self):
+        orig_runs = cs._scan_runs_dir
+        calls = []
+        orig_popen = self._stub_popen(calls)
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            try:
+                r = self._request(
+                    f"/scan?slug=my-show&url={PEACOCK_URL}", method="POST")
+                self.assertEqual(r["status"], 202)
+                self.assertTrue(r["body"]["ok"])
+                self.assertEqual(r["body"]["slug"], "my-show")
+                self.assertEqual(r["body"]["service"], "peacock")
+                self.assertEqual(r["body"]["url"], PEACOCK_URL)
+                self.assertTrue(r["body"]["log"].endswith("my-show-scan.log"))
+                self.assertEqual(len(calls), 1)
+                args, kwargs, stdout_name = calls[0]
+                self.assertEqual(args[0], "sh")
+                self.assertTrue(args[1].endswith("scan_title.sh"))
+                self.assertEqual(args[2:], ["--slug", "my-show",
+                                            "--service", "peacock",
+                                            "--url", PEACOCK_URL])
+                self.assertTrue(kwargs["start_new_session"])
+                self.assertEqual(kwargs["stderr"], subprocess.STDOUT)
+                self.assertTrue(stdout_name.endswith("my-show-scan.log"))
+                # Fresh active scan-state for the slug -> 409, no spawn.
+                (Path(td) / "busy.scan-state.json").write_text(json.dumps(
+                    {"asset_id": UNKNOWN_UUID, "phase": "running"}))
+                conflict = self._request(
+                    f"/scan?slug=busy&url={PEACOCK_URL}", method="POST")
+                self.assertEqual(conflict["status"], 409)
+                self.assertEqual(conflict["body"]["error"],
+                                 "scan already active for slug")
+                self.assertEqual(len(calls), 1)
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs.subprocess.Popen = orig_popen
+
+    def test_scan_spawn_catalogue_resolution_derives_slug(self):
+        orig_runs = cs._scan_runs_dir
+        orig_for_title = cs._catalogue_for_title
+        calls = []
+        orig_popen = self._stub_popen(calls)
+        eps = [{"season": 1, "episode": 2, "title": "B",
+                "runtime_min": 41, "play_uuid": EP2_UUID}]
+        seen = []
+
+        def fake_for_title(title, allow_fetch=False):
+            seen.append((title, allow_fetch))
+            return list(eps)
+
+        cs._catalogue_for_title = fake_for_title
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            try:
+                r = self._request(
+                    "/scan?title=Agents+of+S.H.I.E.L.D.&season=1&episode=2",
+                    method="POST")
+                self.assertEqual(r["status"], 202)
+                self.assertEqual(r["body"]["slug"], "agents-of-s-h-i-e-l-d")
+                self.assertEqual(r["body"]["service"], "disney")
+                self.assertEqual(
+                    r["body"]["url"],
+                    f"https://www.disneyplus.com/play/{EP2_UUID}")
+                self.assertEqual(seen, [("Agents of S.H.I.E.L.D.", True)])
+                self.assertEqual(len(calls), 1)
+                self.assertIn("--slug", calls[0][0])
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs._catalogue_for_title = orig_for_title
+                cs.subprocess.Popen = orig_popen
+
+    def test_scan_monitor_get_serves_file_and_404(self):
+        orig_path = cs._scan_monitor_path
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                cs._scan_monitor_path = lambda: Path(td) / "missing.html"
+                status, ctype, body = self._request_raw("/scan")
+                self.assertEqual(status, 404)
+                self.assertIn("not found", body)
+                monitor = Path(td) / "scan_monitor.html"
+                monitor.write_text("<html>scan monitor</html>")
+                cs._scan_monitor_path = lambda: monitor
+                status, ctype, body = self._request_raw("/scan")
+                self.assertEqual(status, 200)
+                self.assertEqual(ctype, "text/html")
+                self.assertIn("scan monitor", body)
+            finally:
+                cs._scan_monitor_path = orig_path
+
+
+    # -- (h) serve-mode ---------------------------------------------------
+    def test_serve_mode_get_post_copies_and_manual(self):
+        orig_monitor_path = cs._scan_monitor_path
+        orig_serve_env = os.environ.get("SERVE_DIR")
+        with tempfile.TemporaryDirectory() as td:
+            serve_dir = Path(td)
+            monitor = serve_dir / "scan_monitor.html"
+            monitor.write_text("SCANMONITOR")
+            os.environ["SERVE_DIR"] = td
+            cs._scan_monitor_path = lambda: monitor
+            try:
+                got = self._request("/serve-mode")
+                self.assertEqual(got["status"], 200)
+                self.assertTrue(got["body"]["ok"])
+                self.assertEqual(got["body"]["mode"], "player")
+                self.assertFalse(got["body"]["manual"])
+                self.assertIsInstance(got["body"]["scan_active"], bool)
+
+                bad = self._request("/serve-mode?mode=bogus",
+                                    method="POST")
+                self.assertEqual(bad["status"], 400)
+                missing = self._request("/serve-mode", method="POST")
+                self.assertEqual(missing["status"], 400)
+
+                posted = self._request("/serve-mode?mode=scan",
+                                       method="POST")
+                self.assertEqual(posted["status"], 200)
+                self.assertEqual(posted["body"]["mode"], "scan")
+                self.assertTrue(posted["body"]["manual"])
+                self.assertEqual((serve_dir / "index.html").read_text(),
+                                 "SCANMONITOR")
+
+                got = self._request("/serve-mode")
+                self.assertEqual(got["body"]["mode"], "scan")
+                self.assertTrue(got["body"]["manual"])
+
+                state = self._request("/state")
+                self.assertEqual(state["status"], 200)
+                self.assertEqual(state["body"]["serve_mode"], "scan")
+
+                posted = self._request("/serve-mode?mode=player",
+                                       method="POST")
+                self.assertEqual(posted["status"], 200)
+                self.assertEqual(posted["body"]["mode"], "player")
+                self.assertTrue(posted["body"]["manual"])
+                self.assertEqual(
+                    (serve_dir / "index.html").read_bytes(),
+                    cs._serve_player_path().read_bytes())
+            finally:
+                cs._scan_monitor_path = orig_monitor_path
+                if orig_serve_env is None:
+                    os.environ.pop("SERVE_DIR", None)
+                else:
+                    os.environ["SERVE_DIR"] = orig_serve_env
 
 
 if __name__ == "__main__":

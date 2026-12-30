@@ -38,7 +38,7 @@ test('canonical JSON example parses with identifiers + intervalsByAsset', () => 
 
 test('every example parses identically in JSON, .skp and .mcf', () => {
   const jsons = fs.readdirSync(EXAMPLES).filter((f) => f.endsWith('.syft.json'));
-  assert.ok(jsons.length >= 4, 'examples missing; run filtering/filter-file/make_examples.py');
+  assert.ok(jsons.length >= 1, 'examples missing; run filtering/filter-file/make_examples.py');
   for (const jf of jsons) {
     const base = jf.replace(/\.syft\.json$/, '');
     const fromJson = FF.parseFilterText(fs.readFileSync(path.join(EXAMPLES, jf), 'utf8'), jf);
@@ -63,10 +63,18 @@ test('.skp serializer matches the VideoSkip shape CMN emits', () => {
 });
 
 test('empty segment list stays empty (known asset, nothing confirmed)', () => {
-  const text = fs.readFileSync(path.join(EXAMPLES, 'tell-me-lies-s01e02.syft.json'), 'utf8');
-  const flt = FF.parseFilterText(text, 'tell-me-lies-s01e02.syft.json');
+  const text = JSON.stringify({
+    format: 'cleanstream-filter',
+    version: 1,
+    title: 'Example Show',
+    identifiers: { disneyplus: '11111111-2222-3333-4444-555555555555' },
+    offsets: { disneyplus: 0 },
+    anchors: [],
+    segments: [],
+  });
+  const flt = FF.parseFilterText(text, 'inline.syft.json');
   assert.deepStrictEqual(flt.segments, []);
-  assert.deepStrictEqual(FF.intervalsByAsset(flt)['dcf1f258-5d4b-449b-92e2-f7f41f07795d'], []);
+  assert.deepStrictEqual(FF.intervalsByAsset(flt)['11111111-2222-3333-4444-555555555555'], []);
 });
 
 test('rejects non-filter JSON', () => {

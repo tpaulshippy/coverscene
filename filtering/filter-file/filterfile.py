@@ -3,7 +3,9 @@
 The canonical format is the Clean Movie Night native JSON filter
 (``"format": "cleanstream-filter"``, version 1) as a superset: same
 ``segments``/``offsets``/``anchors`` shapes Clean Movie Night imports,
-plus Syft ``identifiers`` (per-service playback asset UUIDs) and
+plus Syft ``identifiers`` (per-service playback asset UUIDs), per-segment
+scanner ``tags`` (scanner category names preserved verbatim, unlike the
+CMN-collapsed ``category``), and
 ``title``/``year``/``season``/``episode`` metadata that CMN preserves
 untouched on import. Converters cover the two interchange syntaxes of
 the surrounding ecosystem:
@@ -29,13 +31,30 @@ from pathlib import Path
 CATEGORIES = ["sex", "violence", "language", "substance", "intense", "other"]
 ACTIONS = ["skip", "mute", "blank", "blur", "fast"]
 
+# Scanner/VLM category names kept verbatim in segment "tags" (canonical
+# order; mirrors rules.KNOWN_CATEGORIES). Unlike "category"
+# (CMN-collapsed), tags preserve the scanner taxonomy: nudity and
+# sexual_activity both map to CMN "sex" but stay distinct tags, so a
+# future player preference can act on them.
+SCANNER_TAGS = [
+    "nudity", "sexual_activity", "kissing", "immodesty", "violence",
+    "gore", "substance_use", "medical_body_process", "vulgar_gesture",
+    "frightening_disturbing",
+]
+
 # Scanner (rules.py VLM tier) category names -> CMN categories.
 SCANNER_CATEGORY_MAP = {
     "nudity": "sex",
     "sexual_activity": "sex",
+    "kissing": "sex",
+    "immodesty": "sex",
     "sex": "sex",
-    "gore": "violence",
     "violence": "violence",
+    "gore": "violence",
+    "substance_use": "substance",
+    "medical_body_process": "other",
+    "vulgar_gesture": "other",
+    "frightening_disturbing": "intense",
     "language": "language",
     "profanity": "language",
     "substance": "substance",
@@ -118,6 +137,24 @@ def _action_from_label(label):
     return "skip"
 
 
+def _valid_tags(raw):
+    """String-only tags list from ``raw``, or None when raw is not a list.
+
+    Used by normalize_filter: a list keeps only its string entries
+    (invalid entries dropped, list preserved even if it empties); any
+    non-list value drops the field entirely.
+    """
+    if not isinstance(raw, list):
+        return None
+    return [t for t in raw if isinstance(t, str)]
+
+
+def _tags_suffix(tags):
+    """`` (tags: a,b)`` for a non-empty string tags list, else ""."""
+    valid = [t for t in (tags or []) if isinstance(t, str) and t]
+    return f" (tags: {','.join(valid)})" if valid else ""
+
+
 def _clamp_level(level, default=2):
     try:
         level = int(level)
@@ -155,6 +192,9 @@ def normalize_filter(obj, default_action="blank"):
             "note": str(s.get("note") or ""),
             "source": str(s.get("source") or "syft"),
         }
+        tags = _valid_tags(s.get("tags"))
+        if tags is not None:
+            seg["tags"] = tags
         segments.append(seg)
     segments.sort(key=lambda s: s["start"])
     out = {
@@ -174,12 +214,22 @@ def normalize_filter(obj, default_action="blank"):
 
 
 def intervals_by_asset(flt):
-    """{playback asset UUID: [{start,end}, ...]} from a filter's identifiers."""
+    """{playback asset UUID: [{start,end[,tags]}, ...]} from identifiers.
+
+    A segment's ``tags`` are included only when non-empty (guest storage
+    carries them for a future player preference); untagged segments keep
+    the legacy {start, end} shape exactly.
+    """
     out = {}
     for _service, asset_id in (flt.get("identifiers") or {}).items():
-        out[asset_id] = [
-            {"start": s["start"], "end": s["end"]} for s in flt.get("segments", [])
-        ]
+        items = []
+        for s in flt.get("segments", []):
+            item = {"start": s["start"], "end": s["end"]}
+            tags = _valid_tags(s.get("tags")) or []
+            if tags:
+                item["tags"] = list(tags)
+            items.append(item)
+        out[asset_id] = items
     return out
 
 
@@ -191,6 +241,16 @@ def asset_to_filter(asset, service=None, title="", year=None, season=None, episo
         cat = SCANNER_CATEGORY_MAP.get(iv.get("category"), "sex")
         seg = dict(iv)
         seg["category"] = cat
+        # Tags keep scanner names verbatim (no CMN collapse): interval
+        # tags when present, else a single tag from the scanner category
+        # via the identity mapping, else [] for untagged legacy intervals
+        # (unknown -- do not invent).
+        if "tags" in iv:
+            seg["tags"] = _valid_tags(iv.get("tags")) or []
+        elif iv.get("category") in SCANNER_TAGS:
+            seg["tags"] = [iv["category"]]
+        else:
+            seg["tags"] = []
         seg.setdefault("action", "blank")
         seg.setdefault("source", "syft-scanner")
         if iv.get("category"):
@@ -288,6 +348,13 @@ def serialize_skp(flt):
         if s.get("source") == "auto-profanity":
             continue
         note = re.sub(r"[()]", "", str(s.get("note") or ""))
+        # Lossy interchange: tags ride along in the note text (the
+        # .syft.json form is lossless; .skp has no tags field).
+        suffix = _tags_suffix(s.get("tags"))
+        if suffix:
+            # With no base note, the outer "(...)" wrap below supplies the
+            # parens, so use the bare "tags: a,b" text (no doubling).
+            note = (note + suffix) if note else suffix.strip()[1:-1]
         out += (
             format_clock(s["start"]) + " --> " + format_clock(s["end"]) + "\n"
             + _SKP_CATEGORY_WORD.get(s.get("category"), "other")
@@ -388,6 +455,8 @@ def serialize_mcf(flt):
         line = f"{s.get('category', 'other')}={_MCF_LEVEL_WORD.get(s.get('level') or 2, 'medium')}"
         if s.get("note"):
             line += f" {re.sub(r'[()]', '', str(s['note']))}"
+        # Lossy interchange, as in .skp: tags appended to the note text.
+        line += _tags_suffix(s.get("tags"))
         out.append(line)
         out.append("")
     return "\n".join(out)

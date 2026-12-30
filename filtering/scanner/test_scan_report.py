@@ -90,6 +90,84 @@ class ReportTest(unittest.TestCase):
         iv = asset_out["intervals"][0]
         self.assertAlmostEqual(iv["start"], 1477.2, places=3)  # 1673-194.8-1 (span/2)
         self.assertEqual(iv.get("category"), "nudity")
+        self.assertEqual(iv.get("tags"), ["nudity"])
+
+
+class ScanStateFinalTest(unittest.TestCase):
+    """build_final_scan_state: phase done + content-time found (with
+    tags), preserving started_at/counts/current from the live state."""
+
+    def _asset_out(self):
+        records = [
+            rec(1673.0, 0.69, {"nudity": 2, "sexual_activity": 0,
+                               "gore": 0, "violence": 0}, "exposed breasts"),
+        ]
+        shifted = scan_report.shift_records(records, 194.8)
+        return records, shifted, scan_report.build_intervals(shifted, "asset-1")
+
+    def test_final_state_preserves_started_counts_current(self):
+        records, shifted, asset_out = self._asset_out()
+        existing = {
+            "schema": 1, "slug": "slug", "service": "peacock",
+            "asset_id": "asset-1", "phase": "localize", "mode": "step",
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:05:00+00:00", "elapsed_s": 300.0,
+            "position": {"asset_t": 1673.0, "dur": 2000.0,
+                         "content_t": None, "paused": True,
+                         "ended": False, "tab_visible": True},
+            "counts": {"samples": 99, "scored": 90, "gated": 9,
+                       "vlm_calls": 7, "vlm_errors": 1},
+            "current": {"classifier": 0.69, "top_hit": "X 0.69",
+                        "shot": True, "vlm": None},
+            "found": [], "error": None,
+        }
+        review = [{"start": 1000.0, "end": 1002.0,
+                   "reason": "verifier_missing", "tags": ["nudity"]}]
+        final = scan_report.build_final_scan_state(
+            existing, slug="slug", service="peacock", asset_id="asset-1",
+            intervals=asset_out["intervals"], records=shifted,
+            raw_records=records, review=review,
+            now_iso="2026-01-01T00:06:00+00:00")
+        self.assertEqual(final["phase"], "done")
+        self.assertIsNone(final["error"])
+        self.assertEqual(final["started_at"], "2026-01-01T00:00:00+00:00")
+        self.assertEqual(final["counts"], existing["counts"])
+        self.assertEqual(final["current"], existing["current"])
+        self.assertEqual(final["updated_at"], "2026-01-01T00:06:00+00:00")
+        self.assertEqual(len(final["found"]), 1)
+        self.assertEqual(final["found"][0]["category"], "nudity")
+        self.assertEqual(final["found"][0]["tags"], ["nudity"])
+        self.assertEqual(final["found"][0]["peak_classifier"], 0.69)
+        self.assertEqual(final["found"][0]["description"], "exposed breasts")
+        # flagged merges confirmed + review by start, tier-tagged.
+        self.assertEqual(len(final["flagged"]), 2)
+        self.assertEqual(final["flagged"][0]["tier"], "review")
+        self.assertEqual(final["flagged"][0]["reason"], "verifier_missing")
+        self.assertEqual(final["flagged"][0]["tags"], ["nudity"])
+        self.assertAlmostEqual(final["flagged"][0]["start"], 1000.0)
+        self.assertEqual(final["flagged"][1]["tier"], "confirmed")
+        self.assertEqual(final["flagged"][1]["tags"], ["nudity"])
+        self.assertEqual(final["flagged"][1]["description"],
+                         "exposed breasts")
+        # Existing dict not mutated by the merge.
+        self.assertEqual(existing["phase"], "localize")
+
+    def test_final_state_without_existing_derives_counts(self):
+        records, shifted, asset_out = self._asset_out()
+        final = scan_report.build_final_scan_state(
+            {}, slug="slug", service="disney", asset_id="asset-1",
+            intervals=asset_out["intervals"], records=shifted,
+            raw_records=records, now_iso="2026-01-01T00:06:00+00:00")
+        self.assertEqual(final["phase"], "done")
+        self.assertEqual(final["service"], "disneyplus")
+        self.assertEqual(final["counts"]["samples"], 1)
+        self.assertEqual(final["counts"]["vlm_calls"], 1)
+        self.assertEqual(final["counts"]["vlm_errors"], 0)
+        self.assertEqual(final["found"][0]["tags"], ["nudity"])
+        self.assertEqual(final["flagged"][0]["tier"], "confirmed")
+        # Fresh current derives the sticky description from records.
+        self.assertEqual(final["current"]["description"]["text"],
+                         "exposed breasts")
 
 
 if __name__ == "__main__":

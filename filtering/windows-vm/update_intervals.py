@@ -18,6 +18,11 @@ It parses intervals.js with node, finds the BloodClone extension's
 isolated CDP execution context(s) in the guest tab, writes
 intervalsByAsset via chrome.storage.local.set, reads it back to
 verify, and prints the content script's "intervals loaded" log line.
+
+After a successful ``--filter`` push (never on ``--dry-run``), it also
+best-effort upserts the pushed asset(s) into the broadcast library
+registry (``../broadcast/library.json``); a registry failure warns on
+stderr but never fails the push.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -36,9 +42,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from cdp_nav_host import page_ws  # noqa: E402
 
+#: Broadcast library registry, upserted after a successful --filter push
+#: (best-effort only -- a registry failure warns, never fails the push).
+LIBRARY_PATH = HERE.parent / "broadcast" / "library.json"
 
-def load_filter_file(path: Path, service: str | None = None,
-                     asset: str | None = None) -> dict:
+
+def load_filter(path: Path, service: str | None = None,
+                asset: str | None = None):
+    """``(filter_dict, intervals_by_asset)`` for a filter file path."""
     sys.path.insert(0, str(HERE.parent / "filter-file"))
     import filterfile
 
@@ -51,7 +62,104 @@ def load_filter_file(path: Path, service: str | None = None,
         raise SystemExit(
             f"{path}: filter file has no playback asset identifiers; "
             "pass --asset <uuid> (and usually --service) to stamp one")
+    return flt, intervals
+
+
+def load_filter_file(path: Path, service: str | None = None,
+                     asset: str | None = None) -> dict:
+    _flt, intervals = load_filter(path, service, asset)
     return intervals
+
+
+def _is_peacock_asset_page(url: str) -> bool:
+    decoded = url.replace("%2F", "/").replace("%2f", "/").lower()
+    return "peacocktv.com" in decoded and "/watch/asset/" in decoded
+
+
+def library_entry(flt: dict, service: str, asset_id: str) -> dict:
+    """One registry entry for a pushed asset, from the filter dict.
+
+    Peacock URLs are stored as direct PLAYBACK urls
+    (/watch/playback/vod/_/<uuid>): the /watch/asset/... detail page
+    autoplays its trailer hero as the largest <video>, so library
+    playback from that URL plays the trailer, never the feature
+    (mirrors control_server._play_url_for_entry)."""
+    url = flt.get("url")
+    if isinstance(url, str) and url and _is_peacock_asset_page(url):
+        url = f"https://www.peacocktv.com/watch/playback/vod/_/{asset_id}"
+    elif not (isinstance(url, str) and url):
+        if service == "disneyplus":
+            url = f"https://www.disneyplus.com/play/{asset_id}"
+        elif service == "peacock":
+            url = f"https://www.peacocktv.com/watch/playback/vod/_/{asset_id}"
+        else:
+            url = None
+    return {
+        "service": service,
+        "asset_id": asset_id,
+        "title": str(flt.get("title") or ""),
+        "season": flt.get("season"),
+        "episode": flt.get("episode"),
+        "year": flt.get("year"),
+        "cuts": len(flt.get("segments") or []),
+        "url": url,
+    }
+
+
+def upsert_library_entry(path, entry: dict) -> dict:
+    """Upsert ``entry`` by (service, asset_id) in the registry at ``path``.
+
+    Creates ``{"schema": 1, "entries": []}`` when the file is missing.
+    Writes atomically (tmp + os.replace). Returns the registry data.
+    Raises on an unreadable/misshapen existing file (callers that must
+    not fail use :func:`update_library_registry`).
+    """
+    path = Path(path)
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+            raise ValueError(f"{path}: not a library registry "
+                             '({"schema": 1, "entries": [...]})')
+        data.setdefault("schema", 1)
+    else:
+        data = {"schema": 1, "entries": []}
+    entries = data["entries"]
+    for i, existing in enumerate(entries):
+        if (isinstance(existing, dict)
+                and existing.get("service") == entry.get("service")
+                and existing.get("asset_id") == entry.get("asset_id")):
+            entries[i] = entry
+            break
+    else:
+        entries.append(entry)
+    if path.parent and str(path.parent) not in ("", "."):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    return data
+
+
+def update_library_registry(flt: dict, path=None) -> bool:
+    """Best-effort registry upsert for every identifier in ``flt``.
+
+    Returns True on success; on any failure prints a warning to stderr
+    and returns False (a registry failure must never fail a push).
+    """
+    target = Path(path) if path is not None else LIBRARY_PATH
+    try:
+        for service, asset_id in (flt.get("identifiers") or {}).items():
+            upsert_library_entry(
+                target, library_entry(flt, str(service), str(asset_id)))
+        return True
+    except Exception as exc:
+        print(f"warning: could not update library registry {target}: {exc}",
+              file=sys.stderr)
+        return False
 
 
 def load_intervals(path: Path) -> dict:
@@ -199,12 +307,23 @@ def main():
                     help="playback asset UUID to stamp onto a filter file without identifiers")
     ap.add_argument("--dry-run", action="store_true",
                     help="parse the input and print counts only")
+    ap.add_argument("--no-registry", action="store_true",
+                    help="push intervals only; skip the library registry "
+                         "upsert (staging/spot-check pushes)")
     args = ap.parse_args()
+    flt = None
     if args.filter:
-        intervals = load_filter_file(Path(args.filter), args.service, args.asset)
+        flt, intervals = load_filter(Path(args.filter), args.service, args.asset)
     else:
         intervals = load_intervals(Path(args.intervals))
-    sys.exit(asyncio.run(amain(intervals, args.dry_run)))
+    result = asyncio.run(amain(intervals, args.dry_run))
+    if flt is not None and result == 0 and not args.dry_run:
+        if args.no_registry:
+            print("staging push (--no-registry): library registry not updated")
+        else:
+            # Successful --filter push: best-effort library registry upsert.
+            update_library_registry(flt)
+    sys.exit(result)
 
 
 if __name__ == "__main__":

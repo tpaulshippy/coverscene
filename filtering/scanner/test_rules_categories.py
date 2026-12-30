@@ -24,7 +24,12 @@ except ImportError:  # imported as a top-level test module inside filtering/scan
 
 ASSET = "602fd345-3ad6-33fd-a70d-a0e059b8d38a"
 
-DEFAULT_BARS = {"nudity": 2, "sexual_activity": 2, "gore": 2, "violence": 3}
+DEFAULT_BARS = {
+    "nudity": 2, "sexual_activity": 2, "kissing": 2, "immodesty": 2,
+    "violence": 3, "gore": 2, "substance_use": 2,
+    "medical_body_process": 2, "vulgar_gesture": 2,
+    "frightening_disturbing": 3,
+}
 
 
 class FakeVLMVerifier:
@@ -149,6 +154,8 @@ class CategoryConfirmTest(unittest.TestCase):
 
     def test_default_bars(self):
         self.assertEqual(rules.RulesConfig().category_bars, DEFAULT_BARS)
+        # Canonical category order matches the bars dict order.
+        self.assertEqual(tuple(DEFAULT_BARS), rules.KNOWN_CATEGORIES)
 
 
 class CategoryReviewTest(unittest.TestCase):
@@ -287,7 +294,8 @@ class BuildIntervalsCategoryTest(unittest.TestCase):
         out = self.build([cat_rec(t=10.0, categories={"nudity": 2})])
         self.assertEqual(
             out["intervals"],
-            [{"start": 9.0, "end": 11.0, "category": "nudity"}],
+            [{"start": 9.0, "end": 11.0, "category": "nudity",
+              "tags": ["nudity"]}],
         )
         self.assertEqual(
             out["stats"], {"confirmed": 1, "rejected": 0, "review": 0}
@@ -302,21 +310,31 @@ class BuildIntervalsCategoryTest(unittest.TestCase):
                 "end": 21.0,
                 "reason": "verifier_uncertain",
                 "category": "violence",
+                "tags": ["violence"],
             }],
         )
 
     def test_scalar_confirmed_span_has_no_category_key(self):
+        # Legacy singular "category" stays absent on scalar spans, but
+        # the span gains tags=["nudity"] (exposed-label classifier).
         out = self.build([rec(10.0, classifier=0.9)])
-        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 11.0}])
+        self.assertEqual(
+            out["intervals"],
+            [{"start": 9.0, "end": 11.0, "tags": ["nudity"]}],
+        )
+        self.assertNotIn("category", out["intervals"][0])
 
     def test_merge_keeps_earliest_category_confirmed(self):
+        # Singular category: earliest span wins (legacy). Tags: union
+        # across the merged spans, canonical order.
         out = self.build([
             cat_rec(t=10.0, categories={"nudity": 2}),
             cat_rec(t=16.0, categories={"gore": 3}),
         ])
         self.assertEqual(
             out["intervals"],
-            [{"start": 9.0, "end": 17.0, "category": "nudity"}],
+            [{"start": 9.0, "end": 17.0, "category": "nudity",
+              "tags": ["nudity", "gore"]}],
         )
 
     def test_merge_keeps_earliest_category_review(self):
@@ -331,17 +349,127 @@ class BuildIntervalsCategoryTest(unittest.TestCase):
                 "end": 17.0,
                 "reason": "verifier_uncertain",
                 "category": "nudity",
+                "tags": ["nudity", "violence"],
             }],
         )
 
     def test_merge_earliest_without_category_stays_untagged(self):
-        # Same "keep first span's extra keys" rule as reason: a later
-        # span's category does not retrofit onto the merged span.
+        # Same "keep first span's extra keys" rule as reason for the
+        # legacy singular: a later span's category does not retrofit
+        # onto the merged span (no "category" key at all). Tags DO union.
         out = self.build([
             rec(10.0, classifier=0.9),
             cat_rec(t=16.0, categories={"nudity": 2}),
         ])
-        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 17.0}])
+        self.assertEqual(
+            out["intervals"],
+            [{"start": 9.0, "end": 17.0, "tags": ["nudity"]}],
+        )
+        self.assertNotIn("category", out["intervals"][0])
+
+
+class TagsTest(unittest.TestCase):
+    """Per-interval category tags (Goal A): all at/above-bar categories
+    on the category tier, nudity on the scalar tier, canonical order,
+    union across merges; legacy singular category unchanged."""
+
+    def build(self, records):
+        return rules.build_intervals(records, ASSET)
+
+    def test_multi_category_confirmed_tags_all_at_or_above_bar(self):
+        # violence 2 is below its bar (3) -> not tagged; gore wins the
+        # singular (margin 1 > nudity 0) but tags keep both, canonical.
+        out = self.build([cat_rec(
+            t=10.0,
+            categories={"nudity": 2, "gore": 3, "violence": 2},
+        )])
+        self.assertEqual(
+            out["intervals"],
+            [{"start": 9.0, "end": 11.0, "category": "gore",
+              "tags": ["nudity", "gore"]}],
+        )
+
+    def test_all_categories_at_bar_tags_canonical_order(self):
+        out = self.build([cat_rec(
+            t=10.0,
+            categories={"nudity": 2, "sexual_activity": 2, "kissing": 2,
+                        "immodesty": 2, "violence": 3, "gore": 2,
+                        "substance_use": 2, "medical_body_process": 2,
+                        "vulgar_gesture": 2, "frightening_disturbing": 3},
+        )])
+        self.assertEqual(
+            out["intervals"][0]["tags"],
+            ["nudity", "sexual_activity", "kissing", "immodesty",
+             "violence", "gore", "substance_use", "medical_body_process",
+             "vulgar_gesture", "frightening_disturbing"],
+        )
+
+    def test_near_miss_review_tags_all_bar_minus_one(self):
+        # nudity 1 (bar2-1), gore 1 (bar2-1), violence 2 (bar3-1) are all
+        # near misses; singular winner is violence (margin 0 tie ->
+        # severity desc), tags are all three in canonical order.
+        out = self.build([cat_rec(
+            t=10.0,
+            categories={"nudity": 1, "gore": 1, "violence": 2},
+        )])
+        self.assertEqual(out["review"][0]["category"], "violence")
+        self.assertEqual(out["review"][0]["tags"],
+                         ["nudity", "violence", "gore"])
+
+    def test_merge_tags_union_canonical_despite_reverse_order(self):
+        # Earliest span is gore, later is nudity: singular stays gore
+        # (earliest), tags are unioned in canonical (not span) order.
+        out = self.build([
+            cat_rec(t=10.0, categories={"gore": 2}),
+            cat_rec(t=16.0, categories={"nudity": 2}),
+        ])
+        self.assertEqual(out["intervals"][0]["category"], "gore")
+        self.assertEqual(out["intervals"][0]["tags"], ["nudity", "gore"])
+
+    def test_scalar_suspect_reviews_get_nudity_tag(self):
+        out = self.build([
+            rec(10.0, classifier=0.40, verifier=None),   # verifier_missing
+            rec(30.0, classifier=0.40, verifier=0.50),   # verifier_uncertain
+        ])
+        self.assertEqual([s["tags"] for s in out["review"]],
+                         [["nudity"], ["nudity"]])
+
+    def test_scalar_error_and_below_threshold_reviews_have_no_tags(self):
+        out = self.build([
+            rec(10.0, classifier=None, error="boom"),
+            rec(20.0, classifier=0.92, verifier=0.9, error="boom"),
+            rec(30.0, classifier=0.05, error="boom"),
+            rec(40.0, classifier=0.40, verifier=None,
+                verifier_error="kaboom"),
+        ])
+        self.assertEqual([s["tags"] for s in out["review"]],
+                         [[], [], [], []])
+        self.assertEqual(out["stats"]["review"], 4)
+
+    def test_scalar_confirmed_tag_via_verifier_accept(self):
+        out = self.build([rec(10.0, classifier=0.40, verifier=0.85)])
+        self.assertEqual(out["intervals"][0]["tags"], ["nudity"])
+        self.assertNotIn("category", out["intervals"][0])
+
+    def test_confidence_zero_review_tags_only_top_category(self):
+        out = self.build([cat_rec(
+            t=10.0, categories={"nudity": 3, "gore": 1}, confidence=0,
+        )])
+        self.assertEqual(out["review"][0]["category"], "nudity")
+        self.assertEqual(out["review"][0]["tags"], ["nudity"])
+
+    def test_vlm_error_category_review_has_no_tags(self):
+        out = self.build([cat_rec(
+            t=10.0, categories={"nudity": 3}, error="ollama down",
+        )])
+        self.assertEqual(out["review"][0]["reason"], "verifier_error")
+        self.assertEqual(out["review"][0]["tags"], [])
+        self.assertNotIn("category", out["review"][0])
+
+    def test_decide_record_still_two_tuple(self):
+        record = cat_rec(categories={"nudity": 2, "gore": 2})
+        self.assertEqual(rules.decide_record(record), ("confirmed", None))
+        self.assertEqual(len(rules.decide_record_detailed(record)), 3)
 
 
 class ScalarBackwardCompatTest(unittest.TestCase):
@@ -388,10 +516,13 @@ class ScalarBackwardCompatTest(unittest.TestCase):
         )
         self.assertEqual(
             out["intervals"],
-            [{"start": 9.0, "end": 11.0}, {"start": 19.0, "end": 21.0}],
+            [{"start": 9.0, "end": 11.0, "tags": ["nudity"]},
+             {"start": 19.0, "end": 21.0, "tags": ["nudity"]}],
         )
         self.assertEqual(out["review"][0]["reason"], "classifier_error")
         self.assertNotIn("category", out["review"][0])
+        # classifier=None error review: tags present but empty.
+        self.assertEqual(out["review"][0]["tags"], [])
         self.assertEqual(
             out["stats"], {"confirmed": 2, "rejected": 0, "review": 1}
         )

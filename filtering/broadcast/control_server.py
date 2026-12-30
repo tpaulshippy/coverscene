@@ -13,11 +13,54 @@ that drives the guest <video> element over the CDP tunnel:
   POST /skip?delta=10    (relative seek, seconds, may be negative)
   POST /seek?t=123       (absolute seek)
   POST /rate?rate=4      (playback speed; re-applied after episode nav)
-  POST /episode?n=2      (goto S1E<n>, bounded to the verified S1E1-S1E3 set)
-  POST /episode?delta=1  (next/previous episode within that set)
+  POST /episode?n=2      (goto S1E<n>, bounded to the verified set)
+  POST /episode?delta=1  (next FILTERED episode: verified goto within
+                          the verified set, else nearest playable
+                          JustWatch catalogue neighbour, else the
+                          player's PLAY NEXT button -- paused afterwards
+                          when it lands on unplayable, unscanned content)
+  POST /episode?delta=-1 (previous FILTERED episode: verified goto
+                          within the verified set, else nearest playable
+                          JustWatch catalogue neighbour)
+  GET  /library          (filtered-library registry, each entry with
+                          derived status filtered/checked)
+  POST /play-asset?asset=<uuid> (play a library asset by UUID)
+  GET  /scan             (scanner monitor page, text/html)
+  GET  /scan-state?slug= (a scan run's scan-state JSON, plus ok:true)
+  GET  /catalogue?title= (JustWatch catalogue episodes for a title)
+  POST /scan?slug=&title=&season=&episode=&url=&service=&profile=
+                         (spawn scanner/scan_title.sh; 409 if that
+                         slug is already actively scanning)
+  GET  /serve-mode       ({"ok", "mode": player|scan, "manual",
+                          "scan_active"}: which page :8080 shows)
+  POST /serve-mode?mode=player|scan
+                         (manual override of the :8080 page; sticks
+                         until the current scan ends)
 
-STATE responses also carry episode {num, uuid, title} (from the guest
-URL) and desired_rate (last /rate value, default 4.0).
+The player may only play FILTERED content (library assets with a
+known filter list: cuts or verified-clean). Navigation targets are
+restricted to the library server-side; unfiltered or
+currently-scanning content is blocked by the player page via the
+filter_status/scan_active STATE fields.
+
+Serve mode: :8080 (stream.sh's static SERVE_DIR) can show the player
+or the scanner monitor, not both. This server swaps
+SERVE_DIR/index.html between player.html and scan_monitor.html --
+automatically while a scan is active (background watcher), unless a
+manual POST /serve-mode override is in force (manual clears when the
+scan ends). PLAYER is the default mode.
+
+STATE responses also carry serve_mode (current :8080 page mode) and
+episode {num, uuid, title, runtime_s} (guest
+URL, verified set only), desired_rate (last /rate value, default 4.0),
+filter_status/filter_count (extension-published filter state for the
+current asset), scan_active (a fresh, unfinished scan-state exists
+for the current asset), has_next_episode (PLAY NEXT presence from the
+last AX fetch, overridden by the episode catalogue when known; null =
+unknown), has_prev_episode, and episode_catalogue {season, episode,
+index, count} (current position in the cached JustWatch catalogue;
+null when unknown). Catalogues come from JustWatch's GraphQL API
+(server-side, cached: 12h hits / 5min negative).
 
 The iPhone player page (player.html, served on :8080) calls these on
 :8081 with big touch buttons. Tailnet-only by bind address; anyone on
@@ -28,13 +71,16 @@ public service. No credentials, no recording: pure CDP DOM control.
 import argparse
 import asyncio
 import json
+import os
 import re
+import subprocess
 import sys
 import threading
 import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 # cdp_nav_host lives in the shared windows-vm/ tooling (filtering/windows-vm/).
@@ -83,7 +129,9 @@ STATE_EXPR = ("(() => { const v = " + _BEST + "; " + _FIND_SLIDER_JS +
               " tab_visible: document.visibilityState === 'visible',"
               " tab_focused: document.hasFocus(),"
               " vw: innerWidth, vh: innerHeight,"
-              " title: document.title}); })()")
+              " title: document.title,"
+              " filter: document.documentElement.dataset.bloodcloneFilter"
+              " || null}); })()")
 
 # Hide Disney+'s own player chrome (title bug top strip, seek bar +
 # button bar bottom) in the broadcast capture. The controls live in
@@ -272,14 +320,11 @@ def _cc_option_expr(text):
             " el.click(); return 'clicked-span'; } }"
             " return 'not-found'; })()")
 
-# Verified set only (first three episodes have scan intervals; episode
-# navigation is bounded to these -- ep4+ would play unfiltered).
-# Runtimes (Disney+ details) anchor the client's absolute clock display.
-EPISODES = {
-    1: ("2a2a3219-926d-44cc-9034-cbc35cc8b9fa", "Lightning Strikes", 3072),
-    2: ("dcf1f258-5d4b-449b-92e2-f7f41f07795d", "Hot-Blooded", 2762),
-    3: ("336aa7ca-7546-4dcc-8cb8-e5ca3e3128b9", "We Don't Touch, We Collide", 3271),
-}
+# Verified set: currently empty (no titles verified). Episode
+# navigation is catalogue/PLAY-NEXT based and library-gated.
+# Runtimes (Disney+ details) anchor the client's absolute clock
+# display for any future verified entries.
+EPISODES = {}
 ALLOWED_RATES = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0]
 DESIRED_RATE = 4.0
 
@@ -289,6 +334,837 @@ def episode_for_url(url):
         if uuid in (url or ""):
             return {"num": num, "uuid": uuid, "title": title,
                     "runtime_s": runtime_s}
+    return None
+
+
+_UUID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    re.IGNORECASE)
+
+
+def _asset_key(url):
+    """First UUID-like segment of a URL/path, lowercased (mirrors the
+    extension's parseAssetId), or None when there is none."""
+    if not url:
+        return None
+    m = _UUID_RE.search(str(url))
+    return m.group(0).lower() if m else None
+
+
+# --- Filtered library -------------------------------------------------
+# The player may only serve assets with a known filter list (cuts > 0,
+# or verified-clean with cuts == 0). library.json is the registry,
+# rewritten externally on scan promotion; it is re-read on every call
+# (tiny file, no mtime cache) so promotions take effect immediately.
+def _library_path():
+    return Path(__file__).resolve().parent / "library.json"
+
+
+def _load_library(path=None):
+    """Parsed library.json; missing/corrupt -> empty library."""
+    try:
+        data = json.loads(
+            Path(path or _library_path()).read_text(encoding="utf-8"))
+    except Exception:
+        return {"schema": 1, "entries": []}
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        return {"schema": 1, "entries": []}
+    schema = data.get("schema", 1)
+    if isinstance(schema, bool) or not isinstance(schema, (int, float)):
+        schema = 1
+    return {"schema": schema,
+            "entries": [e for e in data["entries"] if isinstance(e, dict)]}
+
+
+def _library_index():
+    """asset_id (lowercased) -> library entry."""
+    index = {}
+    for entry in _load_library().get("entries") or []:
+        if isinstance(entry, dict) and entry.get("asset_id"):
+            index[str(entry["asset_id"]).lower()] = entry
+    return index
+
+
+def _play_url_for_entry(entry, asset_key):
+    """Playback URL for a library entry.
+
+    A Peacock entry URL may point at the asset DETAIL page
+    (/watch/asset/movies/<slug>/<uuid>): that page's largest <video>
+    is the autoplaying trailer hero, so navigating there and applying
+    play (see _goto_url_and_apply) plays the trailer and never starts
+    the feature. The direct player URL
+    (/watch/playback/vod/_/<uuid> -- the proven scanner path, feature
+    dur ~11018s for Oppenheimer vs a ~2min trailer) loads the feature
+    itself. Normalize Peacock asset-page URLs, and missing Peacock
+    URLs, to the playback URL; every other URL passes through, and a
+    missing URL otherwise keeps the historical Disney+ fallback."""
+    if not isinstance(entry, dict):
+        entry = {}
+    url = entry.get("url") if isinstance(entry.get("url"), str) else None
+    service = str(entry.get("service") or "").strip().lower()
+    decoded = (url or "").replace("%2F", "/").replace("%2f", "/").lower()
+    is_peacock_asset_page = ("peacocktv.com" in decoded
+                             and "/watch/asset/" in decoded)
+    if is_peacock_asset_page or (service == "peacock" and not url):
+        return f"https://www.peacocktv.com/watch/playback/vod/_/{asset_key}"
+    if url:
+        return url
+    return f"https://www.disneyplus.com/play/{asset_key}"
+
+
+def _is_playable_asset(asset_key):
+    """True iff asset_key is in the filtered library."""
+    if not asset_key:
+        return False
+    return str(asset_key).lower() in _library_index()
+
+
+def _library_status(entry):
+    cuts = entry.get("cuts") if isinstance(entry, dict) else None
+    if isinstance(cuts, bool) or not isinstance(cuts, (int, float)):
+        return "checked"
+    return "filtered" if cuts > 0 else "checked"
+
+
+def _library_sort_key(entry):
+    def _num(value):
+        return value if isinstance(value, (int, float)) \
+            and not isinstance(value, bool) else 0
+    return (str(entry.get("title") or ""),
+            _num(entry.get("season")), _num(entry.get("episode")))
+
+
+# --- Scan activity ----------------------------------------------------
+# A scan is "active" while its <slug>.scan-state.json is fresh
+# (mtime < 900s) and its phase is not done/error. Landed-on assets
+# that are unplayable but actively scanning are left alone (the
+# player page shows the scanning state instead).
+_SCAN_ACTIVE_MAX_AGE_S = 900
+_SCAN_DONE_PHASES = ("done", "error")
+_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+
+def _scan_runs_dir():
+    env = os.environ.get("SCAN_RUNS_DIR")
+    if env:
+        return Path(env).expanduser()
+    return Path(__file__).resolve().parent.parent / "scanner" / "runs"
+
+
+def _scan_monitor_path():
+    return Path(__file__).resolve().parent.parent / "scanner" \
+        / "scan_monitor.html"
+
+
+def _scan_title_path():
+    return Path(__file__).resolve().parent.parent / "scanner" \
+        / "scan_title.sh"
+
+
+def _scan_state_path(slug):
+    return _scan_runs_dir() / f"{slug}.scan-state.json"
+
+
+def _read_scan_state(path):
+    """Parsed scan-state JSON dict, or None (missing/corrupt/non-dict)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _scan_mtime_age_s(path):
+    try:
+        return time.time() - Path(path).stat().st_mtime
+    except Exception:
+        return None
+
+
+def _scan_data_is_active(data, path):
+    """Phase not done/error and state file younger than 900s."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("phase") in _SCAN_DONE_PHASES:
+        return False
+    age = _scan_mtime_age_s(path)
+    return age is not None and age < _SCAN_ACTIVE_MAX_AGE_S
+
+
+def _scan_is_active_for_slug(slug):
+    path = _scan_state_path(slug)
+    return _scan_data_is_active(_read_scan_state(path), path)
+
+
+def _active_scan_asset_keys():
+    """Lowercased asset_ids with a fresh, unfinished scan-state file."""
+    keys = set()
+    try:
+        paths = list(_scan_runs_dir().glob("*.scan-state.json"))
+    except Exception:
+        return keys
+    for path in paths:
+        data = _read_scan_state(path)
+        if not _scan_data_is_active(data, path):
+            continue
+        asset_id = data.get("asset_id")
+        if asset_id:
+            keys.add(str(asset_id).lower())
+    return keys
+
+
+def _any_scan_active():
+    """True iff any scan-state file is fresh and unfinished."""
+    try:
+        paths = list(_scan_runs_dir().glob("*.scan-state.json"))
+    except Exception:
+        return False
+    return any(_scan_data_is_active(_read_scan_state(path), path)
+               for path in paths)
+
+
+# --- Serve mode (:8080 index.html swap) -------------------------------
+# stream.sh serves SERVE_DIR (default ~/.cache/syft-restream/hls-live)
+# statically on :8080. It can show the player OR the scanner monitor,
+# not both, so the control server swaps SERVE_DIR/index.html between
+# player.html and scan_monitor.html: automatically while a scan is
+# active (background watcher in main()), with a manual override via
+# POST /serve-mode that sticks until the scan ends.
+_SERVE = {"mode": "player", "manual": False, "was_active": False}
+_SERVE_LOCK = threading.Lock()
+_SERVE_POLL_S = 5.0
+_SERVE_THREAD = None
+
+
+def _serve_dir():
+    env = os.environ.get("SERVE_DIR")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".cache" / "syft-restream" / "hls-live"
+
+
+def _serve_player_path():
+    return Path(__file__).resolve().parent / "player.html"
+
+
+def _serve_scan_path():
+    return _scan_monitor_path()
+
+
+def _serve_transition(mode, manual, was_active, active):
+    """(mode, manual, active) after one scan-activity sample.
+
+    Start edge (active rises): auto-switch to scan, unless manual
+    scan was already chosen. A manual *player* choice only sticks
+    mid-scan (was_active already true, no edge); set while idle it
+    must not poison the next scan's auto-switch, so this edge
+    overrides it (and clears manual).
+    End edge (active falls): auto-switch back to player unless
+    manual, and clear manual either way on this edge. Steady state
+    is unchanged. Pure; the returned active feeds was_active."""
+    active = bool(active)
+    if active and not was_active:
+        if not manual or mode == "player":
+            mode = "scan"
+            manual = False
+    elif was_active and not active:
+        if not manual:
+            mode = "player"
+        manual = False
+    return (mode, manual, active)
+
+
+def _apply_serve_mode(mode):
+    """Copy the mode's source page to SERVE_DIR/index.html atomically
+    (index.html.tmp-<pid> then os.replace). Never raises: failures
+    log to stderr and return False."""
+    tmp_path = None
+    try:
+        if mode == "scan":
+            source = _serve_scan_path()
+        elif mode == "player":
+            source = _serve_player_path()
+        else:
+            print(f"[control] serve-mode apply: unknown mode {mode!r}",
+                  file=sys.stderr, flush=True)
+            return False
+        data = Path(source).read_bytes()
+        serve_dir = _serve_dir()
+        serve_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = serve_dir / f"index.html.tmp-{os.getpid()}"
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, serve_dir / "index.html")
+        return True
+    except Exception as exc:
+        print(f"[control] serve-mode apply failed for {mode!r}: {exc!r}",
+              file=sys.stderr, flush=True)
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return False
+
+
+def _serve_status():
+    with _SERVE_LOCK:
+        mode = _SERVE["mode"]
+        manual = _SERVE["manual"]
+    return {"ok": True, "mode": mode, "manual": bool(manual),
+            "scan_active": _any_scan_active()}
+
+
+def _serve_set_mode(mode, manual, was_active=None):
+    """Set mode/manual (and was_active when given); copy the page
+    when the mode changed, or always when manual (a manual POST).
+    Returns the /serve-mode status payload."""
+    with _SERVE_LOCK:
+        changed = _SERVE["mode"] != mode
+        _SERVE["mode"] = mode
+        _SERVE["manual"] = bool(manual)
+        if was_active is not None:
+            _SERVE["was_active"] = bool(was_active)
+    if changed or manual:
+        _apply_serve_mode(mode)
+    return _serve_status()
+
+
+def _serve_watch_tick():
+    """One watcher sample: fold scan activity through the transition
+    and copy on a mode change. Returns the current mode."""
+    active = _any_scan_active()
+    with _SERVE_LOCK:
+        new_mode, new_manual, new_was = _serve_transition(
+            _SERVE["mode"], _SERVE["manual"], _SERVE["was_active"], active)
+        changed = _SERVE["mode"] != new_mode
+        _SERVE["mode"] = new_mode
+        _SERVE["manual"] = new_manual
+        _SERVE["was_active"] = new_was
+    if changed:
+        _apply_serve_mode(new_mode)
+    return new_mode
+
+
+def _serve_watch_loop():
+    while True:
+        try:
+            _serve_watch_tick()
+        except Exception as exc:
+            print(f"[control] serve-mode watcher tick failed: {exc!r}",
+                  file=sys.stderr, flush=True)
+        time.sleep(_SERVE_POLL_S)
+
+
+def _start_serve_watcher():
+    """Start the daemon serve-mode watcher (main() only, never at
+    import). Idempotent; returns the thread."""
+    global _SERVE_THREAD
+    if _SERVE_THREAD is not None and _SERVE_THREAD.is_alive():
+        return _SERVE_THREAD
+    _SERVE_THREAD = threading.Thread(target=_serve_watch_loop,
+                                     daemon=True, name="serve-watcher")
+    _SERVE_THREAD.start()
+    return _SERVE_THREAD
+
+
+def _derive_slug(title):
+    """Slugify a title: lower, non-alnum runs -> hyphen, trimmed."""
+    return re.sub(r"[^a-z0-9]+", "-",
+                  str(title or "").lower()).strip("-")
+
+
+def _param(params, name, default=""):
+    vals = params.get(name) if isinstance(params, dict) else None
+    if not vals:
+        return default
+    return vals[0]
+
+
+_FILTER_STATUSES = ("filtered", "checked", "unfiltered")
+
+
+def _filter_status_from_state(state):
+    """(status, count) from state["filter"] (extension-published JSON:
+    {"asset": uuid, "status": ..., "count": n}).
+
+    The published asset must match the asset key parsed from
+    state["url"], so a stale dataset from the previous title can never
+    badge the current one. Any parse failure, asset mismatch/missing,
+    or status outside the allowed set -> ("unfiltered", 0)."""
+    if not isinstance(state, dict):
+        return ("unfiltered", 0)
+    raw = state.get("filter")
+    if not raw:
+        return ("unfiltered", 0)
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return ("unfiltered", 0)
+    if not isinstance(parsed, dict):
+        return ("unfiltered", 0)
+    asset_key = _asset_key(state.get("url"))
+    asset = parsed.get("asset")
+    if (not asset_key or not isinstance(asset, str) or not asset
+            or asset.lower() != asset_key):
+        return ("unfiltered", 0)
+    status = parsed.get("status")
+    if status not in _FILTER_STATUSES:
+        return ("unfiltered", 0)
+    count = parsed.get("count", 0)
+    if isinstance(count, bool) or not isinstance(count, (int, float)):
+        count = 0
+    else:
+        count = int(count)
+        if count < 0:
+            count = 0
+    return (status, count)
+
+
+# --- JustWatch episode catalogue -------------------------------------
+# Prev/next for ANY Disney+ show, resolved server-side: JustWatch lists
+# per-episode Disney+ offers whose deeplinkURL is the exact
+# disneyplus.com/play/<uuid> the guest plays. Catalogues are cached
+# per title (12h for hits, 5min for failures/empty) so polling /state
+# never hammers the API; _enrich reads the cache only and kicks a
+# background refresh on a miss, while /episode delta may fetch inline.
+_JW_URL = "https://apis.justwatch.com/graphql"
+_JW_USER_AGENT = ("Mozilla/5.0 (Macintosh Intel Mac OS X 10_15_7) "
+                  "AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/124.0.0.0 Safari/0.0.0.0")
+_JW_TIMEOUT_S = 10
+# Query shapes live-verified against the JW GraphQL schema (variables
+# carry the enums/filter objects; content() requires country+language).
+_JW_SEARCH_QUERY = """
+query GetSearchTitles($filter: TitleFilter!, $country: Country!,
+    $language: Language!) {
+  popularTitles(country: $country, filter: $filter, first: 10,
+      sortBy: POPULAR, sortRandomSeed: 0) {
+    edges { node {
+      id objectId objectType
+      content(country: $country, language: $language) {
+        title originalReleaseYear
+        ... on ShowContent { externalIds { imdbId tmdbId } }
+      }
+    } }
+  }
+}"""
+_JW_DETAILS_QUERY = """
+query GetTitleNode($nodeId: ID!, $country: Country!, $language: Language!,
+    $filter: OfferFilter!) {
+  node(id: $nodeId) {
+    id
+    ... on Show {
+      seasons(sortDirection: ASC) {
+        content(country: $country, language: $language) {
+          ... on SeasonContent { seasonNumber }
+        }
+        episodes(sortDirection: ASC) {
+          content(country: $country, language: $language) {
+            title runtime
+            ... on EpisodeContent { seasonNumber episodeNumber }
+          }
+          offers(country: $country, platform: WEB, filter: $filter) {
+            standardWebURL
+            deeplinkURL(platform: WEB)
+            package { packageId shortName }
+            monetizationType
+          }
+        }
+      }
+    }
+  }
+}"""
+
+_SERVICE_SUFFIX_RE = re.compile(
+    r"\s*(?:-|–|—)\s*(Disney\+|Peacock|Hulu|Netflix|Max|HBO Max|"
+    r"Paramount\+|Prime Video|Apple TV\+)\s*$", re.IGNORECASE)
+
+
+def _clean_show_title(raw):
+    """Guest tab title -> show title (server mirror of the player's
+    cleanTitle): "Agents of S.H.I.E.L.D. | Disney+" -> the show part."""
+    t = str(raw or "").strip()
+    t = re.sub(r"^watch\s+", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s*\|\s*.*$", "", t)
+    t = _SERVICE_SUFFIX_RE.sub("", t)
+    return t.strip()
+
+
+def _norm_title(title):
+    """Lowercased alphanumerics only, for catalogue title matching."""
+    return "".join(ch for ch in str(title or "").lower() if ch.isalnum())
+
+
+def _jw_pick_show(edges, cleaned_title):
+    """Node id of the best search hit for cleaned_title, or None.
+
+    Prefer exact normalized equality, then a hit whose normalized
+    title contains (or is contained in) the target -- JW calls it
+    "Marvel's Agents of S.H.I.E.L.D." where the guest says "Agents of
+    S.H.I.E.L.D." -- earliest edge wins within a tier."""
+    if not edges:
+        return None
+    target = _norm_title(cleaned_title)
+    if not target:
+        return None
+    candidates = []
+    for edge in edges:
+        if not isinstance(edge, dict):
+            continue
+        node = edge.get("node") if isinstance(edge.get("node"), dict) \
+            else edge
+        if not isinstance(node, dict) or node.get("id") is None:
+            continue
+        content = node.get("content") \
+            if isinstance(node.get("content"), dict) else {}
+        title = content.get("title") or node.get("title")
+        candidates.append((node.get("id"), _norm_title(title)))
+    for node_id, norm in candidates:
+        if norm and norm == target:
+            return node_id
+    for node_id, norm in candidates:
+        if norm and (norm in target or target in norm):
+            return node_id
+    return None
+
+
+_PLAY_URL_RE = re.compile(
+    r"/play/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+    r"[0-9a-f]{12})", re.IGNORECASE)
+
+
+def _play_uuid_from_url(url):
+    """Disney+ play UUID in a URL, or None. Affiliate-wrapped URLs
+    (…bn5x.net/…?u=<urlencoded play URL>) unwrap via the u= param."""
+    if not url or not isinstance(url, str):
+        return None
+    m = _PLAY_URL_RE.search(url)
+    if m:
+        return m.group(1).lower()
+    try:
+        params = parse_qs(urlparse(url).query)
+    except Exception:
+        return None
+    for value in params.get("u", []):
+        m = _PLAY_URL_RE.search(value)
+        if m:
+            return m.group(1).lower()
+    return None
+
+
+_HULU_WATCH_RE = re.compile(
+    r"hulu\.com/watch/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+    r"[0-9a-f]{12})", re.IGNORECASE)
+
+
+def _offer_play_uuid(offer):
+    """Play UUID from one JW offer, if it is a Disney+ (dnp) offer with a
+    /play/ UUID, or a Hulu (hlu) offer with a /watch/ UUID.
+
+    Hulu-on-Disney+ bundle titles (e.g. Rivals) list their Disney+
+    offer as the *series entity* URL for every episode (no per-episode
+    play UUID), but the Hulu offer's /watch/<uuid> is exactly the UUID
+    the guest plays at disneyplus.com/play/<same uuid> (verified live).
+    deeplinkURL wins; standardWebURL (unwrapped when affiliate-wrapped)
+    is the fallback. Offers with no package info are accepted here --
+    the /play/UUID URL shape is itself Disney-specific."""
+    if not isinstance(offer, dict):
+        return None
+    pkg = offer.get("package") if isinstance(offer.get("package"), dict) \
+        else {}
+    is_dnp = (pkg.get("shortName") == "dnp"
+              or pkg.get("packageId") == 337
+              or str(pkg.get("packageId")) == "337")
+    is_hlu = (pkg.get("shortName") == "hlu"
+              or pkg.get("packageId") == 15
+              or str(pkg.get("packageId")) == "15")
+    if pkg and not (is_dnp or is_hlu):
+        return None
+    for key in ("deeplinkURL", "standardWebURL"):
+        url = offer.get(key)
+        uuid = _play_uuid_from_url(url)
+        if uuid:
+            return uuid
+        if is_hlu and isinstance(url, str):
+            m = _HULU_WATCH_RE.search(url)
+            if m:
+                return m.group(1).lower()
+    return None
+
+
+def _jw_episodes_from_details(data):
+    """[{season, episode, title, runtime_min, play_uuid}] from a JW
+    show-details response (or its data/node dict). Season >= 1,
+    episode >= 1, Disney offer with a /play/ UUID only; deduped by
+    play_uuid and sorted by (season, episode)."""
+    if not isinstance(data, dict):
+        return []
+    inner = data.get("data") if isinstance(data.get("data"), dict) else data
+    node = inner.get("node") if isinstance(inner.get("node"), dict) \
+        else inner
+    if not isinstance(node, dict):
+        return []
+    seasons = node.get("seasons")
+    if not isinstance(seasons, list):
+        return []
+    records = []
+    seen = set()
+    for season in seasons:
+        if not isinstance(season, dict):
+            continue
+        for ep in season.get("episodes") or []:
+            if not isinstance(ep, dict):
+                continue
+            content = ep.get("content") \
+                if isinstance(ep.get("content"), dict) else {}
+            season_num = content.get("seasonNumber")
+            if season_num is None:
+                season_num = ep.get("seasonNumber", season.get("seasonNumber"))
+            episode_num = content.get("episodeNumber")
+            if episode_num is None:
+                episode_num = ep.get("episodeNumber")
+            if (isinstance(season_num, bool)
+                    or isinstance(episode_num, bool)):
+                continue
+            try:
+                season_num = int(season_num)
+                episode_num = int(episode_num)
+            except (TypeError, ValueError):
+                continue
+            if season_num < 1 or episode_num < 1:
+                continue
+            offers = ep.get("offers") or content.get("offers") or []
+            if not isinstance(offers, list):
+                offers = []
+            play_uuid = None
+            for offer in offers:
+                play_uuid = _offer_play_uuid(offer)
+                if play_uuid:
+                    break
+            if not play_uuid or play_uuid in seen:
+                continue
+            seen.add(play_uuid)
+            runtime = content.get("runtime", ep.get("runtime"))
+            if isinstance(runtime, bool) \
+                    or not isinstance(runtime, (int, float)):
+                runtime_min = None
+            else:
+                runtime_min = int(runtime)
+            records.append({
+                "season": season_num,
+                "episode": episode_num,
+                "title": content.get("title") or ep.get("title") or "",
+                "runtime_min": runtime_min,
+                "play_uuid": play_uuid,
+            })
+    records.sort(key=lambda r: (r["season"], r["episode"]))
+    return records
+
+
+def _jw_graphql(query, variables):
+    """One JW GraphQL POST; returns the response data dict. Raises on
+    transport failure, GraphQL errors, or a schema-less response."""
+    payload = json.dumps({"query": query, "variables": variables}) \
+        .encode("utf-8")
+    req = urllib.request.Request(
+        _JW_URL, data=payload,
+        headers={"User-Agent": _JW_USER_AGENT,
+                 "Content-Type": "application/json",
+                 "Accept": "application/json"},
+        method="POST")
+    with urllib.request.urlopen(req, timeout=_JW_TIMEOUT_S) as resp:
+        body = resp.read()
+    if isinstance(body, (bytes, bytearray)):
+        body = body.decode("utf-8")
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        raise ValueError("JustWatch response is not an object")
+    if data.get("errors"):
+        raise RuntimeError(
+            f"JustWatch GraphQL errors: {data['errors']!r}")
+    result = data.get("data")
+    if not isinstance(result, dict):
+        raise ValueError("JustWatch response missing data object")
+    return result
+
+
+def _jw_fetch_catalogue(cleaned_title):
+    """Episode catalogue for a cleaned show title via JW search +
+    details. Raises on transport/schema failure; [] when no show
+    matches or the show has no usable episodes."""
+    title = str(cleaned_title or "").strip()
+    if not title:
+        return []
+    def _search(packages):
+        flt = {"searchQuery": title, "objectTypes": ["SHOW"]}
+        if packages:
+            flt["packages"] = packages
+        result = _jw_graphql(_JW_SEARCH_QUERY, {
+            "filter": flt, "country": "US", "language": "en"})
+        popular = result.get("popularTitles") \
+            if isinstance(result.get("popularTitles"), dict) else {}
+        return popular.get("edges") or []
+
+    # Disney+-package search first (disambiguates same-name shows);
+    # fall back to an unfiltered search for Hulu-on-Disney-bundle-only
+    # titles (e.g. Rivals: no dnp package on JW US, but its Hulu episode
+    # UUIDs are the guest's disneyplus.com/play/ UUIDs — verified live).
+    node_id = _jw_pick_show(_search(["dnp"]), title)
+    if not node_id:
+        node_id = _jw_pick_show(_search(None), title)
+    if not node_id:
+        return []
+    details = _jw_graphql(_JW_DETAILS_QUERY, {
+        "nodeId": node_id, "country": "US", "language": "en",
+        "filter": {"bestOnly": True}})
+    return _jw_episodes_from_details(details)
+
+
+# Catalogue cache: normalized cleaned title ->
+# {fetched_at, episodes(list|None), node_id}. Hits live 12h;
+# failures (episodes=None) and empty results live 5min so polls (via
+# _catalogue_kick) don't hammer JW, mirroring the AX negative cache.
+_CATALOGUE = {}
+_CATALOGUE_LOCK = threading.Lock()
+_CATALOGUE_FETCHING = set()
+_CATALOGUE_TTL_S = 12 * 3600
+_CATALOGUE_NEGATIVE_TTL_S = 5 * 60
+
+
+def _catalogue_age_s(entry):
+    """Age of a cache entry in seconds, or None if unusable. Our own
+    fetched_at values are monotonic (AX-cache style); epoch-style
+    values (>1e9, e.g. time.time() seeds) use the wall clock."""
+    fetched = entry.get("fetched_at") if isinstance(entry, dict) else None
+    if isinstance(fetched, bool) or not isinstance(fetched, (int, float)):
+        return None
+    fetched = float(fetched)
+    now = time.time() if fetched > 1e9 else time.monotonic()
+    return now - fetched
+
+
+def _catalogue_is_fresh(entry):
+    if not isinstance(entry, dict):
+        return False
+    ttl = _CATALOGUE_TTL_S if entry.get("episodes") \
+        else _CATALOGUE_NEGATIVE_TTL_S
+    age = _catalogue_age_s(entry)
+    return age is not None and age < ttl
+
+
+def _catalogue_lookup_locked(key):
+    """(actual_key, entry|None) for a normalized key; caller holds
+    _CATALOGUE_LOCK. Falls back to any key normalizing to the same
+    title (e.g. a raw-title seed)."""
+    entry = _CATALOGUE.get(key)
+    if entry is not None:
+        return key, entry
+    for existing_key, existing in _CATALOGUE.items():
+        if _norm_title(existing_key) == key:
+            return existing_key, existing
+    return key, None
+
+
+def _catalogue_for_title(title, allow_fetch):
+    """Episodes list for a (raw or cleaned) title, or None.
+
+    A fresh entry (hit within 12h, failure/empty within 5min) is
+    returned as-is -- [] for a fresh empty result, None for a fresh
+    negative -- without fetching. On a miss/stale entry, fetches only
+    when allow_fetch (storing a negative entry on failure); with
+    allow_fetch=False a miss/stale returns None (cache-only callers
+    such as _enrich then kick a background refresh)."""
+    cleaned = _clean_show_title(title)
+    key = _norm_title(cleaned)
+    if not key:
+        return None
+    with _CATALOGUE_LOCK:
+        _actual_key, entry = _catalogue_lookup_locked(key)
+        if entry is not None and _catalogue_is_fresh(entry):
+            return entry.get("episodes")
+        if not allow_fetch:
+            return None
+        if key in _CATALOGUE_FETCHING:
+            return None  # a fetch for this title is already running
+        _CATALOGUE_FETCHING.add(key)
+    episodes = None
+    try:
+        episodes = _jw_fetch_catalogue(cleaned)
+    except Exception as exc:
+        print(f"[control] JustWatch catalogue fetch failed for "
+              f"{cleaned!r}: {exc!r}", file=sys.stderr, flush=True)
+        episodes = None
+    with _CATALOGUE_LOCK:
+        _CATALOGUE_FETCHING.discard(key)
+        for existing_key in list(_CATALOGUE):
+            if existing_key != key and _norm_title(existing_key) == key:
+                del _CATALOGUE[existing_key]
+        _CATALOGUE[key] = {"fetched_at": time.monotonic(),
+                           "episodes": episodes, "node_id": None}
+    return episodes
+
+
+def _catalogue_background_refresh(cleaned_title, key):
+    # _catalogue_kick pre-marked this key in-flight; unmark so the
+    # _catalogue_for_title call below owns the single-flight slot.
+    with _CATALOGUE_LOCK:
+        _CATALOGUE_FETCHING.discard(key)
+    try:
+        _catalogue_for_title(cleaned_title, allow_fetch=True)
+    except Exception as exc:  # _catalogue_for_title stores negatives itself
+        print(f"[control] JustWatch catalogue background refresh "
+              f"failed for {cleaned_title!r}: {exc!r}",
+              file=sys.stderr, flush=True)
+
+
+def _catalogue_kick(title):
+    """Spawn a daemon refresh for a miss/stale title (single-flight,
+    mirroring the AX background refresh). True if spawned."""
+    cleaned = _clean_show_title(title)
+    key = _norm_title(cleaned)
+    if not key:
+        return False
+    with _CATALOGUE_LOCK:
+        actual_key, entry = _catalogue_lookup_locked(key)
+        if entry is not None and _catalogue_is_fresh(entry):
+            return False
+        if key in _CATALOGUE_FETCHING or actual_key in _CATALOGUE_FETCHING:
+            return False
+        _CATALOGUE_FETCHING.add(key)
+    threading.Thread(target=_catalogue_background_refresh,
+                     args=(cleaned, key), daemon=True,
+                     name="catalogue-refresh").start()
+    return True
+
+
+def _catalogue_index(episodes, asset_key):
+    """Index of asset_key in a catalogue episodes list, or None."""
+    if not episodes or not asset_key:
+        return None
+    for i, ep in enumerate(episodes):
+        if not isinstance(ep, dict):
+            continue
+        uuid = ep.get("play_uuid") or ep.get("uuid")
+        if uuid and str(uuid).lower() == asset_key:
+            return i
+    return None
+
+
+def _catalogue_neighbour_uuid(episodes, idx, direction):
+    """Nearest playable episode UUID stepping from idx in direction
+    (+1/-1), skipping unplayable catalogue entries; None if there is
+    no playable neighbour that way (filtered library only)."""
+    if not episodes or idx is None:
+        return None
+    step = 1 if direction > 0 else -1
+    j = idx + step
+    while 0 <= j < len(episodes):
+        ep = episodes[j]
+        if isinstance(ep, dict):
+            uuid = ep.get("play_uuid") or ep.get("uuid")
+            if uuid and _is_playable_asset(uuid):
+                return uuid
+        j += step
     return None
 
 
@@ -429,11 +1305,18 @@ def _ax_midpoint(s1, s2):
     return t_mid, (float(t2) if isinstance(t2, (int, float)) else None)
 
 
+# PLAY NEXT presence from the most recent AX fetch: True/False once a
+# tree has been parsed for the current asset, None = unknown (no fetch
+# yet for this asset). Dict-sentinel style matches _LAST_ASSET_KEY.
+_AX_PLAY_NEXT = {"value": None}
+
+
 async def _ax_attempt(cdp):
     """One AX-tree fetch + parse: (ax, slider_now, slider_max)."""
     tree = await cdp.call("Accessibility.getFullAXTree")
     nodes = tree.get("nodes", [])
     names = [((n.get("name") or {}).get("value", "") or "") for n in nodes]
+    _AX_PLAY_NEXT["value"] = any(name == "PLAY NEXT" for name in names)
     # AX time node is remaining time; convert via slider valuemax
     # (see _parse_ax_clock), choosing candidate closest to tracker.
     slider_max = _slider_max(nodes)
@@ -662,8 +1545,9 @@ def _ax_clock_cached(max_age_s: float = _AX_TTL_S):
     return ax, t_mid, t2
 
 
-_AX_EP_UNSET = object()
-_LAST_EP_NUM = {"value": _AX_EP_UNSET}
+_AX_ASSET_UNSET = object()
+_AX_EP_UNSET = _AX_ASSET_UNSET
+_LAST_ASSET_KEY = {"value": _AX_ASSET_UNSET}
 
 
 def _ax_invalidate_negative():
@@ -702,7 +1586,7 @@ class AbsoluteTracker:
     """
 
     def __init__(self):
-        self.ep_num = None
+        self.asset_key = None
         self.offset = 0.0
         self.anchored = False
         self.chunk = None
@@ -712,12 +1596,12 @@ class AbsoluteTracker:
         self._generation = 0
         self.needs_seed = False
         self._seed_t = None
-        self._seed_ep_num = None
+        self._seed_asset_key = None
         self._seed_chunk_index = None
         self._seed_generation = None
 
-    def _reset(self, ep_num):
-        self.ep_num = ep_num
+    def _reset(self, asset_key):
+        self.asset_key = asset_key
         self.offset = 0.0
         self.anchored = False
         self.chunk = None
@@ -727,7 +1611,7 @@ class AbsoluteTracker:
         self._generation += 1
         self.needs_seed = False
         self._seed_t = None
-        self._seed_ep_num = None
+        self._seed_asset_key = None
         self._seed_chunk_index = None
         self._seed_generation = None
 
@@ -757,7 +1641,7 @@ class AbsoluteTracker:
     def _clear_pending_seed(self):
         self.needs_seed = False
         self._seed_t = None
-        self._seed_ep_num = None
+        self._seed_asset_key = None
         self._seed_chunk_index = None
         self._seed_generation = None
 
@@ -765,21 +1649,22 @@ class AbsoluteTracker:
         """Snapshot of a deferred seed request (see update), or None."""
         if not self.needs_seed:
             return None
-        return {"t": self._seed_t, "ep_num": self._seed_ep_num,
+        return {"t": self._seed_t, "asset_key": self._seed_asset_key,
                 "chunk_index": self._seed_chunk_index,
                 "generation": self._seed_generation}
 
-    def seed_from_ax(self, ax_abs, seed_t, ep_num, chunk_index, generation):
+    def seed_from_ax(self, ax_abs, seed_t, asset_key, chunk_index,
+                     generation):
         """Anchor from an AX sample fetched OUTSIDE TRACKER_LOCK.
 
         ax_abs is the AX presentation position interpolated to
         seed_t (the video t of the sample that requested the seed),
         so offset = ax_abs - seed_t. Caller holds TRACKER_LOCK.
         No-ops (False) if another thread already anchored, or the
-        episode/chunk/generation moved on while the fetch ran."""
+        asset/chunk/generation moved on while the fetch ran."""
         if self.anchored or ax_abs is None or seed_t is None:
             return False
-        if ep_num != self.ep_num or generation != self._generation:
+        if asset_key != self.asset_key or generation != self._generation:
             return False
         if self.chunk is None or self.chunk["index"] != chunk_index:
             return False
@@ -801,10 +1686,9 @@ class AbsoluteTracker:
             number: seed from it, interpolating the tuple to t.
         Production (_enrich) always passes an explicit ax_seed, so
         no AX fetch ever runs inside update() under TRACKER_LOCK."""
-        ep = episode_for_url(state.get("url"))
-        ep_num = ep["num"] if ep else None
-        if ep_num != self.ep_num:
-            self._reset(ep_num)
+        asset_key = _asset_key(state.get("url"))
+        if asset_key != self.asset_key:
+            self._reset(asset_key)
         t = state.get("t")
         dur = state.get("dur")
         if not isinstance(t, (int, float)):
@@ -820,7 +1704,7 @@ class AbsoluteTracker:
         if (self.anchored and self.last_abs is not None
                 and self.last_abs > 600 and t < 60
                 and (dur is None or dur > 240)):
-            self._reset(ep_num)
+            self._reset(asset_key)
         if self.chunk is None:
             self.chunk = {"index": self.chunk_index, "dur_first": dur,
                           "dur_max": dur, "t_min": t, "t_max": t,
@@ -894,7 +1778,7 @@ class AbsoluteTracker:
                     # from and let the caller fetch outside the lock.
                     self.needs_seed = True
                     self._seed_t = t
-                    self._seed_ep_num = ep_num
+                    self._seed_asset_key = asset_key
                     self._seed_chunk_index = chunk["index"]
                     self._seed_generation = self._generation
             if not self.anchored:
@@ -972,13 +1856,24 @@ def _enrich(state):
     if ep:
         state["runtime_s"] = ep["runtime_s"]
     state["desired_rate"] = DESIRED_RATE
-    # Episode change invalidates a negative AX entry (see
-    # _ax_invalidate_negative); unchanged episodes never clear it.
-    ep_num = ep["num"] if ep else None
-    if (_LAST_EP_NUM["value"] is not _AX_EP_UNSET
-            and ep_num != _LAST_EP_NUM["value"]):
+    filter_status, filter_count = _filter_status_from_state(state)
+    state["filter_status"] = filter_status
+    state["filter_count"] = filter_count
+    # Asset change invalidates a negative AX entry (see
+    # _ax_invalidate_negative) and any PLAY NEXT knowledge from the
+    # previous title; unchanged assets never clear either.
+    asset_key = _asset_key(state.get("url"))
+    if (_LAST_ASSET_KEY["value"] is not _AX_ASSET_UNSET
+            and asset_key != _LAST_ASSET_KEY["value"]):
         _ax_invalidate_negative()
-    _LAST_EP_NUM["value"] = ep_num
+        _AX_PLAY_NEXT["value"] = None
+    _LAST_ASSET_KEY["value"] = asset_key
+    # Scan activity for the current asset (set computed once here;
+    # the player page blocks display while this is true).
+    state["scan_active"] = bool(
+        asset_key and asset_key in _active_scan_asset_keys())
+    with _SERVE_LOCK:
+        state["serve_mode"] = _SERVE["mode"]
     seed_info = None
     with TRACKER_LOCK:
         # Deferred seeding: update() never fetches AX under the lock.
@@ -998,7 +1893,7 @@ def _enrich(state):
         if ax_abs is not None:
             with TRACKER_LOCK:
                 if TRACKER.seed_from_ax(ax_abs, seed_info["t"],
-                                        seed_info["ep_num"],
+                                        seed_info["asset_key"],
                                         seed_info["chunk_index"],
                                         seed_info["generation"]):
                     abs_t = ax_abs
@@ -1007,6 +1902,38 @@ def _enrich(state):
     ax_age, ax_fetches = _ax_stats()
     state["ax_age_s"] = ax_age
     state["ax_fetches"] = ax_fetches
+    # Read after any seeding fetch above, so a tree parsed during this
+    # very enrich reports its PLAY NEXT presence for the new asset.
+    state["has_next_episode"] = _AX_PLAY_NEXT["value"]
+    # JustWatch catalogue position (Disney+ only, cache only -- never
+    # fetch inline here; a miss kicks a background refresh). When the
+    # current asset is in a fresh catalogue it is authoritative for
+    # prev/next, overriding the AX PLAY NEXT guess above.
+    state["episode_catalogue"] = None
+    state["has_prev_episode"] = None
+    if "disneyplus.com" in (state.get("url") or ""):
+        cleaned_title = _clean_show_title(state.get("title"))
+        cat_episodes = _catalogue_for_title(cleaned_title,
+                                            allow_fetch=False) \
+            if cleaned_title else None
+        if cat_episodes:
+            idx = _catalogue_index(cat_episodes, asset_key)
+            if idx is not None:
+                current = cat_episodes[idx]
+                state["episode_catalogue"] = {
+                    "season": current.get("season"),
+                    "episode": current.get("episode"),
+                    "index": idx,
+                    "count": len(cat_episodes),
+                }
+                state["has_prev_episode"] = idx > 0
+                state["has_next_episode"] = idx < len(cat_episodes) - 1
+            # Fresh catalogue but this play UUID is not in it (e.g. a
+            # form JW does not list): fields stay unknown, no kick.
+        elif cat_episodes is None:
+            _catalogue_kick(cleaned_title)
+        # [] = fresh empty/negative catalogue: stay unknown, no kick
+        # (the kick itself also suppresses fresh negatives).
     _maybe_unstick(state)
     return state
 
@@ -1095,24 +2022,38 @@ async def _cdp_action_and_state(action_expr=None):
             pass
 
 
-async def _goto_and_apply(uuid):
+def _apply_play_expr():
+    """Unmute + desired rate + play on the best <video> (episode nav)."""
+    return ("(() => { const v = " + _BEST + "; if (!v) return 'no-video';"
+            " v.muted = false;"
+            f" v.playbackRate = {DESIRED_RATE!r};"
+            " const p = v.play(); if (p && p.catch) p.catch(() => {});"
+            " return 'ok'; })()")
+
+# Pause the guest <video> (PLAY NEXT landed on unfiltered content:
+# the player must not keep playing it in play mode; the player page
+# blocks display via filter_status/scan_active).
+_PAUSE_VIDEO_EXPR = ("(() => { const v = " + _BEST + ";"
+                     " if (v) v.pause(); return 'ok'; })()")
+
+
+async def _goto_url_and_apply(url, expect=None):
+    """Navigate to url, then apply rate/unmute/play once location.href
+    contains expect (default: the URL's own asset UUID)."""
+    if expect is None:
+        expect = _asset_key(url) or url
     async with CDP(page_ws()) as cdp:
         await cdp.call("Page.enable")
         await cdp.call("Runtime.enable")
-        await cdp.call("Page.navigate",
-                       url=f"https://www.disneyplus.com/play/{uuid}")
-        apply_expr = ("(() => { const v = " + _BEST + "; if (!v) return 'no-video';"
-                      " v.muted = false;"
-                      f" v.playbackRate = {DESIRED_RATE!r};"
-                      " const p = v.play(); if (p && p.catch) p.catch(() => {});"
-                      " return 'ok'; })()")
+        await cdp.call("Page.navigate", url=url)
+        apply_expr = _apply_play_expr()
         # Wait for the URL to actually switch first (the old page's video
         # still reports t/dur during navigation -- breaking on that makes
         # prev/next a no-op that just re-applies rate to the old episode).
         for _ in range(150):
             await asyncio.sleep(0.2)
             state = json.loads(await cdp.eval(STATE_EXPR))
-            if uuid not in (state.get("url") or ""):
+            if expect and expect not in (state.get("url") or ""):
                 continue
             if state.get("t") is not None and state.get("dur") is not None:
                 await cdp.eval(apply_expr)
@@ -1124,12 +2065,102 @@ async def _goto_and_apply(uuid):
         return json.loads(await cdp.eval(STATE_EXPR))
 
 
+async def _goto_and_apply(uuid):
+    return await _goto_url_and_apply(
+        f"https://www.disneyplus.com/play/{uuid}", uuid)
+
+
+# Disney's player exposes PLAY NEXT in shadow DOM (mounted after a
+# mouse wake) as <div role=button aria-label="PLAY NEXT"
+# data-qa="play-next.button-container">. Prefer the data-qa element;
+# fall back to a [role=button] whose aria-label is exactly PLAY NEXT
+# (case-insensitive). Largest bounding-rect area wins within a tier
+# (hidden/zero-size duplicates lose); click it.
+_PLAY_NEXT_EXPR = ("(() => { " + _CC_WALK +
+                   " let bestQa = null; let bestQaArea = -1;"
+                   " let bestFb = null; let bestFbArea = -1;"
+                   " for (const el of walk(document)) {"
+                   "  const get = el.getAttribute ? el.getAttribute.bind(el) : null;"
+                   "  if (!get) continue;"
+                   "  const qa = get('data-qa') === 'play-next.button-container';"
+                   "  const fb = get('role') === 'button'"
+                   "   && /^play next$/i.test(get('aria-label') || '');"
+                   "  if (!qa && !fb) continue;"
+                   "  const r = el.getBoundingClientRect();"
+                   "  const area = r.width * r.height;"
+                   "  if (qa && area > bestQaArea) { bestQaArea = area; bestQa = el; }"
+                   "  else if (fb && area > bestFbArea)"
+                   "   { bestFbArea = area; bestFb = el; } }"
+                   " const best = bestQa || bestFb;"
+                   " if (!best) return 'not-found';"
+                   " best.click(); return 'clicked'; })()")
+
+
+class _PlayNextNotFound(Exception):
+    """No PLAY NEXT button mounted (title/position has no next episode)."""
+
+
+async def _play_next_async():
+    """Go to the next episode via the player's own PLAY NEXT button.
+
+    Clones _cc_apply's wake ritual (mouse wake mounts the shadow-DOM
+    chrome), clicks PLAY NEXT, then polls STATE_EXPR for the URL to
+    change away from the starting URL (with t present) and re-applies
+    rate/unmute/play like _goto_and_apply. Raises _PlayNextNotFound
+    when no button is found; TimeoutError when the click does not
+    navigate within ~15s. Returns the final STATE_EXPR dict."""
+    async with CDP(page_ws()) as cdp:
+        await cdp.call("Runtime.enable")
+        start_state = json.loads(await cdp.eval(STATE_EXPR))
+        start_url = start_state.get("url")
+        await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
+                       x=_WAKE_POINT[0], y=_WAKE_POINT[1])
+        await asyncio.sleep(0.8)
+        try:
+            await cdp.eval(_HIDE_CHROME_EXPR)
+        except Exception:
+            pass
+        click_result = await cdp.eval(_PLAY_NEXT_EXPR)
+        await _hide_chrome_and_park(cdp)
+        if click_result == "not-found":
+            raise _PlayNextNotFound(
+                "no PLAY NEXT button (no next episode)")
+        # 75 x 0.2s = ~15s for the player to navigate to the next title.
+        for _ in range(75):
+            await asyncio.sleep(0.2)
+            state = json.loads(await cdp.eval(STATE_EXPR))
+            if (state.get("url") != start_url
+                    and state.get("t") is not None):
+                await cdp.eval(_apply_play_expr())
+                try:
+                    await cdp.eval(_HIDE_CHROME_EXPR)
+                except Exception:
+                    pass
+                break
+        else:
+            raise TimeoutError(
+                "PLAY NEXT clicked but episode URL did not change "
+                "within ~15s")
+        return json.loads(await cdp.eval(STATE_EXPR))
+
+
 def _handle_episode(params):
     try:
         cur = json.loads(asyncio.run(eval_js(STATE_EXPR)))
     except Exception as exc:
         return 502, {"ok": False, "action": "episode", "error": repr(exc)}
     cur_ep = episode_for_url(cur.get("url"))
+    target = None
+    catalogue_uuid = None
+    use_play_next = False
+
+    def _catalogue_position():
+        """(episodes, index|None) for the current Disney+ title,
+        fetching inline (the user asked for prev/next explicitly)."""
+        episodes = _catalogue_for_title(
+            _clean_show_title(cur.get("title")), allow_fetch=True)
+        return episodes, _catalogue_index(
+            episodes, _asset_key(cur.get("url")))
     if "n" in params:
         try:
             target = int(params["n"][0])
@@ -1142,16 +2173,92 @@ def _handle_episode(params):
         except (TypeError, ValueError):
             return 400, {"ok": False, "action": "episode",
                          "error": "delta must be an integer"}
-        if cur_ep is None:
+        if delta == 0:
             return 400, {"ok": False, "action": "episode",
-                         "error": "current episode unknown (not on S1E1-S1E3 playback)"}
-        target = cur_ep["num"] + delta
+                         "error": "delta must be nonzero"}
+        if abs(delta) > 1:
+            return 400, {"ok": False, "action": "episode",
+                         "error": "delta must be 1 or -1"}
+        if delta == 1:
+            if (cur_ep is not None and cur_ep["num"] < 3
+                    and _is_playable_asset(
+                        EPISODES[cur_ep["num"] + 1][0])):
+                target = cur_ep["num"] + 1
+            elif "disneyplus.com" in (cur.get("url") or ""):
+                # Catalogue walk to the nearest PLAYABLE next episode
+                # (verified target unplayable also lands here);
+                # PLAY NEXT only when the current ep is not listed.
+                cat_episodes, idx = _catalogue_position()
+                if idx is not None:
+                    catalogue_uuid = _catalogue_neighbour_uuid(
+                        cat_episodes, idx, 1)
+                    if not catalogue_uuid:
+                        return 404, {"ok": False, "action": "episode",
+                                     "error": "no filtered next episode"}
+                if not catalogue_uuid:
+                    use_play_next = True
+            else:
+                # Past (or outside) the verified set on a non-Disney
+                # player: its own PLAY NEXT button knows the next ep.
+                use_play_next = True
+        else:  # delta == -1; no previous-episode button in the player
+            if (cur_ep is not None and cur_ep["num"] > 1
+                    and _is_playable_asset(
+                        EPISODES[cur_ep["num"] - 1][0])):
+                target = cur_ep["num"] - 1
+            elif "disneyplus.com" in (cur.get("url") or ""):
+                cat_episodes, idx = _catalogue_position()
+                if idx is None:
+                    return 404, {"ok": False, "action": "episode",
+                                 "error": "episode catalogue "
+                                          "unavailable for this title"}
+                catalogue_uuid = _catalogue_neighbour_uuid(
+                    cat_episodes, idx, -1)
+                if not catalogue_uuid:
+                    return 404, {"ok": False, "action": "episode",
+                                 "error": "no filtered previous episode"}
+            else:
+                return 400, {"ok": False, "action": "episode",
+                             "error": "previous episode unavailable: "
+                                      "no episode catalogue for this "
+                                      "title yet"}
     else:
         return 400, {"ok": False, "action": "episode",
                      "error": "episode requires ?n= or ?delta="}
+    if catalogue_uuid is not None:
+        try:
+            state = asyncio.run(_goto_and_apply(catalogue_uuid))
+        except Exception as exc:
+            return 502, {"ok": False, "action": "episode",
+                         "error": repr(exc)}
+        _ax_invalidate_negative()  # successful goto: retry AX immediately
+        return 200, {"ok": True, "action": "episode", **_enrich(state)}
+    if use_play_next:
+        try:
+            state = asyncio.run(_play_next_async())
+        except _PlayNextNotFound:
+            return 404, {"ok": False, "action": "episode",
+                         "error": "no PLAY NEXT button (no next episode)"}
+        except Exception as exc:
+            return 502, {"ok": False, "action": "episode",
+                         "error": repr(exc)}
+        # PLAY NEXT is not library-aware: if it landed on an asset
+        # that is neither playable nor actively being scanned, pause
+        # the guest so unfiltered content does not keep playing (the
+        # player page blocks display via filter_status). Best-effort.
+        landed_key = _asset_key(state.get("url"))
+        if (not _is_playable_asset(landed_key)
+                and landed_key not in _active_scan_asset_keys()):
+            try:
+                asyncio.run(eval_js(_PAUSE_VIDEO_EXPR))
+            except Exception:
+                pass
+        _ax_invalidate_negative()  # successful nav: retry AX immediately
+        _AX_PLAY_NEXT["value"] = None  # new episode: presence unknown
+        return 200, {"ok": True, "action": "episode", **_enrich(state)}
     if target not in EPISODES:
         return 400, {"ok": False, "action": "episode",
-                     "error": f"episode {target} outside verified set S1E1-S1E3"}
+                     "error": f"episode {target} outside verified set"}
     try:
         state = asyncio.run(_goto_and_apply(EPISODES[target][0]))
     except Exception as exc:
@@ -1456,8 +2563,160 @@ def _handle_seek_pres(params):
     return 200, {"ok": True, "action": "seek", **_enrich(state)}
 
 
+def _handle_library():
+    entries = []
+    for entry in _load_library().get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        enriched_entry = dict(entry)
+        enriched_entry["status"] = _library_status(entry)
+        entries.append(enriched_entry)
+    entries.sort(key=_library_sort_key)
+    return 200, {"ok": True, "entries": entries}
+
+
+def _handle_play_asset(params):
+    raw_asset = str(_param(params, "asset") or "").strip()
+    asset_key = _asset_key(raw_asset)
+    if not asset_key:
+        return 400, {"ok": False, "action": "play-asset",
+                     "error": "asset must be a UUID"}
+    entry = _library_index().get(asset_key)
+    if entry is None:
+        return 404, {"ok": False, "action": "play-asset",
+                     "error": "not in filtered library"}
+    url = _play_url_for_entry(entry, asset_key)
+    try:
+        state = asyncio.run(_goto_url_and_apply(url, asset_key))
+    except Exception as exc:
+        return 502, {"ok": False, "action": "play-asset",
+                     "error": repr(exc)}
+    _ax_invalidate_negative()  # successful goto: retry AX immediately
+    return 200, {"ok": True, "action": "play-asset", **_enrich(state)}
+
+
+def _handle_scan_state(params):
+    slug = str(_param(params, "slug") or "")
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    path = _scan_state_path(slug)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return 404, {"ok": False, "error": "no scan state for slug"}
+    except OSError as exc:
+        return 502, {"ok": False, "error": repr(exc)}
+    try:
+        data = json.loads(text)
+    except Exception:
+        return 502, {"ok": False, "error": "corrupt scan state for slug"}
+    if not isinstance(data, dict):
+        return 502, {"ok": False, "error": "corrupt scan state for slug"}
+    body = dict(data)
+    body["ok"] = True
+    return 200, body
+
+
+def _handle_catalogue(params):
+    cleaned = _clean_show_title(_param(params, "title"))
+    episodes = _catalogue_for_title(cleaned, allow_fetch=True)
+    if episodes is None:
+        return 502, {"ok": False, "error": "catalogue lookup failed"}
+    return 200, {"ok": True, "title": cleaned, "count": len(episodes),
+                 "episodes": episodes}
+
+
+def _handle_scan_start(params):
+    title = str(_param(params, "title") or "")
+    cleaned_title = _clean_show_title(title)
+    url = str(_param(params, "url") or "").strip()
+    service = str(_param(params, "service") or "").strip()
+    profile = str(_param(params, "profile") or "").strip()
+    slug = str(_param(params, "slug") or "").strip()
+    if not url:
+        # Resolve via the JustWatch catalogue: title + season/episode
+        # -> play_uuid -> Disney+ play URL (service disney).
+        try:
+            season = int(str(_param(params, "season") or ""))
+            episode = int(str(_param(params, "episode") or ""))
+        except (TypeError, ValueError):
+            return 400, {"ok": False,
+                         "error": "season and episode are required "
+                                  "to resolve url from title"}
+        if not cleaned_title:
+            return 400, {"ok": False,
+                         "error": "title is required to resolve url"}
+        cat_episodes = _catalogue_for_title(cleaned_title,
+                                            allow_fetch=True)
+        if cat_episodes is None:
+            return 502, {"ok": False, "error": "catalogue lookup failed"}
+        play_uuid = None
+        for ep in cat_episodes:
+            if (isinstance(ep, dict) and ep.get("season") == season
+                    and ep.get("episode") == episode):
+                play_uuid = ep.get("play_uuid") or ep.get("uuid")
+                break
+        if not play_uuid:
+            return 404, {"ok": False,
+                         "error": "episode not found in catalogue"}
+        url = f"https://www.disneyplus.com/play/{play_uuid}"
+        service = "disney"
+    if not service:
+        if "peacocktv" in url:
+            service = "peacock"
+        elif "disneyplus" in url:
+            service = "disney"
+        else:
+            service = "disney"
+    if not slug:
+        slug = _derive_slug(cleaned_title)
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    if _scan_is_active_for_slug(slug):
+        return 409, {"ok": False, "error": "scan already active for slug"}
+    runs_dir = _scan_runs_dir()
+    log_path = runs_dir / f"{slug}-scan.log"
+    args = ["sh", str(_scan_title_path()),
+            "--slug", slug, "--service", service, "--url", url]
+    if profile:
+        args += ["--profile", profile]
+    try:
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "ab") as log_fh:
+            subprocess.Popen(args, stdout=log_fh,
+                             stderr=subprocess.STDOUT,
+                             start_new_session=True)
+    except Exception as exc:
+        return 502, {"ok": False, "error": repr(exc)}
+    return 202, {"ok": True, "slug": slug, "url": url,
+                 "service": service, "log": str(log_path)}
+
+
+def _handle_serve_mode_status():
+    return 200, _serve_status()
+
+
+def _handle_serve_mode_set(params):
+    mode = str(_param(params, "mode") or "").strip().lower()
+    if mode not in ("player", "scan"):
+        return 400, {"ok": False, "error": "mode must be player or scan"}
+    return 200, _serve_set_mode(mode, True)
+
+
 def handle(action, params):
     global DESIRED_RATE
+    if action == "serve-mode":
+        return _handle_serve_mode_set(params)
+    if action == "library":
+        return _handle_library()
+    if action == "play-asset":
+        return _handle_play_asset(params)
+    if action == "scan":
+        return _handle_scan_start(params)
+    if action == "scan-state":
+        return _handle_scan_state(params)
+    if action == "catalogue":
+        return _handle_catalogue(params)
     if action == "episode":
         return _handle_episode(params)
     if action == "skip":
@@ -1508,6 +2767,11 @@ def handle(action, params):
             enriched["ax_ms"] = int((time.monotonic() - _ax_t0) * 1000)
             enriched["ax_age_s"] = ax_age
             enriched["ax_fetches"] = ax_fetches
+            # Refresh after this branch's fetch (the _enrich snapshot
+            # predates it when seeding did not fetch) -- unless the
+            # episode catalogue already answered authoritatively.
+            if enriched.get("episode_catalogue") is None:
+                enriched["has_next_episode"] = _AX_PLAY_NEXT["value"]
             abs_ax = _ax_abs(ax, t_mid, state.get("t"))
             if abs_ax is not None:
                 enriched["abs_t"] = abs_ax
@@ -1534,9 +2798,40 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _reply_bytes(self, code, body, content_type):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_scan_monitor(self):
+        """GET /scan: the scanner monitor page (plain 404 if absent)."""
+        try:
+            body = _scan_monitor_path().read_bytes()
+        except OSError:
+            self._reply_bytes(404, b"scan monitor not found\n",
+                              "text/plain; charset=utf-8")
+            return 404
+        self._reply_bytes(200, body, "text/html; charset=utf-8")
+        return 200
+
     def _dispatch(self):
         parsed = urlparse(self.path)
         action = parsed.path.strip("/").split("/")[0] or "state"
+        if action == "scan" and self.command == "GET":
+            _code = self._serve_scan_monitor()
+            print(f"[control] {self.command} {self.path} -> {_code}",
+                  file=sys.stderr, flush=True)
+            return
+        if action == "serve-mode" and self.command == "GET":
+            _code, _payload = _handle_serve_mode_status()
+            self._reply(_code, _payload)
+            print(f"[control] {self.command} {self.path} -> {_code}",
+                  file=sys.stderr, flush=True)
+            return
         _t0 = time.monotonic()
         code, payload = handle(action, parse_qs(parsed.query))
         _ms = int((time.monotonic() - _t0) * 1000)
@@ -1584,6 +2879,11 @@ def main():
         request_queue_size = 64
 
     server = Server((args.bind, args.port), Handler)
+    # Boot-sync SERVE_DIR/index.html with the initial mode: a restart
+    # resets _SERVE to player while :8080 may still serve the monitor
+    # from before the restart (watcher only copies on transitions).
+    _apply_serve_mode(_SERVE["mode"])
+    _start_serve_watcher()
     print(f"[control] listening http://{args.bind}:{args.port}/ (tailnet only)",
           file=sys.stderr, flush=True)
     server.serve_forever()

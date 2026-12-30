@@ -18,6 +18,20 @@ live broadcast for timestamps/scores, it does not record the movie.
 Verifier is left null in v1: suspect-tier points land in the rules
 review queue by design until a verifier stage is wired.
 
+Optional ``--scan-state PATH`` (with ``--scan-phase``/``--scan-slug``/
+``--asset-id``/``--service``): records are kept in memory alongside the
+JSONL writes and, after each scored sample, a JSON snapshot (position,
+counts, current sample, confirmed intervals so far via
+``rules.build_intervals``) is atomically rewritten to PATH
+(tmp + os.replace) for a no-video monitor. See
+:func:`build_scan_state_payload`; state-write failures only warn and
+never break sampling. The snapshot's ``current.description`` is the
+sticky latest VLM description: suspect/shot runs update it synchronously,
+while audit-only triggers (``--audit-every`` hit, not suspect/shot) run
+asynchronously on a single background thread (image copied first, one
+in flight at a time) and never land on the record -- their descriptions
+are monitor-only and rules decisions for those frames are unchanged.
+
 Two modes:
 
 * ``play`` (default): the original behaviour -- tick while the video
@@ -91,8 +105,11 @@ import base64
 import io
 import json
 import math
+import os
 import sys
+import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Reuse the proven CDP client from the guest-host tooling (same POC).
@@ -102,6 +119,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cdp_nav_host import CDP, page_ws  # noqa: E402
 from detect import NudeNetClassifier  # noqa: E402
+from rules import build_intervals  # noqa: E402
 
 # Pick the LARGEST visible <video>, not the first: the Disney+ player
 # keeps a hidden 0x0 preload <video> first in the DOM (verified live
@@ -388,6 +406,416 @@ def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
     return record
 
 
+# ---------------------------------------------------------------------------
+# Scan-state file (--scan-state): a JSON snapshot a no-video monitor can
+# poll while a scan runs. Written atomically (tmp + os.replace) after
+# every scored sample; scan_title.sh seeds the preflight/navigate phases
+# and scan_report.py writes the final "done" state. The payload builder
+# is pure (records + scalars in, dict out) so it is unit-testable with
+# synthetic records -- see test_scan_state.py.
+
+def slug_from_scan_state_path(path) -> str:
+    """Run slug from a scan-state filename: "<slug>.scan-state.json" ->
+    "<slug>" (also handles a bare "<slug>.scan-state"); else file stem."""
+    name = Path(path).name
+    for suffix in (".scan-state.json", ".scan-state"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return Path(name).stem
+
+
+def _iso(value):
+    """ISO string for a datetime / pass-through string, or None."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.isoformat()
+    return str(value)
+
+
+def _description_from_record(record):
+    """Sticky-description dict from one record's VLM result, or None.
+
+    Shape: ``{text, at_t, updated_at, categories, confidence}``.
+    ``updated_at`` is None for record-derived descriptions (records
+    carry no wall-clock ingestion timestamp); holder-derived ones
+    (async audits) stamp the completion time.
+    """
+    if not isinstance(record, dict):
+        return None
+    vlm = record.get("vlm") if isinstance(record.get("vlm"), dict) else None
+    if vlm is None:
+        return None
+    text = vlm.get("description")
+    if not text:
+        return None
+    cats = vlm.get("categories")
+    if cats is None:
+        cats = record.get("categories")
+    return {
+        "text": str(text),
+        "at_t": _finite_number(record.get("t")),
+        "updated_at": None,
+        "categories": cats,
+        "confidence": vlm.get("confidence"),
+    }
+
+
+def _sticky_description_from_records(records):
+    """Description of the last record (append order) carrying one."""
+    for record in reversed(records or []):
+        desc = _description_from_record(record)
+        if desc is not None:
+            return desc
+    return None
+
+
+def _normalize_description_holder(holder):
+    """Normalize a description holder dict (``text`` or ``description``
+    key) to the payload description shape, or None when unusable."""
+    if not isinstance(holder, dict):
+        return None
+    text = holder.get("text") or holder.get("description")
+    if not text:
+        return None
+    updated = holder.get("updated_at")
+    return {
+        "text": str(text),
+        "at_t": _finite_number(holder.get("at_t")),
+        "updated_at": updated if isinstance(updated, str) else None,
+        "categories": holder.get("categories"),
+        "confidence": holder.get("confidence"),
+    }
+
+
+def _merge_description(record_desc, holder) -> Optional[dict]:
+    """Holder wins when its at_t >= the record-derived at_t (the spec
+    merge rule); otherwise the record-derived sticky description."""
+    holder_desc = _normalize_description_holder(holder)
+    if holder_desc is None:
+        return record_desc
+    if record_desc is None:
+        return holder_desc
+    h_at, r_at = holder_desc["at_t"], record_desc["at_t"]
+    if h_at is not None and r_at is not None:
+        return holder_desc if h_at >= r_at else record_desc
+    if h_at is not None:
+        return holder_desc
+    if r_at is not None:
+        return record_desc
+    return holder_desc
+
+
+class VLMDescriptionHolder:
+    """Sticky latest-VLM-description holder + async audit dispatch.
+
+    ``update`` is called for every completed VLM classify (sync
+    suspect/shot runs in the main thread and async audit runs in the
+    worker thread). ``dispatch`` runs an audit-only classify on a
+    single background daemon thread: the image is copied first, at
+    most one audit is in flight at a time (later dispatches return
+    False and are skipped), and on completion ``on_result(result,
+    at_t)`` is invoked (the caller owns the vlm_calls/vlm_errors
+    counters and holder update). ``thread`` is the most recent worker
+    Thread (kept for deterministic joins in tests).
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._holder = None
+        self._in_flight = False
+        self.thread = None
+
+    @property
+    def holder(self):
+        with self._lock:
+            return dict(self._holder) if self._holder is not None else None
+
+    def update(self, vlm_result, at_t):
+        """Store the description from a completed VLM result (no-op
+        when the result carries no description text)."""
+        desc = _description_from_record(
+            {"t": at_t, "vlm": vlm_result}
+            if isinstance(vlm_result, dict) else None)
+        if desc is None:
+            return
+        desc["updated_at"] = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._holder = desc
+
+    def dispatch(self, verifier, image, at_t, on_result) -> bool:
+        """Start an async audit classify; False when one is in flight."""
+        with self._lock:
+            if self._in_flight:
+                return False
+            self._in_flight = True
+        try:
+            copied = image.copy()  # PIL copy: main thread drops its ref
+        except Exception:
+            copied = image
+        thread = threading.Thread(
+            target=self._worker,
+            args=(verifier, copied, at_t, on_result),
+            daemon=True,
+        )
+        self.thread = thread
+        thread.start()
+        return True
+
+    def _worker(self, verifier, image, at_t, on_result):
+        try:
+            try:
+                result = verifier.classify(image)
+            except Exception:
+                result = None
+            on_result(result, at_t)
+        finally:
+            with self._lock:
+                self._in_flight = False
+
+
+def _current_from_record(record) -> dict:
+    """``current`` block for the scan-state payload from one record."""
+    empty = {"classifier": None, "top_hit": None, "shot": None,
+             "vlm": None, "description": None}
+    if not isinstance(record, dict):
+        return dict(empty)
+    hits = record.get("hits")
+    top_hit = None
+    if isinstance(hits, list) and hits and isinstance(hits[0], dict):
+        label = hits[0].get("label") or hits[0].get("class")
+        score = _finite_number(hits[0].get("score"))
+        if label:
+            top_hit = f"{label} {score:.2f}" if score is not None else str(label)
+    vlm_out = None
+    vlm = record.get("vlm") if isinstance(record.get("vlm"), dict) else None
+    if vlm is not None:
+        cats = vlm.get("categories")
+        if cats is None:
+            cats = record.get("categories")
+        vlm_out = {
+            "categories": cats,
+            "confidence": vlm.get("confidence"),
+            "description": vlm.get("description"),
+        }
+    shot = record.get("shot")
+    return {
+        "classifier": _finite_number(record.get("classifier")),
+        "top_hit": top_hit,
+        "shot": shot if isinstance(shot, bool) else None,
+        "vlm": vlm_out,
+        "description": _description_from_record(record),
+    }
+
+
+def _enrich_interval(iv, records) -> dict:
+    """One rules span -> state item {start,end,category,tags} enriched
+    with the peak classifier score and a VLM description when the
+    records inside the span carry them."""
+    item = {
+        "start": iv["start"],
+        "end": iv["end"],
+        "category": iv.get("category"),
+        "tags": list(iv.get("tags") or []),
+    }
+    candidates = [
+        r for r in records
+        if isinstance(r, dict)
+        and _finite_number(r.get("t")) is not None
+        and iv["start"] <= float(r["t"]) <= iv["end"]
+    ]
+    peaks = [_finite_number(r.get("classifier")) for r in candidates]
+    peaks = [p for p in peaks if p is not None]
+    if peaks:
+        item["peak_classifier"] = max(peaks)
+    description, best = None, None
+    for r in candidates:
+        vlm = r.get("vlm") if isinstance(r.get("vlm"), dict) else None
+        desc = vlm.get("description") if vlm is not None else None
+        if desc:
+            score = _finite_number(r.get("classifier"))
+            key = score if score is not None else -1.0
+            if best is None or key > best:
+                description, best = desc, key
+    if description:
+        item["description"] = description
+    return item
+
+
+def _found_and_flagged_from_records(records, asset_id):
+    """(found, flagged) from one rules.build_intervals pass: found is
+    confirmed intervals only (legacy); flagged merges confirmed
+    (tier "confirmed") and review (tier "review", with reason) spans
+    sorted by start. Both enriched like _enrich_interval."""
+    built = build_intervals(records, asset_id or "")
+    found = [_enrich_interval(iv, records) for iv in built["intervals"]]
+    flagged = []
+    for iv in built["intervals"]:
+        item = _enrich_interval(iv, records)
+        item["tier"] = "confirmed"
+        flagged.append(item)
+    for span in built["review"]:
+        item = _enrich_interval(span, records)
+        item["tier"] = "review"
+        item["reason"] = span.get("reason")
+        flagged.append(item)
+    flagged.sort(key=lambda s: (s["start"], s["end"]))
+    return found, flagged
+
+
+def _found_from_records(records, asset_id) -> list:
+    """Confirmed intervals (only) from rules.build_intervals, enriched."""
+    return _found_and_flagged_from_records(records, asset_id)[0]
+
+
+def _flagged_from_records(records, asset_id) -> list:
+    """Confirmed + review spans merged and sorted by start, each with
+    ``tier`` (and ``reason`` for review spans), enriched like found."""
+    return _found_and_flagged_from_records(records, asset_id)[1]
+
+
+def _normalize_position(position, records) -> dict:
+    last = records[-1] if records else None
+    pos = position if isinstance(position, dict) else {}
+
+    def bool_or_none(value):
+        return value if isinstance(value, bool) else None
+
+    asset_t = _finite_number(pos.get("asset_t"))
+    if asset_t is None and isinstance(last, dict):
+        asset_t = _finite_number(last.get("t"))
+    dur = _finite_number(pos.get("dur"))
+    if dur is None and isinstance(last, dict):
+        dur = _finite_number(last.get("dur"))
+    tab_visible = bool_or_none(pos.get("tab_visible"))
+    if tab_visible is None and isinstance(last, dict):
+        tab_visible = bool_or_none(last.get("tab_visible"))
+    return {
+        "asset_t": asset_t,
+        "dur": dur,
+        "content_t": _finite_number(pos.get("content_t")),
+        "paused": bool_or_none(pos.get("paused")),
+        "ended": bool_or_none(pos.get("ended")),
+        "tab_visible": tab_visible,
+    }
+
+
+def _normalize_counts(counts, records) -> dict:
+    c = counts if isinstance(counts, dict) else {}
+
+    def getint(key, default):
+        value = _finite_number(c.get(key))
+        return int(value) if value is not None else default
+
+    scored = getint("scored", len(records))
+    gated = getint("gated", 0)
+    vlm_records = [
+        r for r in records
+        if isinstance(r, dict) and isinstance(r.get("vlm"), dict)
+    ]
+    return {
+        "samples": getint("samples", scored + gated),
+        "scored": scored,
+        "gated": gated,
+        "vlm_calls": getint("vlm_calls", len(vlm_records)),
+        "vlm_errors": getint(
+            "vlm_errors",
+            sum(1 for r in vlm_records if r["vlm"].get("error")),
+        ),
+    }
+
+
+def build_scan_state_payload(
+    records,
+    *,
+    slug=None,
+    scan_state_path=None,
+    service=None,
+    asset_id=None,
+    phase="localize",
+    mode="play",
+    started_at=None,
+    updated_at=None,
+    elapsed_s=0.0,
+    counts=None,
+    position=None,
+    current=None,
+    description_holder=None,
+    error=None,
+) -> dict:
+    """Pure scan-state payload builder (see the section header above).
+
+    ``records`` are live_sample record dicts so far (asset clock).
+    ``started_at``/``updated_at`` accept datetimes or ISO strings
+    (default: now, UTC). ``current`` defaults to the last record;
+    ``counts`` defaults are derived from the records. ``found`` is
+    always recomputed from ``records`` via rules.build_intervals
+    (confirmed intervals only, content fields as built there -- on
+    asset-clock records during a scan, mapped later by scan_report);
+    ``flagged`` is the same spans plus review-tier spans merged and
+    sorted by start. ``current.description`` is the sticky latest VLM
+    description: derived from the last record carrying one, overridden
+    by ``description_holder`` when the holder's at_t is fresher-or-equal
+    (async audit results live only in the holder -- audit-only records
+    keep ``vlm=None``).
+    """
+    records = list(records or [])
+    if slug is None and scan_state_path:
+        slug = slug_from_scan_state_path(scan_state_path)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if current is None:
+        current_out = _current_from_record(records[-1] if records else None)
+    elif isinstance(current, dict):
+        current_out = {
+            "classifier": _finite_number(current.get("classifier")),
+            "top_hit": current.get("top_hit")
+            if isinstance(current.get("top_hit"), str) else None,
+            "shot": current.get("shot")
+            if isinstance(current.get("shot"), bool) else None,
+            "vlm": dict(current["vlm"]) if isinstance(current.get("vlm"), dict) else None,
+        }
+    else:
+        current_out = _current_from_record(None)
+    current_out["description"] = _merge_description(
+        _sticky_description_from_records(records), description_holder)
+    elapsed = _finite_number(elapsed_s)
+    found, flagged = _found_and_flagged_from_records(
+        records, asset_id or slug)
+    return {
+        "schema": 1,
+        "slug": slug,
+        "service": service,
+        "asset_id": asset_id or None,
+        "phase": phase,
+        "mode": mode,
+        "started_at": _iso(started_at) or now_iso,
+        "updated_at": _iso(updated_at) or now_iso,
+        "elapsed_s": round(elapsed, 3) if elapsed is not None else 0.0,
+        "position": _normalize_position(position, records),
+        "counts": _normalize_counts(counts, records),
+        "current": current_out,
+        "found": found,
+        "flagged": flagged,
+        "error": error,
+    }
+
+
+def write_scan_state(path, payload) -> None:
+    """Atomically write ``payload`` as JSON to ``path`` (tmp + replace)."""
+    path = Path(path)
+    if path.parent and str(path.parent) not in ("", "."):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
 async def run(args) -> int:
     from PIL import Image
 
@@ -413,47 +841,144 @@ async def run(args) -> int:
     shot_diff_value = _finite_number(getattr(args, "shot_diff", 12.0))
     shot_diff = shot_diff_value if shot_diff_value is not None else 12.0
 
+    # Optional scan-state snapshot (--scan-state): records are also kept
+    # in memory and the state file is rewritten atomically after each
+    # scored sample. Best-effort: a state-write failure warns on stderr
+    # but never breaks sampling. Old-style namespaces without the new
+    # args simply have no state file.
+    scan_state_path = getattr(args, "scan_state", None)
+    scan_phase = getattr(args, "scan_phase", None) or "localize"
+    scan_slug = getattr(args, "scan_slug", None) or (
+        slug_from_scan_state_path(scan_state_path) if scan_state_path else None
+    )
+    scan_asset_id = getattr(args, "asset_id", None) or None
+    scan_started_at = datetime.now(timezone.utc)
+    state_records: list = []
+    # VLM counters shared with the async audit thread (plain dict +
+    # lock; increments are single dict-store ops under the lock).
+    vlm_counters = {"calls": 0, "errors": 0}
+    vlm_lock = threading.Lock()
+    desc_holder = VLMDescriptionHolder()
+
+    def write_state(state):
+        if not scan_state_path:
+            return
+        position = {
+            "asset_t": _finite_number(state.get("t")) if isinstance(state, dict) else None,
+            "dur": _finite_number(state.get("dur")) if isinstance(state, dict) else None,
+            "content_t": None,
+            "paused": state.get("paused") if isinstance(state, dict) and isinstance(state.get("paused"), bool) else None,
+            "ended": state.get("ended") if isinstance(state, dict) and isinstance(state.get("ended"), bool) else None,
+            "tab_visible": state.get("tab_visible") if isinstance(state, dict) and isinstance(state.get("tab_visible"), bool) else None,
+        }
+        try:
+            payload = build_scan_state_payload(
+                state_records,
+                slug=scan_slug,
+                service=getattr(args, "service", None),
+                asset_id=scan_asset_id,
+                phase=scan_phase,
+                mode=mode,
+                started_at=scan_started_at,
+                elapsed_s=time.monotonic() - start_wall,
+                counts={
+                    "samples": scored + skipped_gate + skipped_paused,
+                    "scored": scored,
+                    "gated": skipped_gate,
+                    "vlm_calls": vlm_counters["calls"],
+                    "vlm_errors": vlm_counters["errors"],
+                },
+                position=position,
+                description_holder=desc_holder.holder,
+            )
+            write_scan_state(scan_state_path, payload)
+        except Exception as exc:  # best-effort: never break the scan
+            print(f"[sample] warning: scan-state write failed ({exc})",
+                  file=sys.stderr, flush=True)
+
     verifier = None
     vlm_disabled = False
     last_audit_t = None
+
+    def _ensure_verifier() -> bool:
+        """Create the verifier synchronously (main thread) on first use.
+
+        Lazy import only here; an ImportError warns, disables VLM for
+        the rest of the run, and counts one VLM error.
+        """
+        nonlocal verifier, vlm_disabled
+        if verifier is not None:
+            return True
+        if vlm_disabled:
+            return False
+        try:
+            from vlm_verifier import OllamaVLMVerifier
+
+            verifier = OllamaVLMVerifier(model=vlm_model, width=vlm_width)
+            return True
+        except ImportError as exc:
+            print(f"[sample] warning: VLM unavailable ({exc}); "
+                  "disabling VLM, continuing",
+                  file=sys.stderr, flush=True)
+            vlm_disabled = True
+            with vlm_lock:
+                vlm_counters["errors"] += 1
+            return False
+
+    def _note_vlm_result(result, at_t=None):
+        """Count one completed classify and update the description holder.
+
+        Used for sync runs (main thread) and as the async audit
+        completion callback (worker thread). Returns the normalized
+        result dict (or None for a non-dict result).
+        """
+        result = result if isinstance(result, dict) else None
+        with vlm_lock:
+            vlm_counters["calls"] += 1
+            if result is None or result.get("error"):
+                vlm_counters["errors"] += 1
+        if result is not None and at_t is not None:
+            desc_holder.update(result, at_t)
+        return result
 
     def maybe_run_vlm(image, score, diff, t):
         """Run the VLM when triggered; return (vlm_dict|None, shot_flag).
 
         ``shot_flag`` is always computed (it is recorded even with VLM
-        off). The verifier is imported lazily, only here and only when a
-        trigger first fires; an ImportError warns on stderr and disables
-        VLM for the rest of the run. Any actual VLM run resets the audit
-        clock (``last_audit_t = t``), so triggered calls postpone the
-        next periodic audit instead of audits piling up behind them.
+        off). Suspect/shot triggers (and "always") run synchronously and
+        their result lands on the record. Audit-only triggers (periodic
+        ``--audit-every`` hit, not suspect/shot) dispatch to a single
+        background thread and return immediately with vlm=None on the
+        record -- the description is monitor-only (scan-state holder),
+        so rules decisions for audit-only frames are unchanged. The
+        verifier is created synchronously in the main thread on first
+        use (including the first audit); an ImportError disables VLM
+        for the run. Any actual VLM run (or audit dispatch) resets the
+        audit clock (``last_audit_t = t``), so triggered calls postpone
+        the next periodic audit instead of audits piling up behind them.
         """
-        nonlocal verifier, vlm_disabled, last_audit_t
+        nonlocal last_audit_t
         shot_flag = _is_shot(diff, shot_diff)
         audit_hit = audit_every > 0 and (
             last_audit_t is None or (float(t) - last_audit_t) >= audit_every
         )
         if vlm_disabled or vlm_on == "off":
             return None, shot_flag
-        if should_vlm(score, diff, shot_diff, vlm_on, audit_hit) or (
-            audit_hit and vlm_on != "off"
-        ):
-            if verifier is None:
-                try:
-                    from vlm_verifier import OllamaVLMVerifier
-
-                    verifier = OllamaVLMVerifier(
-                        model=vlm_model, width=vlm_width
-                    )
-                except ImportError as exc:
-                    print(f"[sample] warning: VLM unavailable ({exc}); "
-                          "disabling VLM, continuing",
-                          file=sys.stderr, flush=True)
-                    vlm_disabled = True
-                    return None, shot_flag
+        sync_hit = should_vlm(score, diff, shot_diff, vlm_on, False)
+        if sync_hit:
+            if not _ensure_verifier():
+                return None, shot_flag
             vlm_result = verifier.classify(image)
-            vlm_result = vlm_result if isinstance(vlm_result, dict) else None
+            vlm_result = _note_vlm_result(vlm_result, float(t))
             last_audit_t = float(t)
             return vlm_result, shot_flag
+        if audit_hit:
+            if not _ensure_verifier():
+                return None, shot_flag
+            if desc_holder.dispatch(verifier, image, float(t),
+                                    _note_vlm_result):
+                last_audit_t = float(t)
+            return None, shot_flag
         return None, shot_flag
 
     with out.open("a", encoding="utf-8") as fh:
@@ -617,7 +1142,9 @@ async def run(args) -> int:
                         pending_chunk_roll = False
                         fh.write(json.dumps(record) + "\n")
                         fh.flush()
+                        state_records.append(record)
                         scored += 1
+                        write_state(state)
                         top = (
                             result["hits"][0]["label"] if result["hits"] else "-"
                         )
@@ -713,7 +1240,9 @@ async def run(args) -> int:
                             )
                             fh.write(json.dumps(record) + "\n")
                             fh.flush()
+                            state_records.append(record)
                             scored += 1
+                            write_state(state)
                             top = result["hits"][0]["label"] if result["hits"] else "-"
                             line = (f"[sample] t={t:.1f} diff={diff:.2f} "
                                     f"score={result['score']:.3f} top={top}")
@@ -779,6 +1308,24 @@ def main() -> int:
                     help="grayscale mean-abs-diff at/above which a frame "
                          "counts as a shot change (default 12.0)")
     ap.add_argument("--out", required=True, help="output frames.jsonl path")
+    ap.add_argument("--scan-state", default=None,
+                    help="no-video monitor state file: after each scored "
+                         "sample, atomically rewrite this JSON snapshot "
+                         "(records are also kept in memory for it). "
+                         "Default None = no state file")
+    ap.add_argument("--scan-phase", default="localize",
+                    help="phase name stamped into the scan-state file "
+                         "(default localize)")
+    ap.add_argument("--scan-slug", default=None,
+                    help="run slug stamped into the scan-state file "
+                         "(default: derived from the --scan-state "
+                         "filename, stripping .scan-state)")
+    ap.add_argument("--asset-id", default=None,
+                    help="playback asset UUID stamped into the "
+                         "scan-state file (default None)")
+    ap.add_argument("--service", default=None,
+                    help="service name (peacock|disneyplus|hulu) stamped "
+                         "into the scan-state file (default None)")
     args = ap.parse_args()
     try:
         return asyncio.run(run(args))

@@ -17,15 +17,21 @@ Multi-category VLM tier (takes precedence over the scalar tier below when
 a *valid* categories dict is present): a record may carry
 ``categories`` (top-level) or a nested VLM result under ``vlm``::
 
-    {"categories": {"nudity": int, "sexual_activity": int,
-                    "gore": int, "violence": int},   # each 0..3, optional keys
+    {"categories": {"nudity": int, "sexual_activity": int, "kissing": int,
+                    "immodesty": int, "violence": int, "gore": int,
+                    "substance_use": int, "medical_body_process": int,
+                    "vulgar_gesture": int, "frightening_disturbing": int},
+     # each 0..3, optional keys
      "vlm": {"description": str, "categories": {...} | None,
              "confidence": int 0..3 | None, "error": str | None, ...}}
 
 The source is top-level ``categories`` when it is a dict, else
 ``vlm["categories"]`` when ``vlm`` is a dict. A dict counts as valid when
-it has at least one known category (``nudity``, ``sexual_activity``,
-``gore``, ``violence``) and every present known-category value is a
+it has at least one known category (the ten visual categories in
+``KNOWN_CATEGORIES``: ``nudity``, ``sexual_activity``, ``kissing``,
+``immodesty``, ``violence``, ``gore``, ``substance_use``,
+``medical_body_process``, ``vulgar_gesture``, ``frightening_disturbing``)
+and every present known-category value is a
 non-bool finite number in [0, 3]; unknown categories are ignored entirely.
 An invalid shape simply ignores this tier and falls through to the scalar
 decision (never a crash). Within the valid category tier, in order:
@@ -39,13 +45,23 @@ decision (never a crash). Within the valid category tier, in order:
   back to ``vlm_confidence``) -> review (``verifier_uncertain``) with the
   top category, regardless of severities: the model says it cannot tell,
   so such a frame is never auto-confirmed or auto-rejected on this tier.
-* Any severity >= its bar (``category_bars``, default nudity 2,
-  sexual_activity 2, gore 2, violence 3) -> confirmed, tagged with the
+* Any severity >= its bar (``category_bars``, defaults: nudity 2,
+  sexual_activity 2, kissing 2, immodesty 2, violence 3, gore 2,
+  substance_use 2, medical_body_process 2, vulgar_gesture 2,
+  frightening_disturbing 3) -> confirmed, tagged with the
   winning category (highest ``severity - bar`` margin, tie-break severity
-  desc then name). Confidence 1 still confirms: even low-but-nonzero
-  confidence is the model's best read and the bar was met.
+  desc then name) as the legacy singular ``category``, plus ``tags``
+  listing *all* at/above-bar categories in canonical order
+  (``nudity, sexual_activity, kissing, immodesty, violence, gore,
+  substance_use, medical_body_process, vulgar_gesture,
+  frightening_disturbing``). Confidence 1 still
+  confirms: even low-but-nonzero confidence is the model's best read and
+  the bar was met.
 * Else any severity exactly ``bar - 1`` (and >= 1) -> review
-  (``verifier_uncertain``) with that category (same tie-break).
+  (``verifier_uncertain``) with that category (same tie-break); its
+  ``tags`` are all categories at exactly ``bar - 1`` (the near miss), in
+  canonical order. (Confidence-0 reviews tag only the winning category;
+  VLM-error reviews carry ``tags=[]``.)
 * Else fall through to the scalar decision below unchanged.
 
 Decision per point, scalar tier (fail-to-review: errors are never
@@ -61,6 +77,14 @@ silently dropped):
   between -> review (``verifier_uncertain``).
 * below ``suspect_threshold`` -> rejected.
 
+Scalar-tier tags: the classifier scores only the narrow exposed-label
+set (``detect.EXPOSED_LABELS`` -- nudity classes), so scalar *confirmed*
+points carry ``tags=["nudity"]``. Scalar *review* points from a suspect
+classifier (``>= suspect_threshold``, no error involved -- e.g. verifier
+missing/uncertain) also carry ``tags=["nudity"]``; reviews that are
+errors (classifier/verifier/generic error) or below the suspect
+threshold carry ``tags=[]`` (unknown, not invented).
+
 Hysteresis / point expansion: a single point has zero width, so every
 confirmed (or review) point expands to ``[t - point_span_s/2,
 t + point_span_s/2]`` (default span 2.0s). Spans whose gap is
@@ -68,7 +92,10 @@ t + point_span_s/2]`` (default span 2.0s). Spans whose gap is
 review spans among themselves, never across the two lists. Confirmed
 spans decided by the category tier carry an extra ``"category"`` key and
 review spans carry ``"category"`` too when the tier named one; when spans
-merge, the earliest span's ``reason``/``category`` is kept. Output
+merge, the earliest span's ``reason``/``category`` is kept (legacy
+singular behaviour, unchanged), while ``tags`` are the *union* across
+all merged spans in canonical order. Every confirmed and review span
+carries a ``tags`` list (possibly empty). Output
 intervals are UNPADDED: the extension applies its own PAD in
 ``content.js`` (see ``filtering/filter-extension/intervals.js``). Starts are clamped
 to ``>= 0`` and everything is sorted by start.
@@ -98,17 +125,36 @@ __all__ = [
 ]
 
 
-#: Categories the VLM tier understands. Anything else in a record's
-#: ``categories`` dict is ignored entirely (never confirms, never reviews,
-#: and does not invalidate the known categories alongside it).
-KNOWN_CATEGORIES = ("nudity", "sexual_activity", "gore", "violence")
+#: Categories the VLM tier understands (VidAngel-like VISUAL taxonomy,
+#: canonical order; no audio/language categories). Anything else in a
+#: record's ``categories`` dict is ignored entirely (never confirms,
+#: never reviews, and does not invalidate the known categories
+#: alongside it).
+KNOWN_CATEGORIES = (
+    "nudity",
+    "sexual_activity",
+    "kissing",
+    "immodesty",
+    "violence",
+    "gore",
+    "substance_use",
+    "medical_body_process",
+    "vulgar_gesture",
+    "frightening_disturbing",
+)
 
 #: Default per-category confirmation bars (severity scale is 0..3).
 DEFAULT_CATEGORY_BARS = {
     "nudity": 2,
     "sexual_activity": 2,
-    "gore": 2,
+    "kissing": 2,
+    "immodesty": 2,
     "violence": 3,
+    "gore": 2,
+    "substance_use": 2,
+    "medical_body_process": 2,
+    "vulgar_gesture": 2,
+    "frightening_disturbing": 3,
 }
 
 
@@ -251,11 +297,28 @@ def _pick_top_category(categories: dict, bars: dict) -> Optional[str]:
     )
 
 
-def _decide_category_tier(record: dict, cfg: RulesConfig) -> Optional[tuple]:
-    """Category-tier decision ``(decision, reason, category)`` or None.
+def _canonical_tags(tags) -> list:
+    """Tags as a de-duplicated list in canonical category order.
+
+    Known categories come first in ``KNOWN_CATEGORIES`` order; any other
+    string tags follow in sorted order (defensive -- decision paths only
+    ever produce known categories, but merged external spans might not).
+    Non-string entries are dropped.
+    """
+    seen = {t for t in (tags or []) if isinstance(t, str) and t}
+    ordered = [cat for cat in KNOWN_CATEGORIES if cat in seen]
+    ordered.extend(sorted(seen.difference(KNOWN_CATEGORIES)))
+    return ordered
+
+
+def _decide_category_tier_full(record: dict, cfg: RulesConfig) -> Optional[tuple]:
+    """Category-tier decision ``(decision, reason, category, tags)`` or None.
 
     None means "no usable/in-scope category verdict -- fall through to
     scalar logic". Ordering mirrors the module docstring exactly.
+    ``tags`` are all at/above-bar categories (confirmed), all
+    exactly-``bar-1`` categories (near-miss review), just the winning
+    category (confidence-0 review), or [] (VLM-error review).
     """
     categories = _valid_categories(_extract_categories(record))
     if categories is None:
@@ -275,7 +338,7 @@ def _decide_category_tier(record: dict, cfg: RulesConfig) -> Optional[tuple]:
         and _is_number(classifier)
         and cfg.suspect_threshold <= float(classifier) < cfg.auto_threshold
     ):
-        return "review", "verifier_error", None
+        return "review", "verifier_error", None, []
 
     # Confidence 0 = "model cannot tell": review regardless of severities,
     # never auto-confirm or auto-reject on this tier. Confidence 1 (or
@@ -285,17 +348,24 @@ def _decide_category_tier(record: dict, cfg: RulesConfig) -> Optional[tuple]:
     if confidence is None:
         confidence = record.get("vlm_confidence")
     if _is_number(confidence) and float(confidence) == 0.0:
+        top = _pick_top_category(categories, bars)
         return (
             "review",
             "verifier_uncertain",
-            _pick_top_category(categories, bars),
+            top,
+            [top] if top is not None else [],
         )
 
     at_or_above = {
         cat: sev for cat, sev in categories.items() if sev >= bars[cat]
     }
     if at_or_above:
-        return "confirmed", None, _pick_top_category(at_or_above, bars)
+        return (
+            "confirmed",
+            None,
+            _pick_top_category(at_or_above, bars),
+            _canonical_tags(at_or_above),
+        )
 
     near_bar = {
         cat: sev
@@ -303,9 +373,23 @@ def _decide_category_tier(record: dict, cfg: RulesConfig) -> Optional[tuple]:
         if sev == bars[cat] - 1 and sev >= 1
     }
     if near_bar:
-        return "review", "verifier_uncertain", _pick_top_category(near_bar, bars)
+        return (
+            "review",
+            "verifier_uncertain",
+            _pick_top_category(near_bar, bars),
+            _canonical_tags(near_bar),
+        )
 
     return None
+
+
+def _decide_category_tier(record: dict, cfg: RulesConfig) -> Optional[tuple]:
+    """Compat wrapper: ``(decision, reason, category)`` or None (no tags)."""
+    full = _decide_category_tier_full(record, cfg)
+    if full is None:
+        return None
+    decision, reason, category, _tags = full
+    return decision, reason, category
 
 
 def _decide_scalar(record: dict, cfg: RulesConfig) -> tuple:
@@ -355,6 +439,53 @@ def _decide_scalar(record: dict, cfg: RulesConfig) -> tuple:
     return "review", "verifier_uncertain"
 
 
+def _scalar_tags(record: dict, cfg: RulesConfig, decision: str,
+                 reason: Optional[str]) -> list:
+    """Tags for a scalar-tier decision (see module docstring).
+
+    Confirmed -> ["nudity"] (the classifier only scores nudity-class
+    exposed labels). Review -> ["nudity"] only for a suspect classifier
+    (>= suspect_threshold) with no error involved; error reviews and
+    below-threshold reviews -> [] (unknown, do not invent).
+    """
+    if decision == "confirmed":
+        return ["nudity"]
+    if decision != "review":
+        return []
+    if reason in ("classifier_error", "verifier_error"):
+        return []
+    if (record.get("error") or record.get("classifier_error")
+            or record.get("verifier_error")):
+        return []
+    classifier = record.get("classifier")
+    if _is_number(classifier) and float(classifier) >= cfg.suspect_threshold:
+        return ["nudity"]
+    return []
+
+
+def _decide_scalar_full(record: dict, cfg: RulesConfig) -> tuple:
+    """Scalar full decision ``(decision, reason, None, tags)``."""
+    decision, reason = _decide_scalar(record, cfg)
+    return decision, reason, None, _scalar_tags(record, cfg, decision, reason)
+
+
+def _decide_record_full(
+    record: dict, config: Optional[Union[RulesConfig, dict]] = None
+) -> tuple:
+    """Internal full decision ``(decision, reason, category, tags)``.
+
+    Category tier first (when it has a verdict), else the scalar tier.
+    ``decide_record``/``decide_record_detailed`` delegate here so their
+    public tuple shapes stay exactly as before; ``build_intervals`` uses
+    the tags. ``tags`` is a fresh list in canonical order.
+    """
+    cfg = _coerce_config(config)
+    tier = _decide_category_tier_full(record, cfg)
+    if tier is not None:
+        return tier
+    return _decide_scalar_full(record, cfg)
+
+
 def decide_record_detailed(
     record: dict, config: Optional[Union[RulesConfig, dict]] = None
 ) -> tuple:
@@ -367,13 +498,11 @@ def decide_record_detailed(
     see the module docstring) produced the decision, else None. When the
     category tier has no verdict, this is exactly the scalar decision
     with ``category`` None, so scalar records behave exactly as before.
+    Tags (see :func:`_decide_record_full`) are intentionally not part of
+    this public 3-tuple.
     """
-    cfg = _coerce_config(config)
-    tier = _decide_category_tier(record, cfg)
-    if tier is not None:
-        return tier
-    decision, reason = _decide_scalar(record, cfg)
-    return decision, reason, None
+    decision, reason, category, _tags = _decide_record_full(record, config)
+    return decision, reason, category
 
 
 def decide_record(record: dict, config: Optional[Union[RulesConfig, dict]] = None) -> tuple:
@@ -401,10 +530,13 @@ def _expand(t: float, cfg: RulesConfig) -> tuple:
 def _merge_spans(spans: list, gap_merge_s: float) -> list:
     """Sort spans by start and merge those with gap <= gap_merge_s.
 
-    Each span is ``{"start":..., "end":...[, "reason":...][, "category":...]}``.
-    When spans merge, the earliest span's extra keys are kept (the existing
-    ``reason`` behaviour, extended identically to ``category``): merging
-    only ever extends ``end`` on the already-appended earliest span.
+    Each span is ``{"start":..., "end":...[, "reason":...][, "category":...]
+    [, "tags": [...]]}``. When spans merge, the earliest span's
+    ``reason``/``category`` are kept (the existing behaviour, unchanged)
+    and only ``end`` is extended on the already-appended earliest span --
+    except ``tags``, which are the union across all merged spans in
+    canonical order (present on a merged span iff any constituent span
+    carried a ``tags`` key; ``build_intervals`` always sets it).
     """
     cleaned = []
     for span in spans:
@@ -417,6 +549,8 @@ def _merge_spans(spans: list, gap_merge_s: float) -> list:
             item["reason"] = span["reason"]
         if "category" in span:
             item["category"] = span["category"]
+        if "tags" in span:
+            item["tags"] = _canonical_tags(span.get("tags"))
         cleaned.append(item)
     cleaned.sort(key=lambda s: (s["start"], s["end"]))
     merged: list = []
@@ -424,6 +558,10 @@ def _merge_spans(spans: list, gap_merge_s: float) -> list:
         if merged and span["start"] - merged[-1]["end"] <= gap_merge_s + 1e-9:
             if span["end"] > merged[-1]["end"]:
                 merged[-1]["end"] = span["end"]
+            if "tags" in span or "tags" in merged[-1]:
+                merged[-1]["tags"] = _canonical_tags(
+                    list(merged[-1].get("tags") or []) + list(span.get("tags") or [])
+                )
         else:
             merged.append(dict(span))
     return merged
@@ -438,13 +576,17 @@ def build_intervals(
     """Build the rules output for one asset from frame records.
 
     Returns ``{"schema": 1, "asset_id": str,
-    "intervals": [{start, end[, category]}],
-    "review": [{start, end, reason[, category]}],
+    "intervals": [{start, end[, category], tags}],
+    "review": [{start, end, reason[, category], tags}],
     "stats": {counts per decision}}``.
-    Intervals are unpadded (the extension applies PAD), sorted, and
-    clamped to ``start >= 0``. Records with a missing/invalid ``t`` cannot
-    be placed on the timeline: they are counted as review
-    (``classifier_error``) but emit no span.
+    Every confirmed/review span carries ``tags`` (canonical order, union
+    across merged spans; possibly empty); the legacy singular
+    ``category`` (category-tier winner / earliest merged span) is kept
+    unchanged for back-compat and is absent on scalar spans. Intervals
+    are unpadded (the extension applies PAD), sorted, and clamped to
+    ``start >= 0``. Records with a missing/invalid ``t`` cannot be placed
+    on the timeline: they are counted as review (``classifier_error``)
+    but emit no span.
     """
     cfg = _coerce_config(config, **overrides)
     confirmed_spans: list = []
@@ -455,7 +597,7 @@ def build_intervals(
         if not isinstance(record, dict):
             stats["review"] += 1
             continue
-        decision, reason, category = decide_record_detailed(record, cfg)
+        decision, reason, category, tags = _decide_record_full(record, cfg)
         t = record.get("t")
         if not _is_number(t):
             stats["review"] += 1
@@ -466,12 +608,14 @@ def build_intervals(
             span = {"start": start, "end": end}
             if category is not None:
                 span["category"] = category
+            span["tags"] = list(tags)
             confirmed_spans.append(span)
         elif decision == "review":
             start, end = _expand(float(t), cfg)
             span = {"start": start, "end": end, "reason": reason}
             if category is not None:
                 span["category"] = category
+            span["tags"] = list(tags)
             review_spans.append(span)
 
     return {

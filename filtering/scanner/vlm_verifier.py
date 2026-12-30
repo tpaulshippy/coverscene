@@ -41,22 +41,79 @@ __all__ = [
     "parse_vlm_content",
 ]
 
-CATEGORIES = ("nudity", "sexual_activity", "gore", "violence")
+# VidAngel-like VISUAL categories (canonical order; no audio/language
+# categories -- this sampler scores frames only). Every category is a
+# required integer severity 0-3 in the VLM JSON schema.
+CATEGORIES = (
+    "nudity",
+    "sexual_activity",
+    "kissing",
+    "immodesty",
+    "violence",
+    "gore",
+    "substance_use",
+    "medical_body_process",
+    "vulgar_gesture",
+    "frightening_disturbing",
+)
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "description": {"type": "string"},
-        "nudity": {"type": "integer", "enum": [0, 1, 2, 3]},
-        "sexual_activity": {"type": "integer", "enum": [0, 1, 2, 3]},
-        "gore": {"type": "integer", "enum": [0, 1, 2, 3]},
-        "violence": {"type": "integer", "enum": [0, 1, 2, 3]},
+        **{cat: {"type": "integer", "enum": [0, 1, 2, 3]} for cat in CATEGORIES},
         "confidence": {"type": "integer", "enum": [0, 1, 2, 3]},
     },
-    "required": ["description", "nudity", "sexual_activity", "gore", "violence", "confidence"],
+    "required": ["description", *CATEGORIES, "confidence"],
 }
 
-PROMPT = "You are a content classifier for a parental media filter. Classify ONLY; do not describe explicit detail beyond one clinical sentence. Severity scale per category: 0=none, 1=mild/suggestive, 2=moderate, 3=graphic. Categories: nudity (exposed genitalia/breasts/buttocks; swimwear and classical statues = 0-1), sexual_activity (explicit or strongly implied sexual act), gore (blood, wounds, corpses, dismemberment), violence (fighting, weapons used, injury). confidence: 3=certain, 0=cannot tell. Output JSON only."
+PROMPT = (
+    "You are a content classifier for a parental media filter. Classify ONLY; "
+    "do not describe explicit detail beyond one clinical sentence. "
+    "Score only what is visible in the frame; narrative peril, dialogue topics, "
+    "and off-screen acts are 0; no audio categories. "
+    "Severity scale per category: 0=none, 1=mild/suggestive, 2=moderate, 3=graphic. "
+    "Categories:\n"
+    "- nudity: bare skin where bikini/underwear covers; 1=implied/distant/partial "
+    "incl. towel-sheet nude or art nudity, 2=clear partial (topless/buttocks), "
+    "3=clear frontal genitalia/breasts prominent. Shirtless man alone / ordinary "
+    "cleavage alone = 0.\n"
+    "- sexual_activity: sexual act or unambiguously cued in-frame (under sheets/"
+    "direct angle, oral/manual, toy in use, assault): 1=suggestive touching/"
+    "undressing-to-bed cues, 2=implied act (in-bed intimacy, clothes being removed), "
+    "3=explicit shown act/assault. Never infer from clothed conversation/closed door.\n"
+    "- kissing: lip-to-lip in frame: 1=normal/brief, 2=passionate/making out, "
+    "3=passionate with sexual touching/clothes removal (also score "
+    "sexual_activity). Platonic cheek/hand/forehead = 0.\n"
+    "- immodesty: revealing clothing salient: bikini/revealing swimwear, focused "
+    "cleavage, bra-like top bare midriff, butt-crack/buttock close-up, very short "
+    "skirt/shorts revealing buttocks, formfitting briefs: 1=present, 2=clear/"
+    "revealing, 3=close-up/focused framing. Wide establishing beachwear <=1.\n"
+    "- violence: physical harm act/imminent contact to person/animal: 1=threat/"
+    "weapon raised/distant scuffle, 2=clear non-bloody impact/shooting/stabbing, "
+    "3=impact with bloody injury/broken bone shown in act (result also gore).\n"
+    "- gore: graphic bodily damage as image: blood spray/pooling, bloody wounds/"
+    "bodies, disembowelment/decapitation/severed parts/impalement: 1=small blood/"
+    "bloody weapon, 2=clear bloody injury/body, 3=extreme gore close-up. Corpse "
+    "with no act = gore not violence.\n"
+    "- substance_use: consumption ACTION in frame: 1=paraphernalia/handling/"
+    "preparation only (unlit cigarette in mouth, bottle/glass in hand), 2=clear "
+    "consumption (drinking/smoking/vaping/drug use), 3=prominent/close-up "
+    "consumption, IV use, use by apparent minor. Mere presence on table/bar "
+    "background = 0-1.\n"
+    "- medical_body_process: needle penetrating skin, surgery/open organs, visible "
+    "childbirth, vomiting/urination/defecation on screen, severe non-violence "
+    "nosebleed: 1=setup/needle on skin, 2=penetration/bodily function visible, "
+    "3=graphic procedural/organs/birth close-up.\n"
+    "- vulgar_gesture: middle finger, crotch grab, gesture mimicking sex act/"
+    "profanity sign: 1=possible/partial, 2=clear, 3=clear and directed.\n"
+    "- frightening_disturbing: concrete visible stimulus only: monster/ghost "
+    "attacking/lunging, corpse/skeleton/skull (non-medical), violent seizure/"
+    "restraint, self-cutting: 1=creepy entity/skull/corpse background, 2=clear "
+    "frightening entity/distressing act, 3=monstrous attack or self-harm close-up. "
+    "Person looking scared/running/in peril WITHOUT visible threat = 0.\n"
+    "confidence: 3=certain, 0=cannot tell. Output JSON only."
+)
 
 _DEFAULT_MODEL = "qwen3-vl:2b-instruct"
 _DEFAULT_BASE_URL = "http://localhost:11434"

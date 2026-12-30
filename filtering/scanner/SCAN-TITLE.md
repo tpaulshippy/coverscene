@@ -1,7 +1,7 @@
 # Scanning a new title — reference prompt + scripted workflow
 
 Last updated 2026-12-29. Everything below is the proven path from the
-2026-12-29 sessions (Oppenheimer full localization, Tell Me Lies trials).
+2026-12-29 sessions (Oppenheimer full localization, Disney+ trials).
 `scan_title.sh` (this directory) automates the mechanical stages; the
 prompt at the bottom is what to hand an agent (or yourself) for anything
 the script doesn't cover.
@@ -29,9 +29,15 @@ Stages the script runs (each is idempotent — already-up stages are skipped):
    `/seek?pres=5` (player-native seek; raw `currentTime` seeks wedge this
    player). Disney+ — play traverse from the fresh-navigate resume point
    (chunked assets make scripted start positioning unreliable; see caveats).
-4. **Localize pass**: `live_sample.py --mode step --step-s 5 --vlm-on suspect
-   --audit-every 20` (Peacock) until the asset ends. Frames stay in RAM;
-   only records land in `runs/<slug>-localize.frames.jsonl`.
+4. **Localize pass**: `live_sample.py --mode step --step-s 1 --vlm-on suspect
+   --audit-every 10` (Peacock) until the asset ends; Disney+ uses play mode
+   at `--rate 1 --interval 0.5` (1x realtime; interval 0.5 because the
+   tick sleeps a full interval after capture+score — interval 1 measured
+   ~0.7fps live, 0.5 sustains >=1 frame per content-second;
+   `SCAN_SECONDS` required).
+   The initial scan always runs at >=1fps realtime — no 2x/4x speedups.
+   Frames stay in RAM; only records land in
+   `runs/<slug>-localize.frames.jsonl`.
 5. **Report**: `scan_report.py` writes `runs/<slug>-report.md` (flagged
    samples with asset + content timestamps, severities, VLM descriptions),
    `runs/<slug>.asset.json` (rules output), a JS fragment (legacy), and
@@ -41,11 +47,12 @@ Stages the script runs (each is idempotent — already-up stages are skipped):
    `filtering/windows-vm/update_intervals.py --filter` for the live guest).
 
 Useful env knobs: `SCAN_SECONDS` (cap the localize pass wall-clock for
-tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 5).
+tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 1),
+`SCAN_RATE` (default 1, Disney play pass).
 
 ## After the localize pass (manual/agent steps the script does not do)
 
-1. **Refine each hit cluster** at `--step-s 1`: enter the window by stepping
+1. **Refine each hit cluster** at `--step-s 0.5`: enter the window by stepping
    continuously from ≥40s before it (bar-seek to ~40s before, pause, then
    step). Never raw-seek into a window and step — paused seeks freeze frames
    in this guest and the pass silently records one stale frame.
@@ -60,9 +67,12 @@ tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 5).
    updates while playing). Disney+: run `content_time.py` first; the
    extension seeds from slider/AX presentation clocks (mapper verified
    live on Peacock 2026-12-29; Disney seeding is the older proven path).
-4. **Categories/bars**: nudity≥2, sexual_activity≥2, gore≥2, violence≥3
-   confirmed; bar−1 or verifier-confidence-0 → review queue, never
-   auto-blackout. 2B VLM over-fires `sexual_activity=2` on kissing — treat
+4. **Categories/bars** (ten visual categories, severity 0–3): nudity≥2,
+   sexual_activity≥2, kissing≥2, immodesty≥2, violence≥3, gore≥2,
+   substance_use≥2, medical_body_process≥2, vulgar_gesture≥2,
+   frightening_disturbing≥3 confirmed; bar−1 or verifier-confidence-0 →
+   review queue, never auto-blackout. Kissing now scores in its own
+   category (passionate kissing alone confirms at its bar); treat
    borderline sex hits as review until calibrated.
 5. **Human verification before promotion**: uncorroborated intervals get
    removed (see git history). Deliver the report + proposed filter files;
@@ -79,7 +89,8 @@ tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 5).
 
 `scan_title.sh` does not automate refinement. `filtering/scanner/refine_window.py`
 does the Disney+ play-through version: one continuous session, traverse at
-2x to each window start, sample at 1x. Windows are PRES (presentation)
+2x to each window start (transit only, not scanning), then sample suspect
+windows at 0.5x with dense frames (`--interval 0.25`). Windows are PRES (presentation)
 seconds — the AX clock is authoritative; mapped chunk-offset times from the
 localize pass do not transfer across sessions (chunk lengths vary per
 session; mapped lagged presentation by ~0s at Ep1 chunk7 but ~40-60s at
@@ -100,9 +111,10 @@ Learnings baked in (each cost a failed attempt on Rivals):
   `aria-valuenow` was observed frozen at 1273 while video played to ~1575.
   valuemax (3276 on Rivals S1E1) minus remaining-time, disambiguated by
   continuity; wake the mouse + `Accessibility.enable` before each poll.
-- **`--rate 1` in live_sample is a no-op** (SETRATE only applied when
-  != 1): the player stays at traverse rate and races past the window.
-  Drive 1x via control `/rate?rate=1` before sampling (the script does).
+- **The sampling rate is driven via the control server**
+  (`/rate?rate=<sample-rate>`, 0.5 by default): live_sample `--rate 1` is
+  a no-op (SETRATE only applied when != 1), so without the control-server
+  post the player would stay at traverse rate and race past the window.
 - **Wedge recovery**: if AX time nodes vanish entirely (player UI
   unmounted, spinner stuck), `Page.reload` + autoplay restores it and
   Disney resumes near the current position. Built into the traverse loop.
@@ -110,7 +122,8 @@ Learnings baked in (each cost a failed attempt on Rivals):
   "continue" synopsis instead of the episode row and silently resume
   mid-episode. The script aborts unless the first pres reading is <300.
 - Re-apply traverse rate every poll: Disney resets playbackRate at
-  segment transitions. Expect ~0.4 content-s sample spacing at 1x.
+  segment transitions. Expect ~0.125 content-s sample spacing at 0.5x
+  with `--interval 0.25`.
 - Align refine records to presentation via the logged trigger:
   `pres(t) ≈ pres_first_record + (t - t_first)` within a chunk (±3s).
 
@@ -121,17 +134,19 @@ Just reference this file — the details live here, not in the prompt:
 ```text
 Follow filtering/scanner/SCAN-TITLE.md exactly to scan a new title.
 
-Title: <e.g. "Oppenheimer" / "Tell Me Lies S1E4">
+Title: <e.g. "Oppenheimer" / "Rivals S1E2">
 Service: <Peacock | Disney+ | Hulu>
 Asset URL/UUID: <playback URL or UUID if known, else find it in the guest>
-Categories/bars: nudity≥2, sexual_activity≥2, gore≥2, violence≥3
+Categories/bars (ten visual categories): nudity≥2, sexual_activity≥2,
+kissing≥2, immodesty≥2, violence≥3, gore≥2, substance_use≥2,
+medical_body_process≥2, vulgar_gesture≥2, frightening_disturbing≥3
 (severity 0-3; bar−1 or verifier confidence 0 → review, never auto-blackout)
 
 Run ./scan_title.sh --slug <slug> --service <service> --url '<url>'
 --profile <profile> for the localize pass, then:
-1. Refine each hit cluster at --step-s 1, entering continuously from ≥40s
+1. Refine each hit cluster at --step-s 0.5, entering continuously from ≥40s
    before (never raw-seek into a window and step — frames freeze).
-   Disney+: use refine_window.py (AX-pres traverse + 1x sampling; see
+   Disney+: use refine_window.py (AX-pres traverse + 0.5x dense sampling; see
    "Disney+ refinement" above) instead of step mode.
    Boundaries = union of passes, ends widened for the ±8s guest lag.
 2. Convert to content time with this title's measured offset

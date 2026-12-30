@@ -4,16 +4,21 @@
 Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
 
 * One continuous playback session. Traverse at --traverse-rate (default 2x;
-  re-applied per poll because Disney resets playbackRate at segment
-  transitions) until the AX *presentation* clock reaches the window start,
-  then sample at --sample-rate (default 1x) with live_sample.py play mode.
+  TRANSIT ONLY, not scanning -- re-applied per poll because Disney resets
+  playbackRate at segment transitions) until the AX *presentation* clock
+  reaches the window start, then sample at --sample-rate (default 0.5x --
+  half-speed dense refinement of suspect windows only; the initial
+  localize scan runs at >=1fps realtime) with live_sample.py play mode.
 * Presentation clock: AX remaining-time nodes converted via the Timeline
   slider's valuemax, disambiguated by continuity. The slider's own value
   (aria-valuenow) was observed frozen while video played on, so it is only
   a fallback. Mouse-wake + Accessibility.enable before each poll; the
   player chrome (and its AX nodes) only mounts after a wake.
-* Sample rate 1x must be driven through the control server (/rate?rate=1):
-  live_sample --rate 1 is a no-op (SETRATE is only applied when != 1).
+* The sampling playback rate must be driven through the control server
+  (/rate?rate=<sample-rate>): traverse leaves the player at the traverse
+  rate, and live_sample --rate 1 is a no-op (SETRATE is only applied
+  when != 1), so posting the rate explicitly is what actually slows the
+  player to the 0.5x refinement speed before sampling starts.
 * If the AX clock stays absent >~90s the player UI has wedged (controls
   unmounted): recover with Page.reload + autoplay (SCAN-TITLE.md), which
   resumes near the current position, then keep polling.
@@ -233,7 +238,7 @@ async def run(args):
                 f"{args.sample_rate}x -> {out}")
             r = subprocess.run(
                 ["python3", "filtering/scanner/live_sample.py", "--mode", "play",
-                 "--rate", str(args.sample_rate), "--interval", "0.5",
+                 "--rate", str(args.sample_rate), "--interval", "0.25",
                  "--vlm-on", "suspect", "--audit-every", "15",
                  "--seconds", str(secs), "--out", out],
                 cwd=ROOT, env=env, timeout=secs + 300)
@@ -265,8 +270,12 @@ def main():
                     help="text to clicktext on the browse page (episode row)")
     ap.add_argument("--asset-uuid", default="",
                     help="expected playback UUID in URL (abort if session switches)")
-    ap.add_argument("--traverse-rate", type=float, default=2.0)
-    ap.add_argument("--sample-rate", type=float, default=1.0)
+    ap.add_argument("--traverse-rate", type=float, default=2.0,
+                    help="transit-only playback rate to reach windows "
+                         "(not a scanning rate)")
+    ap.add_argument("--sample-rate", type=float, default=0.5,
+                    help="half-speed dense refinement sampling rate "
+                         "(default 0.5x)")
     ap.add_argument("--cdp-port", type=int, default=9224)
     args = ap.parse_args()
     if not args.attach and not (args.browse_url and args.episode_needle):

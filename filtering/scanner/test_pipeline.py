@@ -45,7 +45,7 @@ class RulesDecisionTest(unittest.TestCase):
 
     def test_auto_tier_ignores_verifier(self):
         out = self.build([rec(10.0, classifier=0.92, verifier=0.0)])
-        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 11.0}])
+        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 11.0, "tags": ["nudity"]}])
         self.assertEqual(out["stats"], {"confirmed": 1, "rejected": 0, "review": 0})
 
     def test_auto_boundary(self):
@@ -54,7 +54,7 @@ class RulesDecisionTest(unittest.TestCase):
 
     def test_suspect_verifier_accept(self):
         out = self.build([rec(10.0, classifier=0.40, verifier=0.85)])
-        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 11.0}])
+        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 11.0, "tags": ["nudity"]}])
 
     def test_suspect_verifier_accept_boundary(self):
         out = self.build([rec(10.0, classifier=0.08, verifier=0.70)])
@@ -80,6 +80,9 @@ class RulesDecisionTest(unittest.TestCase):
         self.assertEqual(out["intervals"], [])
         self.assertEqual(out["review"][0]["reason"], "verifier_missing")
         self.assertEqual(out["stats"]["review"], 1)
+        # Suspect-classifier review (no error): nudity tag from the
+        # classifier's exposed-label score.
+        self.assertEqual(out["review"][0]["tags"], ["nudity"])
 
     def test_review_verifier_uncertain(self):
         out = self.build([rec(10.0, classifier=0.40, verifier=0.50)])
@@ -99,6 +102,8 @@ class RulesDecisionTest(unittest.TestCase):
         out = self.build([rec(10.0, classifier=None, error="model crashed")])
         self.assertEqual(out["review"][0]["reason"], "classifier_error")
         self.assertEqual(out["intervals"], [])
+        # Error review: no tags invented.
+        self.assertEqual(out["review"][0]["tags"], [])
 
     def test_review_classifier_error_even_when_score_high(self):
         # Error present -> never silently auto-confirmed.
@@ -125,7 +130,7 @@ class RulesDecisionTest(unittest.TestCase):
             [rec(10.0, classifier=0.9, verifier=0.9)], ASSET, cfg
         )
         # 0.9 < 0.95 -> suspect tier, verifier accepts; span 4s -> [8, 12]
-        self.assertEqual(out["intervals"], [{"start": 8.0, "end": 12.0}])
+        self.assertEqual(out["intervals"], [{"start": 8.0, "end": 12.0, "tags": ["nudity"]}])
 
 
 class RulesMergeClampTest(unittest.TestCase):
@@ -135,19 +140,20 @@ class RulesMergeClampTest(unittest.TestCase):
     def test_gap_merge(self):
         # [9,11] and [15,17]: gap 4 <= 5 -> merged
         out = self.build([rec(10.0, classifier=0.9), rec(16.0, classifier=0.9)])
-        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 17.0}])
+        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 17.0, "tags": ["nudity"]}])
 
     def test_gap_merge_boundary_exact(self):
         # [9,11] and [16,18]: gap exactly 5 -> merged (<=)
         out = self.build([rec(10.0, classifier=0.9), rec(17.0, classifier=0.9)])
-        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 18.0}])
+        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 18.0, "tags": ["nudity"]}])
 
     def test_no_merge_when_gap_too_large(self):
         # [9,11] and [19,21]: gap 8 > 5 -> separate
         out = self.build([rec(10.0, classifier=0.9), rec(20.0, classifier=0.9)])
         self.assertEqual(
             out["intervals"],
-            [{"start": 9.0, "end": 11.0}, {"start": 19.0, "end": 21.0}],
+            [{"start": 9.0, "end": 11.0, "tags": ["nudity"]},
+             {"start": 19.0, "end": 21.0, "tags": ["nudity"]}],
         )
 
     def test_clamp_and_sort(self):
@@ -160,7 +166,8 @@ class RulesMergeClampTest(unittest.TestCase):
         )
         starts = [iv["start"] for iv in out["intervals"]]
         self.assertEqual(starts, [0.0, 9.0, 99.0])
-        self.assertEqual(out["intervals"][0], {"start": 0.0, "end": 1.0})
+        self.assertEqual(out["intervals"][0],
+                         {"start": 0.0, "end": 1.0, "tags": ["nudity"]})
 
     def test_review_merges_separately_not_with_confirmed(self):
         out = self.build(
@@ -171,7 +178,7 @@ class RulesMergeClampTest(unittest.TestCase):
                 rec(23.0, classifier=0.4, verifier=0.5),      # review [22,24]
             ]
         )
-        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 11.0}])
+        self.assertEqual(out["intervals"], [{"start": 9.0, "end": 11.0, "tags": ["nudity"]}])
         # [12,14] stays separate (gap 6 > 5); [20,22]+[22,24] merge.
         self.assertEqual(len(out["review"]), 2)
         self.assertEqual(out["review"][0]["reason"], "classifier_error")
@@ -245,6 +252,30 @@ class EvaluateTest(unittest.TestCase):
         self.assertAlmostEqual(m["per_category"]["violence"]["fp_seconds"], 4.0)
         self.assertAlmostEqual(m["per_category"]["violence"]["fn_seconds"], 0.0)
 
+    def test_per_tag_attribution_explodes_gt_and_pred_tags(self):
+        # GT interval tagged nudity+gore, predicted tagged nudity only:
+        # TP/FN credit every GT tag in full, FP credits pred tags.
+        gt = [{"start": 0.0, "end": 10.0, "tags": ["nudity", "gore"]}]
+        pred = [{"start": 5.0, "end": 15.0, "tags": ["nudity"]}]
+        m = evaluate.evaluate(pred, gt)
+        self.assertAlmostEqual(m["tp_seconds"], 5.0)
+        self.assertAlmostEqual(m["fp_seconds"], 5.0)
+        self.assertAlmostEqual(m["fn_seconds"], 5.0)
+        self.assertAlmostEqual(m["per_category"]["nudity"]["tp_seconds"], 5.0)
+        self.assertAlmostEqual(m["per_category"]["nudity"]["fp_seconds"], 5.0)
+        self.assertAlmostEqual(m["per_category"]["nudity"]["fn_seconds"], 5.0)
+        self.assertAlmostEqual(m["per_category"]["gore"]["fn_seconds"], 5.0)
+        self.assertAlmostEqual(m["per_category"]["gore"]["tp_seconds"], 5.0)
+        self.assertAlmostEqual(m["per_category"]["gore"]["fp_seconds"], 0.0)
+
+    def test_per_tag_fp_explodes_pred_tags(self):
+        gt = []
+        pred = [{"start": 0.0, "end": 6.0, "tags": ["nudity", "violence"]}]
+        m = evaluate.evaluate(pred, gt)
+        self.assertAlmostEqual(m["fp_seconds"], 6.0)
+        self.assertAlmostEqual(m["per_category"]["nudity"]["fp_seconds"], 6.0)
+        self.assertAlmostEqual(m["per_category"]["violence"]["fp_seconds"], 6.0)
+
     def test_event_miss(self):
         gt = [
             {"start": 0.0, "end": 10.0, "category": "nudity"},
@@ -311,7 +342,8 @@ class CliEndToEndTest(unittest.TestCase):
             self.assertEqual(data["asset_id"], ASSET)
             self.assertEqual(
                 data["intervals"],
-                [{"start": 9.0, "end": 11.0}, {"start": 19.0, "end": 21.0}],
+                [{"start": 9.0, "end": 11.0, "tags": ["nudity"]},
+                 {"start": 19.0, "end": 21.0, "tags": ["nudity"]}],
             )
             self.assertEqual(data["review"][0]["reason"], "classifier_error")
 

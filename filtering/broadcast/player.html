@@ -38,7 +38,7 @@
                         calc(10px + env(safe-area-inset-bottom))
                         calc(12px + env(safe-area-inset-left));
                background: linear-gradient(transparent, #000a); }
-  #stage.ui-hidden #topbar, #stage.ui-hidden #buttons { opacity: 0; pointer-events: none; }
+  #stage.ui-hidden #topbar, #stage.ui-hidden #libraryPanel, #stage.ui-hidden #buttons { opacity: 0; pointer-events: none; }
   /* Belt-and-braces: the timing bar (and its container) never hide,
      even when chrome is toggled off by tapping the video. */
   #stage.ui-hidden #bottombar, #stage.ui-hidden #epbar { opacity: 1; pointer-events: auto; }
@@ -93,7 +93,83 @@
   #epbar button:disabled { opacity: .35; }
   #ccBtn { font-weight: 700; letter-spacing: .04em; }
   #ccBtn[aria-pressed="true"] { background: #e8e8e8; color: #111; }
+  /* Filter-status badge: a passive label, not a button. Shares the
+     epbar pill height/shape so it sits level with CC and the speed
+     selector (the bar wraps on phone widths). Each state carries its
+     own icon + words -- colour is only a reinforcement, never the
+     sole signal: shield/green = filtering, tick/grey = checked clean,
+     warning/amber = nothing is filtering this title. */
+  #filterBadge { flex: 0 0 auto; min-height: 48px; display: inline-flex;
+    align-items: center; padding: 0 12px; font-size: 15px; font-weight: 600;
+    white-space: nowrap; border-radius: 999px; border: 1px solid #555;
+    background: #222d; color: #fff; backdrop-filter: blur(4px); }
+  #filterBadge.filter-filtered { border-color: #34c759;
+    background: rgba(52,199,89,.22); }
+  #filterBadge.filter-checked { border-color: #8e8e93; background: #222d; }
+  #filterBadge.filter-unfiltered { border-color: #fc0;
+    background: rgba(252,204,0,.18); }
+  #filterBadge.filter-unknown { border-color: #555; background: #222d;
+    opacity: .75; }
   #epbar select { min-width: 72px; }
+  #libraryBtn { font-weight: 600; }
+  /* Library picker: a TRANSIENT panel, absolutely positioned inside
+     #stage between #epbar and #bottombar (#epbar itself stays in-flow
+     untouched -- the visibility lessons above are about the bars,
+     not this overlay). JS (updateLibraryPanelBounds) sets its top/
+     bottom from the measured epbar/bottombar rects, so the panel
+     exactly fills the free middle space at any epbar wrap height and
+     can never slide under #bottombar. Flex column: header fixed
+     (flex:none), entries scroll internally in the remaining space. */
+  #libraryPanel { display: none; position: absolute; left: 12px;
+    right: 12px; top: 190px; bottom: 170px; z-index: 6;
+    flex-direction: column; background: rgba(0,0,0,.72);
+    border: 1px solid #555; border-radius: 14px; padding: 8px;
+    backdrop-filter: blur(4px); }
+  #libraryPanel.open { display: flex; }
+  /* Scroll affordance: a fade at the list's bottom edge (the panel
+     tracks the list container's bottom), purely visual. */
+  #libraryPanel::after { content: ''; position: absolute; left: 0;
+    right: 0; bottom: 0; height: 18px; border-radius: 0 0 14px 14px;
+    background: linear-gradient(transparent, rgba(0,0,0,.72));
+    pointer-events: none; }
+  #libraryRows { flex: 1; min-height: 0; overflow-y: auto;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+    touch-action: pan-y; scrollbar-width: thin;
+    scrollbar-color: #555 transparent; }
+  #libraryRows::-webkit-scrollbar { width: 6px; }
+  #libraryRows::-webkit-scrollbar-thumb { background: #555;
+    border-radius: 999px; }
+  .lib-head { flex: none; display: flex; align-items: center; gap: 8px;
+    margin-bottom: 4px; }
+  .lib-title { font-weight: 700; font-size: 15px; }
+  .lib-head button, .lib-play { min-height: 48px; padding: 0 14px;
+    font-size: 15px; font-weight: 600; white-space: nowrap;
+    border-radius: 12px; border: 1px solid #555; background: #222d;
+    color: #fff; backdrop-filter: blur(4px); }
+  .lib-head button:active, .lib-play:active { background: #555d; }
+  .lib-row { display: flex; align-items: center; gap: 10px;
+    min-height: 48px; padding: 7px 2px;
+    border-top: 1px solid rgba(255,255,255,.14); }
+  .lib-main { flex: 1; min-width: 0; }
+  .lib-label { font-weight: 600; font-size: 15px; line-height: 1.3; }
+  .lib-sub { margin-top: 3px; }
+  .lib-chip { display: inline-block; padding: 2px 9px; font-size: 12.5px;
+    font-weight: 600; white-space: nowrap; border-radius: 999px;
+    border: 1px solid #555; background: #222d; color: #fff; }
+  .lib-chip.filtered { border-color: #34c759;
+    background: rgba(52,199,89,.22); }
+  .lib-chip.checked { border-color: #8e8e93; background: #222d; }
+  .lib-empty { padding: 12px 4px; font-size: 14px; opacity: .85; }
+  /* Playback-blocking overlay: centred over the video (absolute is
+     fine HERE -- it is not chrome). pointer-events:none so taps fall
+     through to the video's chrome toggle exactly as before. */
+  #blockedOverlay { position: absolute; left: 50%; top: 50%;
+    transform: translate(-50%, -50%); z-index: 4; display: none;
+    max-width: min(92vw, 560px); padding: 18px 20px; border-radius: 16px;
+    border: 1px solid #555; background: rgba(10,10,10,.85);
+    backdrop-filter: blur(4px); text-align: center; font-size: 17px;
+    line-height: 1.45; pointer-events: none; }
+  #blockedOverlay.show { display: block; }
   #epLabel { font-weight: 600; font-size: 14px; text-shadow: 0 1px 4px #000;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #absClock { font-size: 17px; font-weight: 700; white-space: nowrap;
@@ -110,8 +186,8 @@
 <!-- Live broadcast only: rolling HLS window, nothing recorded.
      Buttons drive the guest playback itself (CDP via control_server.py
      on :8081), not just the local <video> element. Speed selector and
-     Prev/Next ep buttons (bounded to the verified S1E1-S1E3 set) also
-     drive the guest. Tap video toggles
+     Prev/Next ep buttons (server-side for any title) also drive the
+     guest, alongside the filter-status badge. Tap video toggles
      chrome; double-tap left/right third skips ∓10s; ⛶ toggles
      fullscreen (real Fullscreen API where supported, fixed
      pseudo-fullscreen on iPhone, where element fullscreen is absent). -->
@@ -128,6 +204,9 @@
       <button id="prevEp" type="button" aria-label="Previous episode">⏮</button>
       <button id="nextEp" type="button" aria-label="Next episode">⏭</button>
       <button id="ccBtn" type="button" aria-pressed="false" title="Closed captions">CC</button>
+      <span id="filterBadge" class="filter-unknown" title="Filter status">—</span>
+      <button id="libraryBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="libraryPanel" title="Filtered library">Library</button>
+      <button id="serveScanBtn" type="button" title="Switch to scan monitor">⇄ Scan</button>
       <span class="spacer"></span>
       <select id="speedsel" aria-label="Playback speed">
         <option value="0.5">0.5×</option>
@@ -140,6 +219,15 @@
       </select>
     </div>
   </div>
+  <div id="libraryPanel" aria-label="Filtered library">
+    <div class="lib-head">
+      <span class="lib-title">Library</span>
+      <span class="spacer"></span>
+      <button id="libraryClose" type="button" aria-label="Close library">✕ Close</button>
+    </div>
+    <div id="libraryRows"></div>
+  </div>
+  <div id="blockedOverlay" role="status"></div>
   <div id="flash" class="left"></div>
   <div id="bottombar" class="chrome">
     <div id="seekrow">
@@ -162,6 +250,7 @@
   var toggleBtn = document.getElementById('toggle');
   var titleEl = document.getElementById('showTitle');
   var epbar = document.getElementById('epbar');
+  var bottombar = document.getElementById('bottombar');
   var connDot = document.getElementById('connDot');
   // Stream connection dot: yellow until the video actually plays,
   // green on 'playing', red on 'error' (the reconnect load() 3s later
@@ -183,10 +272,27 @@
   var nextEpBtn = document.getElementById('nextEp');
   var speedSel = document.getElementById('speedsel');
   var ccBtn = document.getElementById('ccBtn');
+  var filterBadge = document.getElementById('filterBadge');
+  var libraryBtn = document.getElementById('libraryBtn');
+  var libraryPanel = document.getElementById('libraryPanel');
+  var libraryRows = document.getElementById('libraryRows');
+  var libraryCloseBtn = document.getElementById('libraryClose');
+  var serveScanBtn = document.getElementById('serveScanBtn');
+  var blockedOverlay = document.getElementById('blockedOverlay');
+  // True while the blocking overlay owns the video (scanning or
+  // unfiltered title): the 'playing' listener must not restore
+  // opacity, or a reconnect/seek load() would flash the very frames
+  // the overlay exists to hide. Cleared only when a poll shows a
+  // playable (filtered/checked, not scanning) title again.
+  var wasBlocked = false;
   var seekbar = document.getElementById('seekbar');
   var jumptime = document.getElementById('jumptime');
   var jumpBtn = document.getElementById('jumpbtn');
   var lastState = null;
+  // Last serve_mode seen in a successful poll (null until one reports
+  // it): the player auto-reloads to the scan page on the transition
+  // into 'scan', including undefined -> scan on the very first poll.
+  var lastServeMode = null;
   var scrubbing = false;
   var stateInFlight = false;
   // Anchor for clock extrapolation between /state polls: the last
@@ -211,8 +317,10 @@
     // (episode != null). On Peacock the tracker/AX still emits an
     // abs_t junk value with runtime_s null -- keying off abs_t alone
     // sent seeks down the Disney delta path against a bogus clock.
+    // The runtime_s guard likewise keeps a null runtime from
+    // poisoning the clock and blocking the pres branch below.
     var p = null;
-    if (st.episode && st.abs_t != null) p = { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
+    if (st.episode && st.abs_t != null && st.runtime_s) p = { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
     // pres branch only when the slider max is whole-title scale
     // (>=10 min): a chunk/buffered-range slider reports a small max
     // and would show chunk length as the title duration.
@@ -328,7 +436,7 @@
     v.src = 'hls/index.m3u8?t=' + Date.now();
     v.play().catch(function () { /* tap video if autoplay is refused */ });
   }
-  v.addEventListener('playing', function () { setConnState('connected'); v.style.opacity = ''; refreshState(); if (!userChromeHidden) showChrome(); });
+  v.addEventListener('playing', function () { setConnState('connected'); if (!wasBlocked) v.style.opacity = ''; refreshState(); if (!userChromeHidden) showChrome(); });
   v.addEventListener('error', function () {
     setConnState('disconnected');
     showMsg('stream interrupted — reconnecting…');
@@ -347,6 +455,59 @@
         v.currentTime = Math.max(0, v.seekable.end(v.seekable.length - 1) - 2);
       }
     } catch (e) { /* not buffered yet */ }
+  }
+  // Filtered-only playback gate: a scanning or unfiltered title is
+  // never shown here -- blank the local video and say why; the
+  // Library picker (or the Disney+/Peacock app) is the way onward.
+  // Only ever called from the successful-poll path below (lastState
+  // already set), so the pre-poll placeholder state can never blank
+  // the player. The clock/status line keeps updating underneath --
+  // the overlay is separate and does not fight renderClock.
+  function applyPlaybackBlock(st) {
+    if (!st || !lastState) return;
+    var text = '';
+    if (st.scan_active === true) {
+      text = "Being scanned — this episode isn't available to play yet. (Scan monitor has progress; the scan monitor is served here while scanning.)";
+    } else if (st.filter_status !== 'filtered' && st.filter_status !== 'checked') {
+      // 'unfiltered', or a missing/unknown field after a successful
+      // poll: nothing is filtering this title, so it cannot play here.
+      text = 'Not in the filtered library. Pick a filtered title from the Library, or open the Disney+/Peacock app for unfiltered viewing.';
+    }
+    if (text) {
+      wasBlocked = true;
+      blockedOverlay.textContent = text;
+      blockedOverlay.classList.add('show');
+      try { v.pause(); } catch (e) { /* not playing yet */ }
+      v.style.opacity = '0';
+    } else {
+      blockedOverlay.classList.remove('show');
+      if (wasBlocked) {
+        wasBlocked = false;
+        v.style.opacity = '';
+        load();
+      }
+    }
+  }
+  // While a scan is active :8080 serves the scan monitor instead of
+  // this page, so a player page that observes serve_mode 'scan' (on
+  // any poll, including the first) reloads into it. Loop guard: at
+  // most 2 auto-reloads per tab session -- if :8080 somehow keeps
+  // serving the player copy, we stop reloading and simply stay here
+  // (the manual ⇄ Scan button below still works). Returns true when
+  // a reload was triggered. Storage failures skip the reload rather
+  // than risk an unguarded loop.
+  function maybeAutoReloadForScan(st) {
+    if (!st || st.serve_mode !== 'scan' || lastServeMode === 'scan') return false;
+    var autoReloads = 0;
+    try {
+      autoReloads = +(sessionStorage.getItem('syftServeAutoReloads') || 0);
+    } catch (e) { return false; }
+    if (!(autoReloads < 2)) return false;
+    try {
+      sessionStorage.setItem('syftServeAutoReloads', String(autoReloads + 1));
+    } catch (e) { return false; }
+    location.reload();
+    return true;
   }
   function refreshState() {
     if (stateInFlight) return; // don't stack polls behind a slow /state
@@ -383,18 +544,40 @@
       if (!scrubbing && P && P.dur > 0 && P.pos != null) {
         seekbar.value = String(Math.round(1000 * Math.min(1, Math.max(0, P.pos / P.dur))));
       }
-      // Timing bar carries only buttons (CC + speed always needed);
-      // the episode buttons themselves hide on movies (no episodes).
+      // The episode buttons are always shown now: navigation is
+      // server-side for any title (next uses Disney's PLAY NEXT).
+      // Availability is catalogue-backed (JustWatch): a known
+      // boundary disables its button (has_prev/has_next === false,
+      // or the verified first episode for prev), while unknown
+      // (null -- not catalogued yet) stays enabled and the server
+      // may still error, which epAct flashes as a failure.
       epbar.style.setProperty('display', 'flex', 'important');
-      var epDisp = st.episode ? '' : 'none';
-      prevEpBtn.style.display = epDisp;
-      nextEpBtn.style.display = epDisp;
-      if (st.episode) {
-        prevEpBtn.disabled = st.episode.num <= 1;
-        nextEpBtn.disabled = st.episode.num >= 3;
+      prevEpBtn.disabled = st.has_prev_episode === false ||
+        !!(st.episode && st.episode.num <= 1);
+      nextEpBtn.disabled = st.has_next_episode === false;
+      // Filter badge: the server always sends filter_status, so a
+      // missing/unknown value honestly reads as unfiltered (nothing
+      // is filtering). The pre-poll "—" placeholder in the HTML is
+      // replaced on the first successful poll, never before.
+      if (st.filter_status === 'filtered') {
+        var fc = Number(st.filter_count) || 0;
+        filterBadge.textContent = '🛡️ Filtered' +
+          (fc > 0 ? ' · ' + fc + (fc === 1 ? ' cut' : ' cuts') : '');
+        filterBadge.className = 'filter-filtered';
+        filterBadge.title = 'Filtering is on for this title';
+      } else if (st.filter_status === 'checked') {
+        filterBadge.textContent = '✓ Checked — no cuts';
+        filterBadge.className = 'filter-checked';
+        filterBadge.title = 'Checked — no cuts found in this title';
       } else {
-        prevEpBtn.disabled = nextEpBtn.disabled = true;
+        filterBadge.textContent = '⚠ Unfiltered';
+        filterBadge.className = 'filter-unfiltered';
+        filterBadge.title = 'Nothing is filtering this title';
       }
+      applyPlaybackBlock(st);
+      updateLibraryPanelBounds();
+      if (maybeAutoReloadForScan(st)) return;
+      if (st.serve_mode) lastServeMode = st.serve_mode;
       var dr = (st.desired_rate != null ? st.desired_rate : st.rate);
       if (dr != null && String(dr) !== speedSel.value) { speedSel.value = String(dr); }
       if (lastGuestPaused !== null && st.paused !== lastGuestPaused) {
@@ -424,10 +607,16 @@
       v.style.opacity = '0';
       setTimeout(load, 2600);
     }
-    fetch(CONTROL + path, { method: 'POST' }).then(function () {
+    // Return the promise chain (resolving to the Response, or to
+    // undefined after a network failure via the catch below) so
+    // callers like epAct can react to a non-ok response. Other
+    // callers ignore the return value and are unaffected.
+    var pending = fetch(CONTROL + path, { method: 'POST' }).then(function (r) {
       setTimeout(refreshState, 400);
+      return r;
     }).catch(function () { showMsg('guest control offline'); });
     showChrome();
+    return pending;
   }
   function doSeekTo(targetPos) {
     var st = lastState;
@@ -527,7 +716,20 @@
     doFlash(speedSel.value + '×', 'right');
   });
   function epAct(delta) {
-    act('/episode?delta=' + delta);
+    // The click handlers flash "Next ep"/"Prev ep" optimistically;
+    // a non-ok response (e.g. prev on an uncatalogued title)
+    // overrides that with a failure flash once the server answers.
+    // A network failure resolves undefined here -- act()'s catch
+    // already reports that via the status line.
+    var pending = act('/episode?delta=' + delta);
+    if (pending && pending.then) {
+      pending.then(function (r) {
+        if (r && !r.ok) {
+          doFlash(delta < 0 ? 'No prev ep ⏮' : 'No next ep ⏭',
+                  delta < 0 ? 'left' : 'right');
+        }
+      });
+    }
     setTimeout(refreshState, 4000);
     setTimeout(refreshState, 8000);
   }
@@ -541,6 +743,149 @@
     }).catch(function () { showMsg('guest control offline'); });
     showChrome();
   });
+  // Library picker: the filtered catalogue is the player's source
+  // of playable titles now (unfiltered/scanning titles are blocked
+  // by applyPlaybackBlock above). Fetched on page load and again on
+  // every open, so (re)scans finishing in the background show up
+  // without a reload. The /library shape is a bare entries array;
+  // a wrapped {entries:[...]} is also accepted.
+  // Bound the open panel to the free space between #epbar and
+  // #bottombar, measured live (#stage is fixed at 100svh, so rect
+  // maths tracks mobile browser chrome show/hide and #epbar wraps).
+  // Re-run when anything feeding those rects changes: opening, every
+  // /state poll (badge text can re-wrap #epbar), resize/orientation.
+  // The clamp guarantees a minimum panel height at absurdly small
+  // heights by moving the TOP up (over the epbar) -- the bottom edge
+  // stays anchored 8px above #bottombar no matter what, so the seek
+  // row/buttons can never be covered or lose tappability.
+  function updateLibraryPanelBounds() {
+    if (!libraryPanel.classList.contains('open')) return;
+    var stageRect = stage.getBoundingClientRect();
+    var epRect = epbar.getBoundingClientRect();
+    var bottomRect = bottombar.getBoundingClientRect();
+    var top = epRect.bottom - stageRect.top + 8;
+    var bottom = stageRect.bottom - bottomRect.top + 8;
+    if (top < 8) top = 8;
+    if (bottom < 8) bottom = 8;
+    var avail = stageRect.bottom - stageRect.top;
+    if (top + bottom > avail - 64) {
+      top = Math.max(8, avail - bottom - 64);
+    }
+    libraryPanel.style.top = top + 'px';
+    libraryPanel.style.bottom = bottom + 'px';
+  }
+  function setLibraryOpen(open) {
+    libraryPanel.classList.toggle('open', open);
+    libraryBtn.setAttribute('aria-expanded', String(open));
+  }
+  function libraryMessage(text) {
+    libraryRows.textContent = '';
+    var d = document.createElement('div');
+    d.className = 'lib-empty';
+    d.textContent = text;
+    libraryRows.appendChild(d);
+  }
+  function libraryLabel(entry) {
+    var title = String((entry && entry.title) || 'Untitled');
+    if (entry && entry.season != null && entry.episode != null) {
+      return title + ' — S' + entry.season + ':E' + entry.episode;
+    }
+    if (entry && entry.year != null && entry.year !== '') {
+      return title + ' (' + entry.year + ')';
+    }
+    return title;
+  }
+  function renderLibrary(entries) {
+    libraryRows.textContent = '';
+    if (!entries.length) { libraryMessage('No titles in the library yet.'); return; }
+    entries.forEach(function (entry) {
+      var row = document.createElement('div');
+      row.className = 'lib-row';
+      var main = document.createElement('div');
+      main.className = 'lib-main';
+      var label = document.createElement('div');
+      label.className = 'lib-label';
+      label.textContent = libraryLabel(entry);
+      var sub = document.createElement('div');
+      sub.className = 'lib-sub';
+      var cuts = Number(entry.cuts) || 0;
+      var isFiltered = entry.status === 'filtered' || (entry.status == null && cuts > 0);
+      var chip = document.createElement('span');
+      chip.className = 'lib-chip ' + (isFiltered ? 'filtered' : 'checked');
+      chip.textContent = isFiltered
+        ? 'Filtered' + (cuts > 0 ? ' · ' + cuts + (cuts === 1 ? ' cut' : ' cuts') : '')
+        : 'Checked — no cuts';
+      sub.appendChild(chip);
+      main.appendChild(label);
+      main.appendChild(sub);
+      var playBtn = document.createElement('button');
+      playBtn.type = 'button';
+      playBtn.className = 'lib-play';
+      playBtn.textContent = '▶ Play';
+      playBtn.setAttribute('aria-label', 'Play ' + libraryLabel(entry));
+      playBtn.addEventListener('click', function () {
+        if (entry.asset_id == null || entry.asset_id === '') {
+          doFlash('Not in library', 'right');
+          return;
+        }
+        fetch(CONTROL + '/play-asset?asset=' + encodeURIComponent(entry.asset_id),
+              { method: 'POST' }).then(function (r) {
+          if (!r || !r.ok) { doFlash('Not in library', 'right'); return; }
+          doFlash(String(entry.title || libraryLabel(entry)), 'right');
+          setLibraryOpen(false);
+          setTimeout(refreshState, 400);
+          setTimeout(refreshState, 4000);
+          setTimeout(refreshState, 8000);
+        }).catch(function () { showMsg('guest control offline'); });
+        showChrome();
+      });
+      row.appendChild(main);
+      row.appendChild(playBtn);
+      libraryRows.appendChild(row);
+    });
+  }
+  function loadLibrary() {
+    fetch(CONTROL + '/library').then(function (r) {
+      if (!r.ok) throw new Error('library ' + r.status);
+      return r.json();
+    }).then(function (data) {
+      var entries = null;
+      if (Array.isArray(data)) entries = data;
+      else if (data && Array.isArray(data.entries)) entries = data.entries;
+      else if (data && Array.isArray(data.library)) entries = data.library;
+      else if (data && Array.isArray(data.items)) entries = data.items;
+      if (!entries) throw new Error('library shape');
+      renderLibrary(entries);
+    }).catch(function () {
+      libraryMessage('Library unavailable (control offline)');
+    });
+  }
+  libraryBtn.addEventListener('click', function () {
+    var opening = !libraryPanel.classList.contains('open');
+    setLibraryOpen(opening);
+    if (opening) { updateLibraryPanelBounds(); loadLibrary(); }
+    showChrome();
+  });
+  libraryCloseBtn.addEventListener('click', function () {
+    setLibraryOpen(false);
+    showChrome();
+  });
+  // Manual switch to the scanner interface: record the mode override
+  // on the control server, then reload so :8080 serves the scan page
+  // (a manual switch does not count against the auto-reload guard).
+  // Reload on any completed fetch -- only a network failure, where
+  // the override cannot have been recorded, just flashes instead.
+  serveScanBtn.addEventListener('click', function () {
+    fetch(CONTROL + '/serve-mode?mode=scan', { method: 'POST' }).then(function () {
+      location.reload();
+    }).catch(function () { doFlash('guest control offline', 'right'); });
+    showChrome();
+  });
+  window.addEventListener('resize', updateLibraryPanelBounds);
+  window.addEventListener('orientationchange', updateLibraryPanelBounds);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', updateLibraryPanelBounds);
+  }
   document.addEventListener('fullscreenchange', function () {
     stage.classList.toggle('fs', !!document.fullscreenElement);
   });
@@ -564,6 +909,7 @@
 
   load();
   refreshState();
+  loadLibrary();
   showChrome();
   setInterval(refreshState, 3000);
   setInterval(renderClock, 250);
