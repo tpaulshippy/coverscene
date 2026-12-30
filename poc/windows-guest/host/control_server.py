@@ -44,9 +44,32 @@ _BEST = ("[...document.querySelectorAll('video')].sort((a,b)=>{"
          "const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();"
          "return rb.width*rb.height-ra.width*ra.height})[0]")
 
-STATE_EXPR = ("(() => { const v = " + _BEST + ";"
-              " const s = [...document.querySelectorAll('[role=slider]')]"
-              ".find(e => e.getBoundingClientRect().width > 100);"
+# Shared seek-slider finder: mirrors extension findSlider (walk
+# shadow roots; prefer data-qa=progress-bar.seekableRange; width>100).
+# A light-DOM-only probe on Disney+ misses the real slider (it lives
+# under <disney-web-player-ui> shadow DOM) and can match an unrelated
+# slider whose valuemax is a chunk/buffered length -- which made the
+# player-page clock show chunk duration instead of the whole title.
+# Cached on window (element can disconnect at chunk swaps -> refind).
+_FIND_SLIDER_JS = (
+    "const findSlider = () => {"
+    " if (window.__syftSlider && window.__syftSlider.isConnected) return window.__syftSlider;"
+    " const roots = [document]; let fb = null;"
+    " for (let i = 0; i < roots.length; i++) { const r = roots[i];"
+    "  const cands = r.querySelectorAll ? r.querySelectorAll('[role=slider]') : [];"
+    "  for (const el of cands) { const b = el.getBoundingClientRect();"
+    "   if (b.width < 100) continue;"
+    "   if (el.getAttribute('data-qa') === 'progress-bar.seekableRange')"
+    "     { window.__syftSlider = el; return el; }"
+    "   if (!fb) fb = el; }"
+    "  if (r.querySelectorAll) r.querySelectorAll('*').forEach("
+    "    el => { if (el.shadowRoot) roots.push(el.shadowRoot); });"
+    " }"
+    " window.__syftSlider = fb; return fb; };"
+)
+
+STATE_EXPR = ("(() => { const v = " + _BEST + "; " + _FIND_SLIDER_JS +
+              " const s = findSlider();"
               " return JSON.stringify({paused: v ? v.paused : null,"
               " t: v ? v.currentTime : null, dur: v ? v.duration : null,"
               " rate: v ? v.playbackRate : null, url: location.href,"
@@ -1142,8 +1165,7 @@ def _handle_cc(params):
     return 200, {"ok": True, "action": "cc", **_enrich(state)}
 
 
-_SEEK_INFO_EXPR = ("(() => { const s = [...document.querySelectorAll('[role=slider]')]"
-                    ".find(e => e.getBoundingClientRect().width > 100);"
+_SEEK_INFO_EXPR = ("(() => { " + _FIND_SLIDER_JS + " const s = findSlider();"
                     " if (!s) return '{}'; const r = s.getBoundingClientRect();"
                     " return JSON.stringify({x: r.x, y: r.y, w: r.width, h: r.height,"
                     " now: parseFloat(s.getAttribute('aria-valuenow')),"

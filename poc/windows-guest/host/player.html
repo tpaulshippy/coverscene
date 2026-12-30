@@ -206,7 +206,10 @@
     // abs_t junk value with runtime_s null -- keying off abs_t alone
     // sent seeks down the Disney delta path against a bogus clock.
     if (st.episode && st.abs_t != null) return { pos: st.abs_t, dur: st.runtime_s, mode: 'skip' };
-    if (st.pres_now != null) return { pos: st.pres_now, dur: st.pres_max, mode: 'pres' };
+    // pres branch only when the slider max is whole-title scale
+    // (>=10 min): a chunk/buffered-range slider reports a small max
+    // and would show chunk length as the title duration.
+    if (st.pres_now != null && st.pres_max >= 600) return { pos: st.pres_now, dur: st.pres_max, mode: 'pres' };
     return { pos: st.t, dur: st.dur, mode: 'asset' };
   }
   // Pure clock extrapolation: advance a posOf() position by the
