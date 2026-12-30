@@ -36,6 +36,13 @@ that drives the guest <video> element over the CDP tunnel:
   POST /scan?slug=&title=&season=&episode=&url=&service=&profile=
                          (spawn scanner/scan_title.sh; 409 if that
                          slug is already actively scanning)
+  POST /scan-stop?slug=  (stop a slug's scan processes: registry
+                         process group + external ps sweep)
+  POST /scan-restart?slug=
+                         (stop then relaunch a scan from its registry
+                         entry, or a Disney+ scan-state's asset_id)
+  POST /control-restart  (restart this control server in place via
+                         execv on the stored bind/port)
   GET  /serve-mode       ({"ok", "mode": player|scan, "manual",
                           "scan_active"}: which page :8080 shows)
   POST /serve-mode?mode=player|scan
@@ -78,6 +85,7 @@ import asyncio
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -447,6 +455,15 @@ def _library_sort_key(entry):
 _SCAN_ACTIVE_MAX_AGE_S = 900
 _SCAN_DONE_PHASES = ("done", "error")
 _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+# Scans spawned by this server: slug -> {"proc", "url", "service",
+# "profile"}. Entries are pruned lazily (see _scan_proc) once the
+# spawned process exits; scans launched outside the server have no
+# entry (stop sweeps them from ps instead).
+_SCAN_PROCS = {}
+# Bind/port this server was started with (stored by main()); used by
+# POST /control-restart to execv back onto the same address.
+_CONTROL_BIND = "127.0.0.1"
+_CONTROL_PORT = 8081
 
 
 def _scan_runs_dir():
@@ -593,6 +610,192 @@ def _discoverable_scans():
     run or a long traverse gap left behind still surface here so the
     monitor can resume them, while done/error states never do."""
     return _collect_scans(fresh_only=False)
+
+
+def _scan_proc(slug):
+    """Live registry entry for slug, or None. Consulting the registry
+    prunes an entry whose process has exited (poll() is not None);
+    a proc without a poll method (test doubles) is treated as live."""
+    entry = _SCAN_PROCS.get(slug)
+    if entry is None:
+        return None
+    proc = entry.get("proc") if isinstance(entry, dict) else None
+    if proc is None:
+        _SCAN_PROCS.pop(slug, None)
+        return None
+    try:
+        exited = proc.poll() is not None
+    except AttributeError:
+        return entry
+    except Exception:
+        return entry
+    if exited:
+        _SCAN_PROCS.pop(slug, None)
+        return None
+    return entry
+
+
+def _spawn_scan(slug, url, service, profile):
+    """Spawn scanner/scan_title.sh for slug and register it; returns
+    the Popen. No env kwarg: the child inherits this server's env
+    (a user-set SCAN_SECONDS applies, otherwise scan_title.sh's
+    SCAN_SECONDS=0 default runs the play pass to episode end)."""
+    runs_dir = _scan_runs_dir()
+    log_path = runs_dir / f"{slug}-scan.log"
+    args = ["sh", str(_scan_title_path()),
+            "--slug", slug, "--service", service, "--url", url]
+    if profile:
+        args += ["--profile", profile]
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log_fh:
+        proc = subprocess.Popen(args, stdout=log_fh,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    _SCAN_PROCS[slug] = {"proc": proc, "url": url, "service": service,
+                         "profile": profile or ""}
+    return proc
+
+
+def _scan_pids_from_ps(ps_text, slug, self_pid=None):
+    """Pids of a slug's scan processes in `ps -axo pid=,command=`
+    output: live_sample.py / refine_window.py children first, then
+    scan_title.sh shells, pid-sorted within each group. A line
+    matches only when its command carries the slug as the exact
+    value of the process's slug flag (--scan-slug for live_sample,
+    --slug for the others), so a longer slug sharing a prefix does
+    not match. pid 1 and self_pid (default: this process) are
+    excluded. Pure; never raises on odd lines."""
+    if self_pid is None:
+        try:
+            self_pid = os.getpid()
+        except Exception:
+            self_pid = None
+    children = []
+    shells = []
+    seen = set()
+
+    def _flag_matches(cmd, flag):
+        pattern = (re.escape(flag) + r"\s+" + re.escape(slug)
+                   + r"(?:\s|$)")
+        return re.search(pattern, cmd) is not None
+
+    for line in str(ps_text or "").splitlines():
+        m = re.match(r"\s*(\d+)\s+(.*)$", line)
+        if not m:
+            continue
+        try:
+            pid = int(m.group(1))
+        except ValueError:
+            continue
+        cmd = m.group(2)
+        if pid == 1 or pid == self_pid or pid in seen:
+            continue
+        if "live_sample.py" in cmd and _flag_matches(cmd, "--scan-slug"):
+            children.append(pid)
+        elif "refine_window.py" in cmd and _flag_matches(cmd, "--slug"):
+            children.append(pid)
+        elif "scan_title.sh" in cmd and _flag_matches(cmd, "--slug"):
+            shells.append(pid)
+        else:
+            continue
+        seen.add(pid)
+    return sorted(children) + sorted(shells)
+
+
+def _scan_ps_text():
+    """`ps -axo pid=,command=` output, or "" on any failure (macOS
+    has no /proc, so ps is the process table)."""
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,command="],
+            capture_output=True, text=True, timeout=10)
+        return result.stdout or ""
+    except Exception:
+        return ""
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    except Exception:
+        return False
+    return True
+
+
+def _stop_scan_processes(slug):
+    """Stop a slug's scan processes; returns the sorted pids
+    signalled ([] when nothing was running). The registry process
+    (spawned in its own session, so pgid == pid) gets SIGTERM to its
+    process group, up to ~5s to exit, then SIGKILL to the group.
+    External processes (scans launched outside this server) are
+    swept from ps, SIGTERMed children-first, given 3s, then SIGKILLed
+    if they survived. Never raises: ps/signal failures just narrow
+    the result."""
+    signalled = []
+    try:
+        entry = _scan_proc(slug)
+    except Exception:
+        entry = None
+    if entry is not None:
+        proc = entry.get("proc") if isinstance(entry, dict) else None
+        _SCAN_PROCS.pop(slug, None)
+        pid = getattr(proc, "pid", None) if proc is not None else None
+        if isinstance(pid, int) and not isinstance(pid, bool) \
+                and pid > 1:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except Exception:
+                pass
+            else:
+                signalled.append(pid)
+
+                def _exited():
+                    try:
+                        return proc.poll() is not None
+                    except AttributeError:
+                        return not _pid_alive(pid)
+                    except Exception:
+                        return not _pid_alive(pid)
+
+                deadline = time.monotonic() + 5
+                while not _exited() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not _exited():
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+    try:
+        ext_pids = _scan_pids_from_ps(_scan_ps_text(), slug)
+    except Exception:
+        ext_pids = []
+    ext_pids = [p for p in ext_pids if p not in signalled]
+    termed = []
+    for pid in ext_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            continue
+        termed.append(pid)
+    signalled.extend(termed)
+    if termed:
+        deadline = time.monotonic() + 3
+        survivors = [p for p in termed if _pid_alive(p)]
+        while survivors and time.monotonic() < deadline:
+            time.sleep(0.05)
+            survivors = [p for p in survivors if _pid_alive(p)]
+        for pid in survivors:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+    return sorted(set(signalled))
 
 
 # --- Serve mode (:8080 index.html swap) -------------------------------
@@ -2829,26 +3032,81 @@ def _handle_scan_start(params):
         return 400, {"ok": False, "error": "invalid slug"}
     if _scan_is_active_for_slug(slug):
         return 409, {"ok": False, "error": "scan already active for slug"}
-    runs_dir = _scan_runs_dir()
-    log_path = runs_dir / f"{slug}-scan.log"
-    args = ["sh", str(_scan_title_path()),
-            "--slug", slug, "--service", service, "--url", url]
-    if profile:
-        args += ["--profile", profile]
-    # No forced SCAN_SECONDS: the play pass runs to episode end by
-    # default (SCAN_SECONDS=0 in scan_title.sh). If the server process
-    # env has SCAN_SECONDS set by the user, the child inherits it via
-    # Popen's default env=None inheritance.
+    log_path = _scan_runs_dir() / f"{slug}-scan.log"
     try:
-        runs_dir.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "ab") as log_fh:
-            subprocess.Popen(args, stdout=log_fh,
-                             stderr=subprocess.STDOUT,
-                             start_new_session=True)
+        _spawn_scan(slug, url, service, profile)
     except Exception as exc:
         return 502, {"ok": False, "error": repr(exc)}
     return 202, {"ok": True, "slug": slug, "url": url,
                  "service": service, "log": str(log_path)}
+
+
+def _handle_scan_stop(params):
+    slug = str(_param(params, "slug") or "").strip()
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    stopped = _stop_scan_processes(slug)
+    if stopped:
+        return 200, {"ok": True, "slug": slug, "stopped": stopped}
+    return 404, {"ok": False,
+                 "error": "no running scan processes for slug"}
+
+
+def _handle_scan_restart(params):
+    slug = str(_param(params, "slug") or "").strip()
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    # Relaunch args are determined BEFORE stopping: the registry
+    # entry is dropped by _stop_scan_processes.
+    entry = _scan_proc(slug)
+    if entry is not None:
+        url = str(entry.get("url") or "")
+        service = str(entry.get("service") or "")
+        profile = str(entry.get("profile") or "")
+    else:
+        state = _read_scan_state(_scan_state_path(slug))
+        asset_id = state.get("asset_id") if isinstance(state, dict) \
+            else None
+        if isinstance(state, dict) \
+                and state.get("service") in ("disneyplus", "disney") \
+                and isinstance(asset_id, str) and asset_id:
+            url = f"https://www.disneyplus.com/play/{asset_id}"
+            service = "disney"
+            profile = ""
+        else:
+            return 409, {"ok": False,
+                         "error": "cannot restart: scan was not started "
+                                  "by the control server and its URL "
+                                  "cannot be derived (use Stop, then "
+                                  "Start scan)"}
+    _stop_scan_processes(slug)
+    time.sleep(1)
+    try:
+        _spawn_scan(slug, url, service, profile)
+    except Exception as exc:
+        return 502, {"ok": False, "error": repr(exc)}
+    return 202, {"ok": True, "slug": slug, "url": url,
+                 "service": service}
+
+
+def _schedule_control_restart():
+    """Restart this server in place: after a beat (so the 200 reply
+    flushes), execv a fresh interpreter on the stored bind/port.
+    The environment is inherited across execv (CDP_PORT preserved)."""
+
+    def _run():
+        time.sleep(1.5)
+        os.execv(sys.executable,
+                 [sys.executable, os.path.abspath(__file__),
+                  "--bind", _CONTROL_BIND, "--port", str(_CONTROL_PORT)])
+
+    threading.Thread(target=_run, daemon=True,
+                     name="control-restart").start()
+
+
+def _handle_control_restart(params=None):
+    _schedule_control_restart()
+    return 200, {"ok": True, "restarting": True}
 
 
 def _handle_serve_mode_status():
@@ -2872,6 +3130,12 @@ def handle(action, params):
         return _handle_play_asset(params)
     if action == "scan":
         return _handle_scan_start(params)
+    if action == "scan-stop":
+        return _handle_scan_stop(params)
+    if action == "scan-restart":
+        return _handle_scan_restart(params)
+    if action == "control-restart":
+        return _handle_control_restart(params)
     if action == "scan-state":
         return _handle_scan_state(params)
     if action == "scan-active":
@@ -3028,10 +3292,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global _CONTROL_BIND, _CONTROL_PORT
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--bind", required=True, help="address to bind (Tailscale IPv4)")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
+    _CONTROL_BIND = args.bind
+    _CONTROL_PORT = args.port
     # Larger listen backlog than socketserver's default (5): the
     # player polls /state concurrently with action requests, and a
     # burst of simultaneous connects otherwise resets clients

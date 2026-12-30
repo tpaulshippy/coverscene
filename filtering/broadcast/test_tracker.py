@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import signal
 import tempfile
 import time
 import unittest
@@ -1065,6 +1066,146 @@ class TestScanStartEnv(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(body["service"], "peacock")
         self.assertIsNone(self.captured["kwargs"].get("env"))
+
+
+class _FakeScanProc:
+    def __init__(self, pid=424242):
+        self.pid = pid
+        self.exit_code = None
+
+    def poll(self):
+        return self.exit_code
+
+
+class TestScanRegistryAndSpawn(unittest.TestCase):
+    def setUp(self):
+        self._orig_runs_dir = cs._scan_runs_dir
+        self._orig_active = cs._scan_is_active_for_slug
+        self._orig_popen = cs.subprocess.Popen
+        self._orig_procs = dict(cs._SCAN_PROCS)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.runs_dir = Path(self._tmp.name)
+        self.captured = []
+        self.proc = _FakeScanProc()
+        cs._SCAN_PROCS.clear()
+        cs._scan_runs_dir = lambda: self.runs_dir
+        cs._scan_is_active_for_slug = lambda slug: False
+
+        def fake_popen(*args, **kwargs):
+            self.captured.append((args, kwargs))
+            return self.proc
+        cs.subprocess.Popen = fake_popen
+
+    def tearDown(self):
+        cs._scan_runs_dir = self._orig_runs_dir
+        cs._scan_is_active_for_slug = self._orig_active
+        cs.subprocess.Popen = self._orig_popen
+        cs._SCAN_PROCS.clear()
+        cs._SCAN_PROCS.update(self._orig_procs)
+        self._tmp.cleanup()
+
+    def test_scan_start_registers_and_scan_proc_prunes(self):
+        status, body = cs._handle_scan_start(
+            {"slug": ["show-x"], "url": [EP1]})
+        self.assertEqual(status, 202)
+        entry = cs._SCAN_PROCS["show-x"]
+        self.assertIs(entry["proc"], self.proc)
+        self.assertEqual(entry["url"], EP1)
+        self.assertEqual(entry["service"], "disney")
+        self.assertEqual(entry["profile"], "")
+        self.assertIs(cs._scan_proc("show-x"), entry)
+        self.proc.exit_code = 0
+        self.assertIsNone(cs._scan_proc("show-x"))
+        self.assertNotIn("show-x", cs._SCAN_PROCS)
+
+    def test_spawn_scan_argv_session_no_env_profile(self):
+        proc = cs._spawn_scan("show-y", EP1, "disney", "prof1")
+        self.assertIs(proc, self.proc)
+        (args, kwargs), = self.captured
+        argv = args[0]
+        self.assertEqual(argv[0], "sh")
+        self.assertTrue(argv[1].endswith("scan_title.sh"))
+        self.assertEqual(argv[2:], ["--slug", "show-y",
+                                    "--service", "disney",
+                                    "--url", EP1,
+                                    "--profile", "prof1"])
+        self.assertTrue(kwargs["start_new_session"])
+        self.assertNotIn("env", kwargs)
+        self.assertTrue(
+            getattr(kwargs["stdout"], "name", "").endswith(
+                "show-y-scan.log"))
+        self.assertEqual(cs._SCAN_PROCS["show-y"]["profile"], "prof1")
+
+    def test_spawn_scan_no_profile_arg_when_unset(self):
+        cs._spawn_scan("show-z", PEACOCK_URL, "peacock", "")
+        (args, kwargs), = self.captured
+        self.assertNotIn("--profile", args[0])
+        self.assertEqual(args[0][2:], ["--slug", "show-z",
+                                       "--service", "peacock",
+                                       "--url", PEACOCK_URL])
+        self.assertNotIn("env", kwargs)
+
+
+class TestScanPidsFromPs(unittest.TestCase):
+    PS_TEXT = "\n".join([
+        "  4241 sh /x/scanner/scan_title.sh --slug myshow --service disney --url https://example.invalid/play/x",
+        "    1 sh /x/scanner/scan_title.sh --slug myshow",
+        "  4242 python3 /x/scanner/live_sample.py --scan-state /x/myshow.scan-state.json --scan-phase localize --scan-slug myshow --url https://example.invalid",
+        "  9999 python3 /x/broadcast/control_server.py --bind 100.0.0.1 --port 8081",
+        "  7777 python3 /x/scanner/live_sample.py --scan-slug myshow",
+        "  4243 python3 /x/scanner/refine_window.py --slug myshow --attach --seek-start 10",
+        "  5001 python3 /x/scanner/live_sample.py --scan-slug othershow",
+        "  5002 sh /x/scanner/scan_title.sh --slug myshow-2 --service disney",
+        "  5003 python3 /x/scanner/refine_window.py --slug othershow",
+        "  5004 python3 /x/other.py --slug myshow",
+        "garbage line without a pid",
+        "",
+    ])
+
+    def test_matches_children_first_excluding_self_and_pid1(self):
+        # self_pid=7777 drops the extra live_sample line; pid 1 and
+        # the control server line never match; myshow-2 (prefix) and
+        # other slugs do not match. Children (live_sample/refine)
+        # sort before the scan_title shell despite input order.
+        pids = cs._scan_pids_from_ps(self.PS_TEXT, "myshow",
+                                     self_pid=7777)
+        self.assertEqual(pids, [4242, 4243, 4241])
+
+    def test_default_self_exclusion_and_empty(self):
+        self.assertEqual(cs._scan_pids_from_ps("", "myshow"), [])
+        pids = cs._scan_pids_from_ps(self.PS_TEXT, "othershow",
+                                     self_pid=7777)
+        self.assertEqual(pids, [5001, 5003])
+
+
+class TestStopScanProcessesRegistry(unittest.TestCase):
+    def setUp(self):
+        self._orig_procs = dict(cs._SCAN_PROCS)
+        self._orig_ps_text = cs._scan_ps_text
+        self._orig_killpg = cs.os.killpg
+        cs._SCAN_PROCS.clear()
+        cs._scan_ps_text = lambda: ""
+
+    def tearDown(self):
+        cs._scan_ps_text = self._orig_ps_text
+        cs.os.killpg = self._orig_killpg
+        cs._SCAN_PROCS.clear()
+        cs._SCAN_PROCS.update(self._orig_procs)
+
+    def test_registry_killpg_term_and_entry_removed(self):
+        proc = _FakeScanProc(pid=4242)
+        cs._SCAN_PROCS["myshow"] = {
+            "proc": proc, "url": EP1, "service": "disney", "profile": ""}
+        calls = []
+
+        def fake_killpg(pgid, sig):
+            calls.append((pgid, sig))
+            proc.exit_code = 0
+        cs.os.killpg = fake_killpg
+        stopped = cs._stop_scan_processes("myshow")
+        self.assertEqual(stopped, [4242])
+        self.assertEqual(calls, [(4242, signal.SIGTERM)])
+        self.assertNotIn("myshow", cs._SCAN_PROCS)
 
 
 class TestServeTransition(unittest.TestCase):

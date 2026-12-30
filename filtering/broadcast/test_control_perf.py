@@ -1068,6 +1068,194 @@ class ControlPerfTestBase(unittest.TestCase):
             finally:
                 cs._scan_monitor_path = orig_path
 
+    def test_scan_stop_validation_notfound_and_stopped(self):
+        orig_stop = cs._stop_scan_processes
+        calls = []
+
+        def fake_stop(slug):
+            calls.append(slug)
+            return []
+        cs._stop_scan_processes = fake_stop
+        try:
+            bad = self._request("/scan-stop?slug=Bad%20Slug!",
+                                method="POST")
+            self.assertEqual(bad["status"], 400)
+            self.assertFalse(bad["body"]["ok"])
+            self.assertEqual(bad["body"]["error"], "invalid slug")
+            self.assertEqual(calls, [])
+            missing = self._request("/scan-stop", method="POST")
+            self.assertEqual(missing["status"], 400)
+            self.assertEqual(calls, [])
+
+            none_ran = self._request("/scan-stop?slug=stop-show",
+                                     method="POST")
+            self.assertEqual(none_ran["status"], 404)
+            self.assertFalse(none_ran["body"]["ok"])
+            self.assertEqual(
+                none_ran["body"]["error"],
+                "no running scan processes for slug")
+            self.assertEqual(calls, ["stop-show"])
+
+            cs._stop_scan_processes = lambda slug: [4242, 4243]
+            ok = self._request("/scan-stop?slug=stop-show",
+                               method="POST")
+            self.assertEqual(ok["status"], 200)
+            self.assertTrue(ok["body"]["ok"])
+            self.assertEqual(ok["body"]["slug"], "stop-show")
+            self.assertEqual(ok["body"]["stopped"], [4242, 4243])
+        finally:
+            cs._stop_scan_processes = orig_stop
+
+    def test_scan_restart_registry_entry_path(self):
+        orig_stop = cs._stop_scan_processes
+        orig_spawn = cs._spawn_scan
+        stopped_calls = []
+        spawn_calls = []
+
+        class FakeProc:
+            pid = 4242
+
+            def poll(self):
+                return None
+
+        def fake_stop(slug):
+            stopped_calls.append(slug)
+            cs._SCAN_PROCS.pop(slug, None)
+            return [4242]
+
+        def fake_spawn(slug, url, service, profile):
+            spawn_calls.append((slug, url, service, profile))
+            return object()
+        cs._SCAN_PROCS["restart-show"] = {
+            "proc": FakeProc(), "url": PEACOCK_URL,
+            "service": "peacock", "profile": "prof1"}
+        cs._stop_scan_processes = fake_stop
+        cs._spawn_scan = fake_spawn
+        try:
+            bad = self._request("/scan-restart?slug=Bad%20Slug!",
+                                method="POST")
+            self.assertEqual(bad["status"], 400)
+            self.assertEqual(stopped_calls, [])
+            self.assertEqual(spawn_calls, [])
+
+            r = self._request("/scan-restart?slug=restart-show",
+                              method="POST")
+            self.assertEqual(r["status"], 202)
+            self.assertTrue(r["body"]["ok"])
+            self.assertEqual(r["body"]["slug"], "restart-show")
+            self.assertEqual(r["body"]["url"], PEACOCK_URL)
+            self.assertEqual(r["body"]["service"], "peacock")
+            self.assertEqual(stopped_calls, ["restart-show"])
+            self.assertEqual(
+                spawn_calls,
+                [("restart-show", PEACOCK_URL, "peacock", "prof1")])
+        finally:
+            cs._stop_scan_processes = orig_stop
+            cs._spawn_scan = orig_spawn
+            cs._SCAN_PROCS.pop("restart-show", None)
+
+    def test_scan_restart_disney_state_derived_path(self):
+        orig_runs = cs._scan_runs_dir
+        orig_stop = cs._stop_scan_processes
+        orig_spawn = cs._spawn_scan
+        stopped_calls = []
+        spawn_calls = []
+
+        def fake_stop(slug):
+            stopped_calls.append(slug)
+            return []
+
+        def fake_spawn(slug, url, service, profile):
+            spawn_calls.append((slug, url, service, profile))
+            return object()
+        cs._stop_scan_processes = fake_stop
+        cs._spawn_scan = fake_spawn
+        cs._SCAN_PROCS.pop("restart-disney", None)
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            try:
+                (Path(td) / "restart-disney.scan-state.json").write_text(
+                    json.dumps({"service": "disneyplus",
+                                "asset_id": EP1_UUID,
+                                "phase": "running"}))
+                r = self._request("/scan-restart?slug=restart-disney",
+                                  method="POST")
+                self.assertEqual(r["status"], 202)
+                self.assertTrue(r["body"]["ok"])
+                expected_url = (
+                    f"https://www.disneyplus.com/play/{EP1_UUID}")
+                self.assertEqual(r["body"]["url"], expected_url)
+                self.assertEqual(r["body"]["service"], "disney")
+                self.assertEqual(stopped_calls, ["restart-disney"])
+                self.assertEqual(
+                    spawn_calls,
+                    [("restart-disney", expected_url, "disney", "")])
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs._stop_scan_processes = orig_stop
+                cs._spawn_scan = orig_spawn
+                cs._SCAN_PROCS.pop("restart-disney", None)
+
+    def test_scan_restart_no_registry_no_state_409(self):
+        orig_runs = cs._scan_runs_dir
+        orig_stop = cs._stop_scan_processes
+        orig_spawn = cs._spawn_scan
+        stopped_calls = []
+        spawn_calls = []
+
+        def fake_stop(slug):
+            stopped_calls.append(slug)
+            return []
+
+        def fake_spawn(slug, url, service, profile):
+            spawn_calls.append((slug, url, service, profile))
+            return object()
+        cs._stop_scan_processes = fake_stop
+        cs._spawn_scan = fake_spawn
+        cs._SCAN_PROCS.pop("restart-none", None)
+        cs._SCAN_PROCS.pop("restart-peacock", None)
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            try:
+                r = self._request("/scan-restart?slug=restart-none",
+                                  method="POST")
+                self.assertEqual(r["status"], 409)
+                self.assertFalse(r["body"]["ok"])
+                self.assertEqual(
+                    r["body"]["error"],
+                    "cannot restart: scan was not started by the "
+                    "control server and its URL cannot be derived "
+                    "(use Stop, then Start scan)")
+                # A non-Disney state cannot derive a URL either.
+                (Path(td) / "restart-peacock.scan-state.json").write_text(
+                    json.dumps({"service": "peacock",
+                                "asset_id": PEACOCK_UUID,
+                                "phase": "running"}))
+                r2 = self._request("/scan-restart?slug=restart-peacock",
+                                   method="POST")
+                self.assertEqual(r2["status"], 409)
+                self.assertEqual(stopped_calls, [])
+                self.assertEqual(spawn_calls, [])
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs._stop_scan_processes = orig_stop
+                cs._spawn_scan = orig_spawn
+                cs._SCAN_PROCS.pop("restart-none", None)
+                cs._SCAN_PROCS.pop("restart-peacock", None)
+
+    def test_control_restart_schedules_once(self):
+        orig_schedule = cs._schedule_control_restart
+        calls = []
+        cs._schedule_control_restart = lambda: calls.append(1)
+        try:
+            r = self._request("/control-restart", method="POST")
+            self.assertEqual(r["status"], 200)
+            self.assertTrue(r["body"]["ok"])
+            self.assertTrue(r["body"]["restarting"])
+            self.assertEqual(calls, [1])
+        finally:
+            cs._schedule_control_restart = orig_schedule
+
 
     # -- (h) serve-mode ---------------------------------------------------
     def test_serve_mode_get_post_copies_and_manual(self):

@@ -59,6 +59,15 @@
   #initMsg { min-height: 20px; font-size: 14px; color: #d7d7de;
              line-height: 1.45; }
   #initMsg.err { color: #ff9d97; }
+  /* Operator controls (bottom panel): routine kicks/restarts an
+     operator should not need an agent session for. */
+  .op-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  button.danger { border-color: #ff453a; color: #ff9d97;
+                  background: rgba(255, 69, 58, .12); }
+  button.danger:hover { background: rgba(255, 69, 58, .22); }
+  #opMsg { min-height: 20px; font-size: 14px; color: #d7d7de;
+           line-height: 1.45; margin-top: 12px; }
+  #opMsg.err { color: #ff9d97; }
   .kv { display: flex; gap: 10px; align-items: baseline; padding: 5px 0;
         font-size: 15px; }
   .kv .k { flex: 0 0 128px; color: #b9b9c2; font-size: 13px;
@@ -335,6 +344,30 @@
     <div id="foundEmpty" class="empty">Nothing flagged yet.</div>
     <div id="foundList"></div>
   </section>
+
+  <section class="panel" aria-labelledby="opHead">
+    <h2 id="opHead">Operator controls</h2>
+    <p class="sub">Restart or kick things without an agent session.
+      Stop and Restart scan act on the monitored slug
+      (<span id="opSlug">—</span>). Seek uses presentation time.</p>
+    <div class="op-row">
+      <button id="opRefreshBtn" type="button">Refresh status</button>
+      <button id="opPauseBtn" type="button">Pause player</button>
+      <button id="opPlayBtn" type="button">Resume player</button>
+      <button id="opStopBtn" class="danger" type="button" disabled>Stop scan</button>
+      <button id="opRestartScanBtn" class="danger" type="button" disabled>Restart scan</button>
+      <button id="opRestartControlBtn" class="danger" type="button">Restart control server</button>
+    </div>
+    <div class="form-row" style="margin-bottom:0">
+      <div class="field grow">
+        <label for="opSeekInput">Seek (presentation time)</label>
+        <input id="opSeekInput" type="text" autocomplete="off"
+               placeholder="Seek to mm:ss or seconds">
+      </div>
+      <button id="opSeekBtn" type="button">Go</button>
+    </div>
+    <div id="opMsg" aria-live="polite"></div>
+  </section>
 </main>
 <script>
   var CONTROL = 'http://' + location.hostname + ':8081';
@@ -374,6 +407,16 @@
   var safeFramePlaceholderEl = document.getElementById('safeFramePlaceholder');
   var safeFrameChipEl = document.getElementById('safeFrameChip');
   var safeFrameMetaEl = document.getElementById('safeFrameMeta');
+  var opMsgEl = document.getElementById('opMsg');
+  var opSlugEl = document.getElementById('opSlug');
+  var opRefreshBtn = document.getElementById('opRefreshBtn');
+  var opPauseBtn = document.getElementById('opPauseBtn');
+  var opPlayBtn = document.getElementById('opPlayBtn');
+  var opStopBtn = document.getElementById('opStopBtn');
+  var opRestartScanBtn = document.getElementById('opRestartScanBtn');
+  var opRestartControlBtn = document.getElementById('opRestartControlBtn');
+  var opSeekInput = document.getElementById('opSeekInput');
+  var opSeekBtn = document.getElementById('opSeekBtn');
 
   var catalogueEpisodes = [];
   var scanInFlight = false;
@@ -437,6 +480,7 @@
     storeSlug(slug);
     if (changed) { clearSafeFrame(); lastSeenSlug = slug; }
     currentSlugEl.textContent = slug || '—';
+    updateOpControls();
   }
 
   function setControlStatus(online) {
@@ -1138,6 +1182,7 @@
     var slug = currentSlug();
     if (slug !== lastSeenSlug) { renderStepper(null); clearSafeFrame(); lastSeenSlug = slug; }
     currentSlugEl.textContent = slug || '—';
+    updateOpControls();
     if (scanInFlight || activeInFlight) return;
     if (!slug) {
       scanPhaseEl.textContent = 'No scan running — start one above and it will appear here automatically.';
@@ -1170,7 +1215,152 @@
             function () { scanInFlight = false; });
   }
 
+  // ---- Operator controls (bottom panel) -------------------------------
+  // Routine kicks/restarts that used to need an agent session. All
+  // actions POST to the control server (same origin pattern as the
+  // polls) and report into the shared #opMsg line.
+  function opStamp() { return formatHMS(Date.now()); }
+  function setOpMsg(text, isError) {
+    opMsgEl.textContent = text || '';
+    opMsgEl.className = isError ? 'err' : '';
+  }
+  function updateOpControls() {
+    var slug = currentSlug();
+    opStopBtn.disabled = !slug;
+    opRestartScanBtn.disabled = !slug;
+    opSlugEl.textContent = slug || '—';
+  }
+  function opPost(path) {
+    return fetch(CONTROL + path, { method: 'POST' }).then(function (r) {
+      var status = r.status;
+      return r.text().then(function (t) {
+        var data = null;
+        try { data = JSON.parse(t); } catch (e) { data = null; }
+        return { ok: r.ok, status: status, data: data, text: t };
+      });
+    });
+  }
+  function opErrText(res) {
+    if (res.data && (res.data.error || res.data.detail || res.data.message)) {
+      return ': ' + (res.data.error || res.data.detail || res.data.message);
+    }
+    var t = String(res.text || '').trim();
+    return t ? ': ' + t : '';
+  }
+  function opUnreachable() {
+    setOpMsg('Control unreachable — is it running?', true);
+  }
+  opRefreshBtn.addEventListener('click', function () {
+    pollScanState();
+    pollState();
+    setOpMsg('Refreshed ' + opStamp());
+  });
+  function doPausePlay(path, pendingLabel, doneLabel, failLabel) {
+    setOpMsg(pendingLabel);
+    opPost(path).then(function (res) {
+      if (res.ok) {
+        setOpMsg(doneLabel + ' · ' + opStamp());
+        pollState();
+      } else {
+        setOpMsg(failLabel + ' failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  }
+  opPauseBtn.addEventListener('click', function () {
+    doPausePlay('/pause', 'Pausing player…', 'Player paused', 'Pause player');
+  });
+  opPlayBtn.addEventListener('click', function () {
+    doPausePlay('/play', 'Resuming player…', 'Player resumed', 'Resume player');
+  });
+  // Seek target: plain integer = presentation seconds; mm:ss or
+  // h:mm:ss converted. Anything else is invalid (no request sent).
+  function parseSeekSecs(text) {
+    var s = String(text || '').trim();
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    var parts = s.split(':');
+    var nums = [];
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      if (!/^\d+$/.test(parts[i])) return null;
+      nums.push(parseInt(parts[i], 10));
+    }
+    if (parts.length === 2) {
+      if (nums[1] >= 60) return null;
+      return nums[0] * 60 + nums[1];
+    }
+    if (parts.length === 3) {
+      if (nums[1] >= 60 || nums[2] >= 60) return null;
+      return nums[0] * 3600 + nums[1] * 60 + nums[2];
+    }
+    return null;
+  }
+  function doSeek() {
+    var secs = parseSeekSecs(opSeekInput.value);
+    if (secs === null) {
+      setOpMsg('Seek needs seconds or mm:ss (presentation time) — e.g. 1253 or 20:53.', true);
+      return;
+    }
+    setOpMsg('Seeking to ' + fmtClock(secs) + '…');
+    opPost('/seek?pres=' + secs).then(function (res) {
+      if (res.ok) {
+        setOpMsg('Seeked to ' + fmtClock(secs) + ' · ' + opStamp());
+        pollState();
+      } else {
+        setOpMsg('Seek failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  }
+  opSeekBtn.addEventListener('click', doSeek);
+  opSeekInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') doSeek();
+  });
+  opStopBtn.addEventListener('click', function () {
+    var slug = currentSlug();
+    if (!slug) return;
+    if (!confirm('Stop the running scan for slug ' + slug + '?')) return;
+    setOpMsg('Stopping scan ' + slug + '…');
+    opPost('/scan-stop?slug=' + encodeURIComponent(slug)).then(function (res) {
+      if (res.ok) {
+        var n = (res.data && Array.isArray(res.data.stopped)) ? res.data.stopped.length : 0;
+        setOpMsg('Stopped scan ' + slug +
+          (n ? ' — stopped ' + n + (n === 1 ? ' process' : ' processes') : '') +
+          ' · ' + opStamp());
+        pollScanState();
+      } else {
+        setOpMsg('Stop scan failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  });
+  opRestartScanBtn.addEventListener('click', function () {
+    var slug = currentSlug();
+    if (!slug) return;
+    if (!confirm('Restart scan ' + slug + '? It relaunches the scan from the episode start. Previously recorded frames are kept (records append); current sampler progress is lost.')) return;
+    setOpMsg('Restarting scan ' + slug + '…');
+    opPost('/scan-restart?slug=' + encodeURIComponent(slug)).then(function (res) {
+      if (res.ok) {
+        setOpMsg('Restarting scan ' + slug + '…');
+        pollScanState();
+      } else {
+        setOpMsg('Restart scan failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  });
+  opRestartControlBtn.addEventListener('click', function () {
+    if (!confirm('Restart the control server? This page will briefly show offline, then reconnect.')) return;
+    setOpMsg('Control restarting… page will reconnect');
+    opPost('/control-restart').then(function (res) {
+      if (!res.ok) {
+        setOpMsg('Control restart failed (' + res.status + ')' + opErrText(res), true);
+      }
+      // ok: message already says restarting; polls resume on their own.
+    }).catch(function () {
+      // Expected: the server goes away mid-request. Not an error.
+      setOpMsg('Control restarting… page will reconnect');
+    });
+  });
+
   currentSlugEl.textContent = currentSlug() || '—';
+  updateOpControls();
   pollScanState();
   pollState();
   setInterval(pollScanState, 2000);
