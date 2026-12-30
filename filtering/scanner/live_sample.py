@@ -46,7 +46,10 @@ Two modes:
 * ``play`` (default): the original behaviour -- tick while the video
   plays, optionally sped up with ``--rate``. ``--interval`` is wall-clock
   seconds between ticks, so content-time spacing between samples is
-  approximately ``interval * rate``.
+  approximately ``interval * rate``. Play mode runs until the
+  presentation (episode) ends -- :func:`episode_end_reached` on the
+  seek-slider pres fields, with a sustained-ended fallback -- unless
+  an optional ``--seconds`` wall-clock cap is set.
 * ``step``: pause the player and step ``currentTime`` forward by
   ``--step-s`` content seconds per sample (see below).
 
@@ -140,10 +143,41 @@ STATE_EXPR = """(() => { const vids = [...document.querySelectorAll('video')];
   let v = null, best = -1;
   for (const c of vids) { const r = c.getBoundingClientRect();
     const a = r.width * r.height; if (a > best) { best = a; v = c; } }
+  let pres_now = null, pres_max = null;
+  try {
+    let s = (window.__syftSlider && window.__syftSlider.isConnected)
+      ? window.__syftSlider : null;
+    if (!s) {
+      const roots = [document]; let fb = null; let fbBig = null;
+      for (let i = 0; i < roots.length && !s; i++) {
+        const r = roots[i];
+        const cands = r.querySelectorAll
+          ? r.querySelectorAll('[role=slider]') : [];
+        for (const el of cands) {
+          if (el.getAttribute('data-qa') === 'progress-bar.seekableRange') {
+            s = el; window.__syftSlider = el; break;
+          }
+          if (!fb && el.getBoundingClientRect().width >= 100) fb = el;
+          if (!fbBig && parseFloat(el.getAttribute('aria-valuemax')) >= 600)
+            fbBig = el;
+        }
+        if (r.querySelectorAll) r.querySelectorAll('*').forEach(
+          el => { if (el.shadowRoot) roots.push(el.shadowRoot); });
+      }
+      if (!s) s = fb || fbBig;
+    }
+    if (s) {
+      const n = parseFloat(s.getAttribute('aria-valuenow'));
+      const m = parseFloat(s.getAttribute('aria-valuemax'));
+      pres_now = Number.isFinite(n) ? n : null;
+      pres_max = Number.isFinite(m) ? m : null;
+    }
+  } catch (e) { pres_now = null; pres_max = null; }
   return JSON.stringify({t: v && v.currentTime, dur: v && v.duration,
     paused: v && v.paused, ended: v && v.ended,
+    pres_now: pres_now, pres_max: pres_max,
     tab_visible: document.visibilityState === 'visible',
-    title: document.title});
+    title: document.title, url: location.href});
 })()"""
 
 
@@ -504,6 +538,70 @@ def ended_action(t, dur, ended) -> str:
     return "stop"
 
 
+def episode_end_reached(state) -> bool:
+    """Pure play-mode decision: has the *presentation* reached its end?
+
+    True only on presentation-end evidence: ``pres_now`` and
+    ``pres_max`` (the seek slider's aria-valuenow/valuemax, see
+    STATE_EXPR) are both finite numbers (via :func:`_finite_number`,
+    which rejects bool/non-numeric/non-finite), ``pres_max`` > 0, and
+    ``pres_now >= pres_max - 5``. ``pres_now`` is a stepwise floor --
+    at true episode end it equals ``pres_max``. Chunk ends have
+    ``pres_now << pres_max`` -> False. Missing/invalid slider fields
+    -> False; the play loop's sustained-ended fallback handles those.
+    """
+    if not isinstance(state, dict):
+        return False
+    pres_now = _finite_number(state.get("pres_now"))
+    pres_max = _finite_number(state.get("pres_max"))
+    if pres_now is None or pres_max is None or pres_max <= 0:
+        return False
+    return pres_now >= pres_max - 5
+
+
+def _asset_uuid_from_url(url) -> str | None:
+    """First 36-char UUID in ``url`` (e.g. /play/<uuid>), lowercased.
+
+    Returns None when absent or ``url`` is not a string."""
+    if not isinstance(url, str):
+        return None
+    match = re.search(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        url, re.I)
+    return match.group(0).lower() if match else None
+
+
+def episode_transition(prev_url, url, prev_pres_now, pres_now,
+                       pres_max) -> bool:
+    """Pure play-mode decision: has the player moved to a *different*
+    asset (next-episode autoplay)?
+
+    True iff either:
+
+    * both urls carry an asset UUID (:func:`_asset_uuid_from_url`)
+      and they differ; or
+    * pres-reset: ``prev_pres_now``/``pres_now``/``pres_max`` are all
+      finite (via :func:`_finite_number`), ``prev_pres_now`` was near
+      the previous presentation's end (``>= pres_max - 300``), and
+      ``pres_now`` has reset to the start (``< 300``).
+
+    Otherwise False. Non-string/None urls and bool/non-finite pres
+    values are handled safely (the uuid rule needs both urls to carry
+    a UUID, so a first tick with ``prev_url=None`` is False).
+    """
+    prev_uuid = _asset_uuid_from_url(prev_url)
+    cur_uuid = _asset_uuid_from_url(url)
+    if prev_uuid is not None and cur_uuid is not None \
+            and prev_uuid != cur_uuid:
+        return True
+    prev_f = _finite_number(prev_pres_now)
+    now_f = _finite_number(pres_now)
+    max_f = _finite_number(pres_max)
+    if prev_f is None or now_f is None or max_f is None:
+        return False
+    return prev_f >= max_f - 300 and now_f < 300
+
+
 # Ad-text patterns ported exactly from AD_TEXT_RE in
 # filtering/filter-extension/core.js detectAd() (Peacock "Ad 1 of 2" /
 # "your video will resume", Disney+/Hulu SSAI "Ad 1/3 · 0:15",
@@ -622,6 +720,40 @@ class ChunkAdTracker:
         return self._provisional_ad()
 
 
+class PresOffsetTracker:
+    """Presentation-clock offset anchor for scan-state display times.
+
+    ``t`` is chunk-local (record ``t`` semantics and the final report
+    stay chunk-based -- see :func:`content_time`); the seek slider's
+    ``pres_now`` (STATE_EXPR) is the presentation clock the monitor
+    shows. Feeding each tick ``(t, pres_now)`` anchors
+    ``offset = pres_now - t`` whenever both are finite (pres_now is a
+    stepwise floor lagging actual presentation by ~1-3s) and carries
+    that offset across ticks with a missing/invalid pres_now. A t
+    drop >25s (chunk boundary, same threshold as
+    :class:`ChunkAdTracker`) resets the offset; a pres_now present on
+    that same tick re-anchors immediately. A small within-chunk
+    backward seek (drop <=25s) keeps the offset. A non-finite ``t``
+    returns None with no state change.
+    """
+
+    def __init__(self):
+        self.offset = None  # pres_now - t at anchor
+        self.last_t = None
+
+    def update(self, t, pres_now) -> float | None:
+        t_f = _finite_number(t)
+        if t_f is None:
+            return None
+        if self.last_t is not None and t_f < self.last_t - 25:
+            self.offset = None  # chunk boundary
+        pn = _finite_number(pres_now)
+        if pn is not None:
+            self.offset = pn - t_f
+        self.last_t = t_f
+        return round(t_f + self.offset, 3) if self.offset is not None else None
+
+
 def _budget_elapsed(now, start_wall, excluded_s) -> float:
     """Active sampling elapsed seconds for the --seconds budget:
     wall elapsed minus ad-skipped time (ad ticks must not burn the
@@ -633,10 +765,11 @@ def _budget_elapsed(now, start_wall, excluded_s) -> float:
 
 def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
                  step_target=None, chunk_roll=False, safety=None,
-                 safety_error=None) -> dict:
+                 safety_error=None, pres_t=None) -> dict:
     """One JSONL record. Play-mode keys are exactly the original ones plus
-    ``shot``, ``vlm``, ``categories``, ``mode``, ``safety`` and
-    ``safety_error``; step mode adds
+    ``shot``, ``vlm``, ``categories``, ``mode``, ``safety``,
+    ``safety_error`` and ``pres_t`` (presentation-clock estimate for
+    scan-state display; ``t`` stays chunk-local); step mode adds
     ``step_target``/``seek_drift`` on top of those, and ``chunk_roll``
     (only ever True, only in step mode) on the first record after a
     successful chunk rollover -- the key is absent otherwise. ``safety``
@@ -647,6 +780,7 @@ def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
     if isinstance(vlm_result, dict):
         cats = vlm_result.get("categories")
         categories = cats if isinstance(cats, dict) else None
+    pres_f = _finite_number(pres_t)
     record = {
         "t": round(float(t), 3),
         # Segment duration at sample time: on Disney+ ad pods play as
@@ -660,6 +794,11 @@ def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
         # stamp it: those samples' meaning is suspect post-hoc).
         # None when the STATE snapshot carried no visibility field.
         "tab_visible": state.get("tab_visible"),
+        # Presentation-clock estimate (chunk t + pres offset, see
+        # PresOffsetTracker); always present, None when unanchored.
+        # Scan-state display times only -- "t" above stays chunk-local
+        # and the final report path is unchanged.
+        "pres_t": round(pres_f, 3) if pres_f is not None else None,
         "classifier": result["score"],
         "safety": safety_scores,
         "safety_error": safety_error or normalized_safety_error or None,
@@ -709,6 +848,14 @@ def _iso(value):
     return str(value)
 
 
+def _record_pres_t(record) -> float | None:
+    """Finite presentation-clock estimate from a record's ``pres_t``,
+    else None (records predating pres_t, or unanchored ticks)."""
+    if not isinstance(record, dict):
+        return None
+    return _finite_number(record.get("pres_t"))
+
+
 def _description_from_record(record):
     """Sticky-description dict from one record's VLM result, or None.
 
@@ -728,9 +875,11 @@ def _description_from_record(record):
     cats = vlm.get("categories")
     if cats is None:
         cats = record.get("categories")
+    pres_t = _record_pres_t(record)
     return {
         "text": str(text),
-        "at_t": _finite_number(record.get("t")),
+        # Presentation-true display time when anchored; chunk t else.
+        "at_t": pres_t if pres_t is not None else _finite_number(record.get("t")),
         "updated_at": None,
         "categories": cats,
         "confidence": vlm.get("confidence"),
@@ -783,6 +932,7 @@ def _normalize_frame_holder(holder) -> dict | None:
         "verdict": "safe",
         "data_uri": uri,
         "at_t": _finite_number(holder.get("at_t")),
+        "chunk_t": _finite_number(holder.get("chunk_t")),
         "updated_at": updated if isinstance(updated, str) else None,
         "categories": dict(categories) if isinstance(categories, dict) else None,
         "confidence": confidence if _finite_number(confidence) is not None else None,
@@ -910,8 +1060,12 @@ class SafeFrameHolder:
         with self._lock:
             return dict(self._holder) if self._holder is not None else None
 
-    def publish(self, image, vlm_result, at_t) -> bool:
-        """Store ``image`` as the safe frame iff the verdict is clean."""
+    def publish(self, image, vlm_result, at_t, chunk_t=None) -> bool:
+        """Store ``image`` as the safe frame iff the verdict is clean.
+
+        ``at_t`` is the display time (presentation when anchored);
+        ``chunk_t`` optionally carries the raw chunk-local t alongside
+        it (stored finite-or-None as ``chunk_t``)."""
         if not is_clean_vlm_verdict(vlm_result):
             return False
         try:
@@ -926,6 +1080,7 @@ class SafeFrameHolder:
             "verdict": "safe",
             "data_uri": uri,
             "at_t": _finite_number(at_t),
+            "chunk_t": _finite_number(chunk_t),
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "categories": dict(categories) if isinstance(categories, dict) else None,
             "confidence": confidence if _finite_number(confidence) is not None else None,
@@ -973,8 +1128,12 @@ class VLMDescriptionHolder:
         with self._lock:
             self._holder = desc
 
-    def dispatch(self, verifier, image, at_t, on_result) -> bool:
-        """Start an async audit classify; False when one is in flight."""
+    def dispatch(self, verifier, image, at_t, on_result, chunk_t=None) -> bool:
+        """Start an async audit classify; False when one is in flight.
+
+        ``at_t`` is the display time (presentation when anchored);
+        ``chunk_t`` optionally carries the raw chunk-local t through
+        to the safe-frame publish on completion."""
         with self._lock:
             if self._in_flight:
                 return False
@@ -985,14 +1144,14 @@ class VLMDescriptionHolder:
             copied = image
         thread = threading.Thread(
             target=self._worker,
-            args=(verifier, copied, at_t, on_result),
+            args=(verifier, copied, at_t, on_result, chunk_t),
             daemon=True,
         )
         self.thread = thread
         thread.start()
         return True
 
-    def _worker(self, verifier, image, at_t, on_result):
+    def _worker(self, verifier, image, at_t, on_result, chunk_t=None):
         try:
             try:
                 result = verifier.classify(image)
@@ -1000,7 +1159,8 @@ class VLMDescriptionHolder:
                 result = None
             if self._frame_holder is not None:
                 try:
-                    self._frame_holder.publish(image, result, at_t)
+                    self._frame_holder.publish(
+                        image, result, at_t, chunk_t=chunk_t)
                 except Exception:
                     pass
             on_result(result, at_t)
@@ -1083,15 +1243,29 @@ def _found_and_flagged_from_records(records, asset_id):
     confirmed intervals only (legacy); flagged merges confirmed
     (tier "confirmed") and review (tier "review", with reason) spans
     sorted by start. Both enriched like _enrich_interval."""
-    built = build_intervals(records, asset_id or "")
-    found = [_enrich_interval(iv, records) for iv in built["intervals"]]
+    # Display copies on the presentation clock: t := pres_t where
+    # anchored (record "t" itself stays chunk-local; the final report
+    # path is authoritative). _enrich_interval uses t only for
+    # in-span filtering, so it stays consistent over the copies.
+    display_records = []
+    for record in records or []:
+        if not isinstance(record, dict):
+            display_records.append(record)
+            continue
+        copy = dict(record)
+        pres_t = _record_pres_t(copy)
+        if pres_t is not None:
+            copy["t"] = pres_t
+        display_records.append(copy)
+    built = build_intervals(display_records, asset_id or "")
+    found = [_enrich_interval(iv, display_records) for iv in built["intervals"]]
     flagged = []
     for iv in built["intervals"]:
-        item = _enrich_interval(iv, records)
+        item = _enrich_interval(iv, display_records)
         item["tier"] = "confirmed"
         flagged.append(item)
     for span in built["review"]:
-        item = _enrich_interval(span, records)
+        item = _enrich_interval(span, display_records)
         item["tier"] = "review"
         item["reason"] = span.get("reason")
         flagged.append(item)
@@ -1345,6 +1519,11 @@ async def run(args) -> int:
     vlm_lock = threading.Lock()
     safe_frame_holder = SafeFrameHolder()
     desc_holder = VLMDescriptionHolder(frame_holder=safe_frame_holder)
+    # Presentation-clock anchor for trustworthy scan-state display
+    # times (records keep chunk-local t; see PresOffsetTracker).
+    # live_pres_t is read by the write_state closure below.
+    pres_tracker = PresOffsetTracker()
+    live_pres_t = None
 
     def write_state(state):
         if not scan_state_path:
@@ -1352,7 +1531,7 @@ async def run(args) -> int:
         position = {
             "asset_t": _finite_number(state.get("t")) if isinstance(state, dict) else None,
             "dur": _finite_number(state.get("dur")) if isinstance(state, dict) else None,
-            "content_t": None,
+            "content_t": live_pres_t,
             "paused": state.get("paused") if isinstance(state, dict) and isinstance(state.get("paused"), bool) else None,
             "ended": state.get("ended") if isinstance(state, dict) and isinstance(state.get("ended"), bool) else None,
             "tab_visible": state.get("tab_visible") if isinstance(state, dict) and isinstance(state.get("tab_visible"), bool) else None,
@@ -1430,7 +1609,7 @@ async def run(args) -> int:
             desc_holder.update(result, at_t)
         return result
 
-    def maybe_run_vlm(image, score, diff, t, safety_score=None):
+    def maybe_run_vlm(image, score, diff, t, safety_score=None, pres_t=None):
         """Run the VLM when triggered; return (vlm_dict|None, shot_flag).
 
         A safety score at/above the safety threshold counts as a
@@ -1449,6 +1628,10 @@ async def run(args) -> int:
         the next periodic audit instead of audits piling up behind them.
         """
         nonlocal last_audit_t
+        # Display at_t: presentation when anchored, chunk t otherwise.
+        # (The audit clock below stays on chunk t, as before.)
+        pres_f = _finite_number(pres_t)
+        display_t = pres_f if pres_f is not None else float(t)
         shot_flag = _is_shot(diff, shot_diff)
         audit_hit = audit_every > 0 and (
             last_audit_t is None or (float(t) - last_audit_t) >= audit_every
@@ -1462,9 +1645,10 @@ async def run(args) -> int:
             if not _ensure_verifier():
                 return None, shot_flag
             vlm_result = verifier.classify(image)
-            vlm_result = _note_vlm_result(vlm_result, float(t))
+            vlm_result = _note_vlm_result(vlm_result, display_t)
             try:
-                safe_frame_holder.publish(image, vlm_result, float(t))
+                safe_frame_holder.publish(
+                    image, vlm_result, display_t, chunk_t=float(t))
             except Exception:
                 pass
             last_audit_t = float(t)
@@ -1472,8 +1656,8 @@ async def run(args) -> int:
         if audit_hit:
             if not _ensure_verifier():
                 return None, shot_flag
-            if desc_holder.dispatch(verifier, image, float(t),
-                                    _note_vlm_result):
+            if desc_holder.dispatch(verifier, image, display_t,
+                                    _note_vlm_result, chunk_t=float(t)):
                 last_audit_t = float(t)
             return None, shot_flag
         return None, shot_flag
@@ -1651,15 +1835,19 @@ async def run(args) -> int:
                         result = classifier.classify(image)
                         safety_scores, safety_error = classify_safety(image)
                         safety_score = safety_max_score(safety_scores)
+                        pres_t = pres_tracker.update(
+                            actual_t, state.get("pres_now"))
+                        live_pres_t = pres_t
                         vlm_result, shot_flag = maybe_run_vlm(
                             image, result["score"], diff, actual_t,
-                            safety_score=safety_score,
+                            safety_score=safety_score, pres_t=pres_t,
                         )
                         record = _make_record(
                             state, actual_t, result, diff, vlm_result,
                             shot_flag, "step", step_target=target,
                             chunk_roll=pending_chunk_roll,
                             safety=safety_scores, safety_error=safety_error,
+                            pres_t=pres_t,
                         )
                         pending_chunk_roll = False
                         fh.write(json.dumps(record) + "\n")
@@ -1742,19 +1930,68 @@ async def run(args) -> int:
                 tick_start = None
                 prev_was_ad = False
                 ad_excluded_s = 0.0
+                # Episode-end termination (play mode): pres-based stop
+                # first each tick, else sustained-ended fallback for
+                # when the slider fields are unavailable. --seconds
+                # remains an optional explicit cap alongside both.
+                # Episode-transition detection runs before both: pres-end
+                # may never fire if autoplay swaps the asset at episode
+                # end (pres_now stepwise never reaches pres_max-5 and
+                # `ended` clears within a few ticks), so a changed asset
+                # UUID / pres reset stops the scan before it can roll
+                # into (and record) the next episode.
+                ended_streak = 0
+                first_asset_uuid = None
+                prev_url = None
+                prev_pres_now = None
                 while True:
                     tick_no += 1
                     _now = time.monotonic()
                     if prev_was_ad and tick_start is not None:
                         ad_excluded_s += _now - tick_start
                     tick_start = _now
+                    is_ad = False
                     state = json.loads(await cdp.eval(STATE_EXPR))
+                    asset_uuid = _asset_uuid_from_url(state.get("url"))
+                    if first_asset_uuid is None and asset_uuid:
+                        first_asset_uuid = asset_uuid
+                    if episode_transition(
+                            prev_url, state.get("url"), prev_pres_now,
+                            state.get("pres_now"), state.get("pres_max")):
+                        print("[sample] episode transition detected "
+                              "(asset changed / pres reset) -- stopping",
+                              file=sys.stderr, flush=True)
+                        break
+                    prev_url = (state.get("url")
+                                if isinstance(state.get("url"), str)
+                                else None)
+                    cur_pres_now = _finite_number(state.get("pres_now"))
+                    if cur_pres_now is not None:
+                        prev_pres_now = cur_pres_now
+                    if episode_end_reached(state):
+                        print("[sample] episode end reached "
+                              "(pres_now>=pres_max) -- stopping",
+                              file=sys.stderr, flush=True)
+                        break
+                    if state.get("ended"):
+                        ended_streak += 1
+                    else:
+                        ended_streak = 0
+                    if ended_streak >= 60:
+                        print("[sample] episode end reached "
+                              "(episode-end-by-sustained-ended: ended "
+                              "for 60 consecutive ticks) -- stopping",
+                              file=sys.stderr, flush=True)
+                        break
                     t = state.get("t")
                     if state.get("paused") or state.get("ended") or t is None:
                         skipped_paused += 1
                         print(f"[sample] t={t} paused/ended -- skipped",
                               file=sys.stderr, flush=True)
                     else:
+                        pres_t = pres_tracker.update(
+                            t, state.get("pres_now"))
+                        live_pres_t = pres_t
                         if args.rate != 1.0:
                             await cdp.eval(SETRATE_EXPR.replace("%RATE%", repr(args.rate)))
                         # Live ad skip (play mode only): DOM probe +
@@ -1806,12 +2043,14 @@ async def run(args) -> int:
                                 vlm_result, shot_flag = maybe_run_vlm(
                                     image, result["score"], diff, t,
                                     safety_score=safety_score,
+                                    pres_t=pres_t,
                                 )
                                 record = _make_record(
                                     state, t, result, diff, vlm_result,
                                     shot_flag, "play",
                                     safety=safety_scores,
                                     safety_error=safety_error,
+                                    pres_t=pres_t,
                                 )
                                 fh.write(json.dumps(record) + "\n")
                                 fh.flush()
@@ -1834,7 +2073,12 @@ async def run(args) -> int:
                             time.monotonic(), start_wall,
                             ad_excluded_s) >= args.seconds:
                         break
-                    await asyncio.sleep(args.interval)
+                    # Ad ticks floor the sleep at 0.25s even when
+                    # --interval 0 (unbounded refine sampling): at
+                    # interval 0 the probe/state evals would otherwise
+                    # spin at full rate through a whole pod.
+                    await asyncio.sleep(
+                        max(args.interval, 0.25) if is_ad else args.interval)
     print(f"[sample] done: scored={scored} gated={skipped_gate} "
           f"paused-skips={skipped_paused} ads-skipped={skipped_ad} "
           f"-> {out}", file=sys.stderr)
@@ -1844,9 +2088,11 @@ async def run(args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seconds", type=float, default=0,
-                    help="seconds to sample (0 = until Ctrl-C); in play "
-                         "mode, ad-skipped time does not count toward "
-                         "the budget")
+                    help="optional wall-clock cap in seconds (default 0 "
+                         "= no wall-clock limit: play mode runs until "
+                         "episode end, step mode until the player ends "
+                         "or Ctrl-C); in play mode, ad-skipped time "
+                         "does not count toward the budget")
     ap.add_argument("--mode", choices=("play", "step"), default="play",
                     help="play: sample the playing video (default); "
                          "step: pause and step currentTime by --step-s "

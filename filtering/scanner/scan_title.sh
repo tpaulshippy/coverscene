@@ -13,8 +13,9 @@
 # Usage:
 #   ./scan_title.sh --slug SLUG --service peacock|disney --url URL --profile NAME
 #
-# Env knobs: VM_SSH_KEY, CDP_PORT (9224), SCAN_SECONDS (0 = to asset end;
-# required for disney play pass), SCAN_STEP_S (1, peacock step pass),
+# Env knobs: VM_SSH_KEY, CDP_PORT (9224), SCAN_SECONDS (0 = whole episode
+# to asset/presentation end; setting it caps active sampling seconds),
+# SCAN_STEP_S (1, peacock step pass),
 # SCAN_RATE (1, disney play pass; realtime 1x with --interval 0.5: the
 # tick sleeps a full interval AFTER capture+score, so interval 1 measured
 # ~0.7fps live; 0.5 sustains >=1 frame per content-second).
@@ -216,8 +217,6 @@ s = json.load(sys.stdin)
 d, pm = s.get("dur"), s.get("pres_max")
 print((d - pm) if (d and pm) else 0)' 2>/dev/null || echo 0)
   log "asset-content offset: ${OFFSET}s (dur - pres_max)"
-elif [ "$SCAN_SECONDS" = 0 ]; then
-  die "disney play pass needs SCAN_SECONDS (play mode has no ended-stop); set e.g. SCAN_SECONDS=3600"
 fi
 
 # --- localize pass -------------------------------------------------------------

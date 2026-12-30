@@ -1,4 +1,4 @@
-"""Tests for summarize_refine.py + refine_window.load_windows_file.
+"""Tests for summarize_refine.py + refine_window helpers.
 
 Synthetic records/files only (no CDP, no guest, no classifier).
 
@@ -72,6 +72,18 @@ class AlignWindowRecordsTest(unittest.TestCase):
             records, 500.0)
         self.assertFalse(truncated)
         self.assertEqual([r["t"] for r in aligned], [500.0, 501.0])
+
+    def test_pres_t_stripped_from_aligned_copies(self):
+        records = [dict(rec(100.0), pres_t=9999.0),
+                   dict(rec(102.0), pres_t=10001.0)]
+        aligned, truncated = summarize_refine.align_window_records(
+            records, 1150.0)
+        self.assertFalse(truncated)
+        self.assertEqual([r["t"] for r in aligned], [1150.0, 1152.0])
+        for aligned_rec in aligned:
+            self.assertNotIn("pres_t", aligned_rec)
+        # Originals untouched (strip applies to the copies only).
+        self.assertEqual([r["pres_t"] for r in records], [9999.0, 10001.0])
 
     def test_empty_and_all_invalid(self):
         self.assertEqual(
@@ -176,6 +188,27 @@ class LoadWindowsFileTest(unittest.TestCase):
                 path.write_text(json.dumps(payload), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     refine_window.load_windows_file(path)
+
+
+class WindowEndPresTest(unittest.TestCase):
+    def test_end_computation_at_half_speed(self):
+        import refine_window
+        # 110 nominal secs at 0.5x span 55 presentation seconds.
+        self.assertEqual(
+            refine_window.window_end_pres(1435, 110, 0.5), 1490.0)
+
+    def test_none_pres_never_reaches_end(self):
+        import refine_window
+        self.assertFalse(refine_window.reached_window_end(None, 1490.0))
+
+    def test_pres_equal_to_end_stops(self):
+        import refine_window
+        self.assertTrue(refine_window.reached_window_end(1490.0, 1490.0))
+
+    def test_pres_below_end_continues_and_above_stops(self):
+        import refine_window
+        self.assertFalse(refine_window.reached_window_end(1489.9, 1490.0))
+        self.assertTrue(refine_window.reached_window_end(1490.1, 1490.0))
 
 
 class CliTest(unittest.TestCase):

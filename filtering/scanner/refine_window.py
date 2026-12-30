@@ -15,6 +15,14 @@ Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
   on e.g. sexual_activity/kissing), so suspect-triggered VLM in
   refine would never re-check the very frames that flagged the
   window (verified live on 24: sex/kissing hits had classifier 0.00).
+* Windows are NOT wall-clock limited: the sampler runs unlimited
+  (--seconds 0) at maximum evaluation density (--interval 0), and
+  this parent polls the presentation clock until it reaches
+  window_pres + secs * sample_rate, however long that takes.
+  SECS sizes the window's content span (secs * sample_rate
+  presentation seconds), it is not a wall-clock sampling budget.
+  Ad pods inside the window are skipped by the sampler; they must
+  not end the window (their wall time does not consume the span).
 * Presentation clock: AX remaining-time nodes converted via the Timeline
   slider's valuemax, disambiguated by continuity. The slider's own value
   (aria-valuenow) was observed frozen while video played on, so it is only
@@ -116,6 +124,26 @@ def load_windows_file(path) -> list:
                 raise ValueError(f"windows file {path}: entry {idx} bad secs")
         windows.append((name, pres, secs))
     return windows
+
+
+def window_end_pres(pres, secs, sample_rate) -> float:
+    """Presentation time at which a window ends.
+
+    ``secs`` is the nominal wall-at-sample-rate sizing from
+    --window NAME:PRES:SECS / --windows-file, so the window's
+    content span is ``secs * sample_rate`` presentation seconds
+    (the convention scan_report.py's refine plan uses). Sampling
+    runs until the presentation clock reaches this end, however
+    long that takes in wall time."""
+    return float(pres) + float(secs) * float(sample_rate)
+
+
+def reached_window_end(pres, end) -> bool:
+    """True iff a presentation reading shows the window end reached.
+
+    A missing reading (None -- e.g. the player chrome is unmounted
+    during sampling) never ends the window."""
+    return pres is not None and pres >= end
 
 
 def control_url():
@@ -326,6 +354,7 @@ async def run(args):
                         state_extra_args += [_flag, _v]
         targets = [(n, p) for n, p, _ in windows]
         secs_by_name = {n: s for n, _, s in windows}
+        pres_by_name = {n: p for n, p, _ in windows}
         while targets:
             name, pres = await traverse(cdp, targets, args.asset_uuid,
                                         args.traverse_rate)
@@ -342,15 +371,51 @@ async def run(args):
             if (ROOT / out).exists():
                 log(f"SKIP {name}: {out} exists")
                 continue
+            end_pres = window_end_pres(pres_by_name[name], secs,
+                                       args.sample_rate)
             log(f"{name}: trigger_pres={pres:.1f} sampling {secs}s at "
-                f"{args.sample_rate}x -> {out}")
-            r = subprocess.run(
+                f"{args.sample_rate}x until pres>={end_pres:g} -> {out}")
+            # Unlimited sampler (--seconds 0) at maximum density
+            # (--interval 0): there is NO wall-clock budget and no
+            # subprocess timeout. This parent ends the window by
+            # presentation time (see below), so ad pods skipped by
+            # the sampler burn wall time without ending the window
+            # or consuming its content span.
+            proc = subprocess.Popen(
                 ["python3", "filtering/scanner/live_sample.py", "--mode", "play",
-                 "--rate", str(args.sample_rate), "--interval", "0.25",
+                 "--rate", str(args.sample_rate), "--interval", "0",
                  "--vlm-on", args.vlm_on, "--safety", "on",
-                 "--seconds", str(secs), *state_extra_args, "--out", out],
-                cwd=ROOT, env=env, timeout=secs + 900)  # +900 headroom: ad-skipped wall time no longer counts toward --seconds (see live_sample._budget_elapsed)
-            log(f"{name}: sampler exit={r.returncode}")
+                 "--seconds", "0", *state_extra_args, "--out", out],
+                cwd=ROOT, env=env)
+            prev_pres = pres
+            smax = None
+            stopped_at_end = False
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    break
+                polled_pres, smax = await poll_pres(cdp, prev_pres, smax)
+                if polled_pres is not None:
+                    prev_pres = polled_pres
+                # poll_pres returning None (chrome unmounted during
+                # sampling) is NOT a stop condition: keep waiting.
+                # Only pres >= window end, or the sampler exiting
+                # on its own, ends the window.
+                if reached_window_end(polled_pres, end_pres):
+                    rc = proc.poll()
+                    if rc is not None:
+                        break
+                    log(f"window end reached (pres={polled_pres:.1f} >= "
+                        f"end={end_pres:g}); stopping sampler")
+                    proc.terminate()
+                    rc = proc.wait()
+                    stopped_at_end = True
+                    break
+                await asyncio.sleep(3)
+            if stopped_at_end:
+                log(f"{name}: sampler stopped at window end (rc={rc})")
+            else:
+                log(f"{name}: sampler exit={rc}")
             if targets:
                 try:
                     post(ctrl, f"/rate?rate={args.traverse_rate}")
@@ -382,8 +447,14 @@ def main():
     ap.add_argument("--slug", required=True, help="output prefix runs/<slug>-refine-<name>.frames.jsonl")
     ap.add_argument("--window", action="append", required=False, default=None,
                     metavar="NAME:PRES:SECS",
-                    help="repeatable; start presentation s + sample wall "
-                         "seconds (or use --windows-file; one is required)")
+                    help="repeatable; NAME:PRES:SECS where SECS sizes "
+                         "the window's content span (SECS * "
+                         "--sample-rate presentation seconds) -- "
+                         "sampling continues at maximum density until "
+                         "the presentation clock reaches "
+                         "PRES + SECS*sample-rate, regardless of wall "
+                         "time or ad pods inside the window (or use "
+                         "--windows-file; one is required)")
     ap.add_argument("--windows-file", default=None,
                     metavar="PATH",
                     help="JSON refine-window plan (scan_report.py "

@@ -2799,18 +2799,16 @@ def _handle_scan_start(params):
             "--slug", slug, "--service", service, "--url", url]
     if profile:
         args += ["--profile", profile]
-    # Disney's play pass has no ended-stop: scan_title.sh dies without
-    # SCAN_SECONDS. Default it (1h wall) unless the server env set one;
-    # Peacock's step pass uses 0 = to asset end, so leave it alone.
-    env = None
-    if service == "disney" and not os.environ.get("SCAN_SECONDS"):
-        env = dict(os.environ, SCAN_SECONDS="3600")
+    # No forced SCAN_SECONDS: the play pass runs to episode end by
+    # default (SCAN_SECONDS=0 in scan_title.sh). If the server process
+    # env has SCAN_SECONDS set by the user, the child inherits it via
+    # Popen's default env=None inheritance.
     try:
         runs_dir.mkdir(parents=True, exist_ok=True)
         with open(log_path, "ab") as log_fh:
             subprocess.Popen(args, stdout=log_fh,
                              stderr=subprocess.STDOUT,
-                             start_new_session=True, env=env)
+                             start_new_session=True)
     except Exception as exc:
         return 502, {"ok": False, "error": repr(exc)}
     return 202, {"ok": True, "slug": slug, "url": url,

@@ -247,6 +247,7 @@ class ScanStatePayloadTest(unittest.TestCase):
         return {"verdict": "safe",
                 "data_uri": "data:image/jpeg;base64,abc123",
                 "at_t": 20.0,
+                "chunk_t": 7.5,
                 "updated_at": "2026-01-01T00:00:02+00:00",
                 "categories": {"nudity": 0},
                 "confidence": 3}
@@ -335,6 +336,25 @@ class CleanVlmVerdictAndSafeFrameTest(unittest.TestCase):
         decoded = base64.b64decode(
             frame["data_uri"][len(prefix):], validate=True)
         self.assertGreater(len(decoded), 0)
+
+    def test_safe_frame_holder_stores_chunk_t(self):
+        holder = self.ls.SafeFrameHolder()
+        result = self._vlm({"nudity": 0})
+        self.assertTrue(holder.publish(
+            self._pil_image(), result, 1680.0, chunk_t=215.0))
+        frame = holder.holder
+        self.assertEqual(frame["at_t"], 1680.0)
+        self.assertEqual(frame["chunk_t"], 215.0)
+        # Omitted chunk_t stores None (key always present).
+        self.assertTrue(holder.publish(self._pil_image(), result, 1681.0))
+        self.assertIsNone(holder.holder["chunk_t"])
+        # Normalize: finite passthrough, invalid -> None.
+        normalized = self.ls._normalize_frame_holder(
+            dict(holder.holder, at_t=1680.0, chunk_t=215.0))
+        self.assertEqual(normalized["chunk_t"], 215.0)
+        normalized = self.ls._normalize_frame_holder(
+            dict(holder.holder, chunk_t="soon"))
+        self.assertIsNone(normalized["chunk_t"])
 
     def test_safe_frame_holder_dirty_does_not_publish(self):
         holder = self.ls.SafeFrameHolder()
@@ -451,7 +471,8 @@ class AsyncAuditDispatchTest(unittest.TestCase):
 
         image = Image.new("RGB", (16, 16), (0, 128, 0))
         self.assertTrue(
-            holder.dispatch(StubVerifier(), image, 42.0, on_result))
+            holder.dispatch(StubVerifier(), image, 1042.0, on_result,
+                            chunk_t=42.0))
         thread = holder.thread
         self.assertIsNotNone(thread)
         thread.join(timeout=2)
@@ -459,7 +480,8 @@ class AsyncAuditDispatchTest(unittest.TestCase):
         frame = frame_holder.holder
         self.assertIsNotNone(frame)
         self.assertEqual(frame["verdict"], "safe")
-        self.assertEqual(frame["at_t"], 42.0)
+        self.assertEqual(frame["at_t"], 1042.0)
+        self.assertEqual(frame["chunk_t"], 42.0)
         self.assertTrue(frame["data_uri"].startswith(
             "data:image/jpeg;base64,"))
 
@@ -600,6 +622,297 @@ class ChunkAdTrackerTest(unittest.TestCase):
         self.assertFalse(tracker.update(float("nan"), 50.0))
         self.assertEqual(tracker.chunk["samples"], 1)
         self.assertEqual(tracker.last_t, 20.0)
+
+
+class EpisodeEndReachedTest(unittest.TestCase):
+    """episode_end_reached: presentation-end only (pres slider), never
+    a chunk end / missing slider / invalid fields."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_table(self):
+        cases = [
+            # (label, state, expected)
+            ("final chunk at pres end",
+             {"t": 30.0, "dur": 30.0, "ended": True,
+              "pres_now": 2562.0, "pres_max": 2562.0}, True),
+            ("mid chunk end (t~dur, pres far from max)",
+             {"t": 300.0, "dur": 300.0, "ended": True,
+              "pres_now": 900.0, "pres_max": 2562.0}, False),
+            ("pres_now None",
+             {"pres_now": None, "pres_max": 2562.0}, False),
+            ("pres_max None",
+             {"pres_now": 2562.0, "pres_max": None}, False),
+            ("missing pres fields", {"t": 10.0, "ended": False}, False),
+            ("within 5 of max",
+             {"pres_now": 2558.0, "pres_max": 2562.0}, True),
+            ("exactly 5 below max",
+             {"pres_now": 2557.0, "pres_max": 2562.0}, True),
+            ("10 below max",
+             {"pres_now": 2552.0, "pres_max": 2562.0}, False),
+            ("bool pres_now",
+             {"pres_now": True, "pres_max": 2562.0}, False),
+            ("bool pres_max",
+             {"pres_now": 2562.0, "pres_max": True}, False),
+            ("string pres_now",
+             {"pres_now": "2562", "pres_max": 2562.0}, False),
+            ("string pres_max",
+             {"pres_now": 2562.0, "pres_max": "2562"}, False),
+            ("nan pres_now",
+             {"pres_now": float("nan"), "pres_max": 2562.0}, False),
+            ("inf pres_max",
+             {"pres_now": 2562.0, "pres_max": float("inf")}, False),
+            ("zero pres_max",
+             {"pres_now": 0.0, "pres_max": 0.0}, False),
+            ("negative pres_max",
+             {"pres_now": -1.0, "pres_max": -1.0}, False),
+            ("none state", None, False),
+            ("non-dict state", [2562.0, 2562.0], False),
+        ]
+        for label, state, expected in cases:
+            with self.subTest(label=label):
+                self.assertIs(self.ls.episode_end_reached(state), expected)
+
+
+class EpisodeTransitionTest(unittest.TestCase):
+    """_asset_uuid_from_url / episode_transition: a play-mode scan must
+    stop when autoplay swaps to the next episode's asset (or the pres
+    clock resets from episode end to the next episode's start), instead
+    of rolling into and recording the next episode."""
+
+    UUID_A = "1a2b3c4d-5e6f-4a5b-8c7d-9e0f1a2b3c4d"
+    UUID_B = "00112233-4455-6677-8899-aabbccddeeff"
+    PLAY_A = "https://www.disneyplus.com/play/" + UUID_A
+    PLAY_B = "https://www.disneyplus.com/play/" + UUID_B
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_state_expr_carries_url(self):
+        self.assertIn("url: location.href", self.ls.STATE_EXPR)
+
+    def test_asset_uuid_from_url(self):
+        cases = [
+            ("play url", self.PLAY_A, self.UUID_A),
+            ("browse entity url",
+             "https://www.disneyplus.com/browse/entity/" + self.UUID_B,
+             self.UUID_B),
+            ("uuid with query/fragment",
+             self.PLAY_A + "?x=1#frag", self.UUID_A),
+            ("uppercase normalized lower",
+             "https://www.disneyplus.com/play/" + self.UUID_A.upper(),
+             self.UUID_A),
+            ("no uuid",
+             "https://www.disneyplus.com/play/some-slug", None),
+            ("empty string", "", None),
+            ("None", None, None),
+            ("non-str int", 12345, None),
+            ("non-str list", [self.PLAY_A], None),
+            ("non-str dict", {"url": self.PLAY_A}, None),
+            ("non-str bytes",
+             ("https://www.disneyplus.com/play/" + self.UUID_A).encode(),
+             None),
+        ]
+        for label, url, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(
+                    self.ls._asset_uuid_from_url(url), expected)
+
+    def test_episode_transition_table(self):
+        cases = [
+            # (label, prev_url, url, prev_pres_now, pres_now, pres_max,
+            #  expected)
+            ("same uuid, pres advancing",
+             self.PLAY_A, self.PLAY_A, 1000.0, 1010.0, 2562.0, False),
+            ("different uuid, pres fields None",
+             self.PLAY_A, self.PLAY_B, None, None, None, True),
+            ("different uuid, pres not reset",
+             self.PLAY_A, self.PLAY_B, 2500.0, 2510.0, 2562.0, True),
+            ("pres reset from near end, same asset",
+             self.PLAY_A, self.PLAY_A, 2500.0, 30.0, 2562.0, True),
+            ("pres reset, urls carry no uuid",
+             None, None, 2500.0, 30.0, 2562.0, True),
+            ("mid-episode seek back, same asset",
+             self.PLAY_A, self.PLAY_A, 2000.0, 30.0, 2562.0, False),
+            ("prev_pres None",
+             self.PLAY_A, self.PLAY_A, None, 30.0, 2562.0, False),
+            ("pres_now None",
+             self.PLAY_A, self.PLAY_A, 2500.0, None, 2562.0, False),
+            ("prev_pres and pres_now None",
+             self.PLAY_A, self.PLAY_A, None, None, 2562.0, False),
+            ("pres_max missing",
+             self.PLAY_A, self.PLAY_A, 2500.0, 30.0, None, False),
+            ("bool prev_pres_now",
+             self.PLAY_A, self.PLAY_A, True, 30.0, 2562.0, False),
+            ("bool pres_now",
+             self.PLAY_A, self.PLAY_A, 2500.0, True, 2562.0, False),
+            ("bool pres_max",
+             self.PLAY_A, self.PLAY_A, 2500.0, 30.0, True, False),
+            ("first tick: prev_url None",
+             None, self.PLAY_A, None, None, None, False),
+            ("uuid only in current url",
+             "https://www.disneyplus.com/play/some-slug", self.PLAY_B,
+             None, None, None, False),
+            ("uuid only in prev url",
+             self.PLAY_A, "https://www.disneyplus.com/play/some-slug",
+             None, None, None, False),
+            ("non-str urls, no pres reset",
+             12345, 67890, 1000.0, 1010.0, 2562.0, False),
+            ("nan pres_now",
+             self.PLAY_A, self.PLAY_A, 2500.0, float("nan"), 2562.0,
+             False),
+            ("prev exactly pres_max-300, pres_now 299",
+             self.PLAY_A, self.PLAY_A, 2262.0, 299.0, 2562.0, True),
+            ("prev just below pres_max-300",
+             self.PLAY_A, self.PLAY_A, 2261.0, 30.0, 2562.0, False),
+            ("pres_now exactly 300 is not a reset",
+             self.PLAY_A, self.PLAY_A, 2500.0, 300.0, 2562.0, False),
+        ]
+        for label, prev_url, url, prev_pres, pres_now, pres_max, \
+                expected in cases:
+            with self.subTest(label=label):
+                self.assertIs(
+                    self.ls.episode_transition(
+                        prev_url, url, prev_pres, pres_now, pres_max),
+                    expected)
+
+
+class PresOffsetTrackerTest(unittest.TestCase):
+    """PresOffsetTracker: anchor pres_now - t, carry within a chunk,
+    invalidate on a >25s t drop (chunk boundary) until re-anchored."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_anchors_from_pres_now_same_tick(self):
+        tracker = self.ls.PresOffsetTracker()
+        # Anchored same tick: pres estimate == pres_now exactly.
+        self.assertEqual(tracker.update(198.0, 195.0), 195.0)
+
+    def test_carries_within_chunk_when_pres_now_missing(self):
+        tracker = self.ls.PresOffsetTracker()
+        self.assertEqual(tracker.update(198.0, 195.0), 195.0)
+        self.assertEqual(tracker.update(208.0, None), 205.0)
+        self.assertEqual(tracker.update(210.0, float("nan")), 207.0)
+
+    def test_within_chunk_backward_seek_keeps_offset(self):
+        tracker = self.ls.PresOffsetTracker()
+        self.assertEqual(tracker.update(198.0, 195.0), 195.0)
+        self.assertEqual(tracker.update(208.0, None), 205.0)
+        # Drop of 8s (<= 25s) is a within-chunk seek, not a boundary.
+        self.assertEqual(tracker.update(200.0, None), 197.0)
+
+    def test_drop_over_25_without_pres_now_invalidates_until_reanchor(self):
+        tracker = self.ls.PresOffsetTracker()
+        self.assertEqual(tracker.update(300.0, 1000.0), 1000.0)
+        self.assertIsNone(tracker.update(200.0, None))
+        self.assertIsNone(tracker.update(210.0, None))
+        self.assertEqual(tracker.update(220.0, 1200.0), 1200.0)
+
+    def test_drop_with_pres_now_reanchors_same_tick(self):
+        tracker = self.ls.PresOffsetTracker()
+        self.assertEqual(tracker.update(300.0, 1000.0), 1000.0)
+        # New chunk start with pres_now present: re-anchor same tick.
+        self.assertEqual(tracker.update(50.0, 800.0), 800.0)
+        self.assertEqual(tracker.update(60.0, None), 810.0)
+
+    def test_none_t_returns_none_and_does_not_change_state(self):
+        tracker = self.ls.PresOffsetTracker()
+        self.assertEqual(tracker.update(198.0, 195.0), 195.0)
+        self.assertIsNone(tracker.update(None, 9999.0))
+        self.assertIsNone(tracker.update(float("nan"), 9999.0))
+        self.assertIsNone(tracker.update(True, 9999.0))
+        # Offset/last_t untouched by the invalid ticks above.
+        self.assertEqual(tracker.update(208.0, None), 205.0)
+
+    def test_bool_pres_now_ignored(self):
+        # _finite_number rejects bool, so True never anchors.
+        tracker = self.ls.PresOffsetTracker()
+        self.assertIsNone(tracker.update(100.0, True))
+        self.assertEqual(tracker.update(100.0, 90.0), 90.0)
+        self.assertEqual(tracker.update(110.0, True), 100.0)
+
+
+class PresTimeRecordAndBuilderTest(unittest.TestCase):
+    """pres_t on records + presentation-true scan-state display times."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_make_record_pres_t_rounded_and_default_none(self):
+        state = {"t": 215.0, "dur": 300.0}
+        result = {"score": 0.1, "hits": []}
+        record = self.ls._make_record(
+            state, 215.0, result, 1.0, None, False, "play",
+            pres_t=1680.1234)
+        self.assertEqual(record["t"], 215.0)  # chunk-local, unchanged
+        self.assertEqual(record["pres_t"], 1680.123)
+        default = self.ls._make_record(
+            state, 215.0, result, 1.0, None, False, "play")
+        self.assertIn("pres_t", default)
+        self.assertIsNone(default["pres_t"])
+        for bad in ("1680", True, float("nan"), float("inf"), None):
+            with self.subTest(pres_t=bad):
+                record = self.ls._make_record(
+                    state, 215.0, result, 1.0, None, False, "play",
+                    pres_t=bad)
+                self.assertIsNone(record["pres_t"])
+
+    def _pres_records(self, pres_values):
+        scalar = rec(215.0, 0.9,
+                     hits=[{"label": "FEMALE_BREAST_EXPOSED",
+                            "score": 0.9}], shot=True)
+        vlm_rec = rec(225.0, 0.4,
+                      hits=[{"label": "BUTTOCKS_EXPOSED", "score": 0.5}],
+                      vlm={"categories": {"nudity": 2, "gore": 3},
+                           "confidence": 2, "description": "bad scene",
+                           "error": None},
+                      categories={"nudity": 2, "gore": 3})
+        records = [scalar, vlm_rec]
+        for record, pres_t in zip(records, pres_values):
+            if pres_t is not None:
+                record["pres_t"] = pres_t
+        return records
+
+    def test_builder_spans_and_description_use_pres_t(self):
+        records = self._pres_records([1680.0, 1690.0])
+        payload = self.ls.build_scan_state_payload(
+            records, slug="s",
+            started_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:01+00:00")
+        self.assertEqual(
+            [(f["start"], f["end"]) for f in payload["found"]],
+            [(1679.0, 1681.0), (1689.0, 1691.0)])
+        self.assertEqual(
+            [(f["start"], f["end"]) for f in payload["flagged"]],
+            [(1679.0, 1681.0), (1689.0, 1691.0)])
+        self.assertEqual(
+            payload["current"]["description"]["at_t"], 1690.0)
+        # Display copies only: originals keep chunk-local t.
+        self.assertEqual([r["t"] for r in records], [215.0, 225.0])
+
+    def test_builder_without_pres_t_falls_back_to_chunk_t(self):
+        records = self._pres_records([None, None])
+        payload = self.ls.build_scan_state_payload(
+            records, slug="s",
+            started_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:01+00:00")
+        self.assertEqual(
+            [(f["start"], f["end"]) for f in payload["found"]],
+            [(214.0, 216.0), (224.0, 226.0)])
+        self.assertEqual(
+            payload["current"]["description"]["at_t"], 225.0)
+
+    def test_builder_invalid_pres_t_falls_back_to_chunk_t(self):
+        records = self._pres_records([float("nan"), True])
+        payload = self.ls.build_scan_state_payload(
+            records, slug="s",
+            started_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:01+00:00")
+        self.assertEqual(payload["found"][0]["start"], 214.0)
+        self.assertEqual(
+            payload["current"]["description"]["at_t"], 225.0)
 
 
 class ScanStateWriterTest(unittest.TestCase):

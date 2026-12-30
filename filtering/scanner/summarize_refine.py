@@ -76,6 +76,7 @@ def align_window_records(records, trigger_pres):
             truncated = True
             break
         out = dict(record)
+        out.pop("pres_t", None)  # stale chunk-session anchor; alignment is trigger-relative
         out["t"] = round(trigger + (t - first_t), 3)
         aligned.append(out)
         prev_t = t

@@ -1040,17 +1040,20 @@ class TestScanStartEnv(unittest.TestCase):
         return cs._handle_scan_start(
             {"title": ["Show X"], "slug": ["show-x"], "url": [url]})
 
-    def test_disney_defaults_scan_seconds(self):
-        # Disney play pass dies in scan_title.sh without SCAN_SECONDS;
-        # the spawned scanner must get a 1h wall-clock default.
+    def test_disney_no_scan_seconds_forcing(self):
+        # Disney play pass runs to episode end by default (no wall-
+        # clock cap): _handle_scan_start must NOT inject SCAN_SECONDS;
+        # Popen env=None inheritance leaves any user-set value alone
+        # and scan_title.sh defaults to 0 = whole episode.
         os.environ.pop("SCAN_SECONDS", None)
         status, body = self._start(EP1)
         self.assertEqual(status, 202)
-        env = self.captured["kwargs"].get("env")
-        self.assertIsNotNone(env)
-        self.assertEqual(env.get("SCAN_SECONDS"), "3600")
+        self.assertNotIn("env", self.captured["kwargs"])
+        self.assertIsNone(self.captured["kwargs"].get("env"))
 
     def test_disney_env_scan_seconds_respected(self):
+        # A user-set server env SCAN_SECONDS is inherited naturally
+        # (env=None), never overridden with a forced default.
         os.environ["SCAN_SECONDS"] = "123"
         status, _ = self._start(EP1)
         self.assertEqual(status, 202)
