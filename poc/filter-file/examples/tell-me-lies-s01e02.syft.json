@@ -1,0 +1,16 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "Tell Me Lies",
+  "segments": [],
+  "offsets": {
+    "disneyplus": 0
+  },
+  "anchors": [],
+  "year": 2022,
+  "season": 1,
+  "episode": 2,
+  "identifiers": {
+    "disneyplus": "dcf1f258-5d4b-449b-92e2-f7f41f07795d"
+  }
+}

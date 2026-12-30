@@ -1,0 +1,26 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "Tell Me Lies",
+  "segments": [
+    {
+      "start": 469.5,
+      "end": 476.5,
+      "category": "sex",
+      "level": 3,
+      "action": "blank",
+      "note": "bedroom shot, exposed nudity, human-verified in presentation coordinates",
+      "source": "syft-manual"
+    }
+  ],
+  "offsets": {
+    "disneyplus": 0
+  },
+  "anchors": [],
+  "year": 2022,
+  "season": 1,
+  "episode": 1,
+  "identifiers": {
+    "disneyplus": "2a2a3219-926d-44cc-9034-cbc35cc8b9fa"
+  }
+}

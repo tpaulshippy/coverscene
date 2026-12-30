@@ -1,5 +1,18 @@
 # Architecture decision (POC next-steps step 5) — 2026-12-28
 
+**Update 2026-12-29 — three products.** The POC is now organized as
+three standalone products (`poc/README.md`): filter extension
+(product 1, primary, unchanged), broadcast VM→HLS (product 2,
+personal bridge, unchanged), scanner (product 3: VM Chrome → local
+LLM classification → filter files). Distribution decision below is
+superseded in one respect: the bundled `intervals.js` fragment is
+now the *fallback/seed*; the normal path is a **filter file**
+(`poc/filter-file/SPEC.md` — Clean Movie Night-compatible
+`cleanstream-filter` JSON + `.skp`/`.mcf` exports) imported on the
+extension's Options page, or pushed into the live guest extension
+with `poc/windows-vm/update_intervals.py --filter`. Fail policy
+below applies to product 1 only.
+
 ## Decision
 
 **Desktop extension is the primary route.** The proven pieces
@@ -11,7 +24,7 @@ allowlist stays the network gate.
 
 **Interval distribution: bundled generated `intervals.js` for now.**
 The offline pipeline emits a JS fragment per asset; pasting it into
-`poc/extension/intervals.js` is the release step. No network requests,
+`poc/filter-extension/intervals.js` is the release step. No network requests,
 no new `host_permissions`, works offline. Revisit a Pages-hosted JSON
 fetch (with bundled fallback + storage cache) only when the asset count
 or family-device count makes manual bundling the bottleneck — that
@@ -19,7 +32,7 @@ trigger, not a calendar date, is the decision point. `chrome.storage`
 override already exists as the forward-compatible seam.
 
 **Windows-guest VM: personal phone/TV bridge only, not a product.**
-Phone viewing is a playable HLS stream in Safari (`poc/blood-stream/`,
+Phone viewing is a playable HLS stream in Safari (`poc/broadcast/blood-stream/`,
 Blood RFB capture → ffmpeg → rolling HLS), **not** a noVNC
 remote-desktop session — a remote control of the box was tried and
 rejected. Live broadcast to the owner's own devices only; never
@@ -56,7 +69,7 @@ extension route cannot cover the devices that matter.
 - Paused inside an interval → stays blacked out (the still frame is
   the leak). Ended → restore.
 - Pipeline errors/uncertainty → **fail to review queue**, never
-  silently dropped and never auto-trusted (see `poc/pipeline/`).
+  silently dropped and never auto-trusted (see `poc/scanner/`).
 
 ## Legal / product posture (step 7, not legal advice)
 
