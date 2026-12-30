@@ -1257,6 +1257,102 @@ class ControlPerfTestBase(unittest.TestCase):
             cs._schedule_control_restart = orig_schedule
 
 
+    def test_promote_validation_missing_success_and_failure(self):
+        orig_runs = cs._scan_runs_dir
+        orig_run = cs.subprocess.run
+        calls = []
+        summary = {"ok": True, "slug": "myshow", "cuts": 1,
+                   "segments": [{"start": 1003.0, "end": 1014.0,
+                                 "category": "sex", "tags": ["kissing"]}],
+                   "promoted_file": "myshow.promoted.syft.json",
+                   "pushed": True, "registry": True}
+
+        def fake_run_factory(returncode=0, stdout="", stderr=""):
+            def fake_run(args, **kwargs):
+                calls.append((list(args), dict(kwargs)))
+                return subprocess.CompletedProcess(
+                    list(args), returncode=returncode,
+                    stdout=stdout, stderr=stderr)
+            return fake_run
+
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            # Default fake succeeds; validation/404 must never call it.
+            cs.subprocess.run = fake_run_factory(
+                stdout=json.dumps(summary) + "\n")
+            try:
+                bad = self._request("/promote?slug=Bad%20Slug!",
+                                    method="POST")
+                self.assertEqual(bad["status"], 400)
+                self.assertFalse(bad["body"]["ok"])
+                self.assertEqual(bad["body"]["error"], "invalid slug")
+                missing_slug = self._request("/promote", method="POST")
+                self.assertEqual(missing_slug["status"], 400)
+                self.assertEqual(calls, [])
+
+                missing = self._request("/promote?slug=myshow",
+                                        method="POST")
+                self.assertEqual(missing["status"], 404)
+                self.assertFalse(missing["body"]["ok"])
+                self.assertEqual(missing["body"]["error"],
+                                 "no scan artifacts for slug myshow")
+                self.assertEqual(calls, [])
+
+                # Only one artifact present is still a 404.
+                (Path(td) / "myshow.asset.json").write_text("{}", encoding="utf-8")
+                partial = self._request("/promote?slug=myshow",
+                                        method="POST")
+                self.assertEqual(partial["status"], 404)
+                self.assertEqual(calls, [])
+
+                (Path(td) / "myshow.syft.json").write_text("{}", encoding="utf-8")
+                ok = self._request("/promote?slug=myshow", method="POST")
+                self.assertEqual(ok["status"], 200)
+                self.assertTrue(ok["body"]["ok"])
+                self.assertEqual(ok["body"]["slug"], "myshow")
+                self.assertEqual(ok["body"]["cuts"], 1)
+                self.assertEqual(ok["body"]["segments"],
+                                 summary["segments"])
+                self.assertTrue(ok["body"]["pushed"])
+                self.assertTrue(ok["body"]["registry"])
+                self.assertEqual(len(calls), 1)
+                args, kwargs = calls[0]
+                import sys as _sys
+                self.assertEqual(args[0], _sys.executable)
+                self.assertTrue(args[1].endswith("promote_filter.py"))
+                self.assertEqual(args[1], str(cs._scan_promote_path()))
+                self.assertEqual(
+                    args[2:],
+                    ["--slug", "myshow", "--runs-dir", td, "--apply"])
+                self.assertTrue(kwargs["capture_output"])
+                self.assertTrue(kwargs["text"])
+                self.assertEqual(kwargs["timeout"], 180)
+
+                # Subprocess failure (rc != 0) -> 502 with the tail.
+                cs.subprocess.run = fake_run_factory(
+                    returncode=2,
+                    stdout=json.dumps({"ok": False, "slug": "myshow",
+                                       "error": "nope"}) + "\n",
+                    stderr="boom: missing refine json")
+                failed = self._request("/promote?slug=myshow",
+                                       method="POST")
+                self.assertEqual(failed["status"], 502)
+                self.assertFalse(failed["body"]["ok"])
+                self.assertIn("boom: missing refine json",
+                              failed["body"]["error"])
+
+                # Unparseable last stdout line (rc 0) -> 502 as well.
+                cs.subprocess.run = fake_run_factory(
+                    returncode=0, stdout="not json\n", stderr="")
+                unparsed = self._request("/promote?slug=myshow",
+                                         method="POST")
+                self.assertEqual(unparsed["status"], 502)
+                self.assertFalse(unparsed["body"]["ok"])
+                self.assertIn("not json", unparsed["body"]["error"])
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs.subprocess.run = orig_run
+
     # -- (h) serve-mode ---------------------------------------------------
     def test_serve_mode_get_post_copies_and_manual(self):
         orig_monitor_path = cs._scan_monitor_path

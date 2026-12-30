@@ -41,6 +41,10 @@ that drives the guest <video> element over the CDP tunnel:
   POST /scan-restart?slug=
                          (stop then relaunch a scan from its registry
                          entry, or a Disney+ scan-state's asset_id)
+  POST /promote?slug=    (eyes-free promotion: subprocess
+                         scanner/promote_filter.py --apply corroborates
+                         localize-confirmed spans against refine and
+                         pushes the promoted filter to the guest)
   POST /control-restart  (restart this control server in place via
                          execv on the stored bind/port)
   GET  /serve-mode       ({"ok", "mode": player|scan, "manual",
@@ -481,6 +485,11 @@ def _scan_monitor_path():
 def _scan_title_path():
     return Path(__file__).resolve().parent.parent / "scanner" \
         / "scan_title.sh"
+
+
+def _scan_promote_path():
+    return Path(__file__).resolve().parent.parent / "scanner" \
+        / "promote_filter.py"
 
 
 def _scan_state_path(slug):
@@ -3089,6 +3098,46 @@ def _handle_scan_restart(params):
                  "service": service}
 
 
+def _handle_promote(params):
+    """POST /promote?slug=: eyes-free promotion via a promote_filter.py
+    subprocess (--apply: guest extension storage + library registry,
+    takes effect immediately). This handler never talks CDP itself;
+    the subprocess does (and prints a single-line JSON summary last)."""
+    slug = str(_param(params, "slug") or "").strip()
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    runs_dir = _scan_runs_dir()
+    if not (runs_dir / f"{slug}.asset.json").exists() \
+            or not (runs_dir / f"{slug}.syft.json").exists():
+        return 404, {"ok": False,
+                     "error": f"no scan artifacts for slug {slug}"}
+    try:
+        result = subprocess.run(
+            [sys.executable, str(_scan_promote_path()),
+             "--slug", slug, "--runs-dir", str(runs_dir), "--apply"],
+            capture_output=True, text=True, timeout=180)
+    except Exception as exc:
+        return 502, {"ok": False, "error": repr(exc)}
+    tail = "\n".join(part for part in
+                     ((result.stderr or "").strip(),
+                      (result.stdout or "").strip()) if part)[-2000:]
+    lines = [line for line in (result.stdout or "").splitlines()
+             if line.strip()]
+    parsed = None
+    if lines:
+        try:
+            candidate = json.loads(lines[-1])
+        except (TypeError, ValueError):
+            candidate = None
+        if isinstance(candidate, dict):
+            parsed = candidate
+    if result.returncode != 0 or parsed is None \
+            or parsed.get("ok") is not True:
+        return 502, {"ok": False, "error": tail or "promote failed"}
+    parsed["ok"] = True
+    return 200, parsed
+
+
 def _schedule_control_restart():
     """Restart this server in place: after a beat (so the 200 reply
     flushes), execv a fresh interpreter on the stored bind/port.
@@ -3134,6 +3183,8 @@ def handle(action, params):
         return _handle_scan_stop(params)
     if action == "scan-restart":
         return _handle_scan_restart(params)
+    if action == "promote":
+        return _handle_promote(params)
     if action == "control-restart":
         return _handle_control_restart(params)
     if action == "scan-state":

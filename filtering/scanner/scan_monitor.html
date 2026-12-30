@@ -349,13 +349,15 @@
     <h2 id="opHead">Operator controls</h2>
     <p class="sub">Restart or kick things without an agent session.
       Stop and Restart scan act on the monitored slug
-      (<span id="opSlug">—</span>). Seek uses presentation time.</p>
+      (<span id="opSlug">—</span>). Seek uses presentation time.
+      Promote applies two-pass-verified cuts live.</p>
     <div class="op-row">
       <button id="opRefreshBtn" type="button">Refresh status</button>
       <button id="opPauseBtn" type="button">Pause player</button>
       <button id="opPlayBtn" type="button">Resume player</button>
       <button id="opStopBtn" class="danger" type="button" disabled>Stop scan</button>
       <button id="opRestartScanBtn" class="danger" type="button" disabled>Restart scan</button>
+      <button id="opPromoteBtn" class="danger" type="button" disabled title="Applies two-pass-verified cuts (localize confirmed, refine corroborated) to the player live. Unverified spans are excluded.">Promote verified intervals</button>
       <button id="opRestartControlBtn" class="danger" type="button">Restart control server</button>
     </div>
     <div class="form-row" style="margin-bottom:0">
@@ -414,6 +416,7 @@
   var opPlayBtn = document.getElementById('opPlayBtn');
   var opStopBtn = document.getElementById('opStopBtn');
   var opRestartScanBtn = document.getElementById('opRestartScanBtn');
+  var opPromoteBtn = document.getElementById('opPromoteBtn');
   var opRestartControlBtn = document.getElementById('opRestartControlBtn');
   var opSeekInput = document.getElementById('opSeekInput');
   var opSeekBtn = document.getElementById('opSeekBtn');
@@ -1224,10 +1227,14 @@
     opMsgEl.textContent = text || '';
     opMsgEl.className = isError ? 'err' : '';
   }
+  // Promote runs server-side for ~10-30s; while in flight the button
+  // stays disabled even though updateOpControls() re-runs each poll.
+  var promoteInFlight = false;
   function updateOpControls() {
     var slug = currentSlug();
     opStopBtn.disabled = !slug;
     opRestartScanBtn.disabled = !slug;
+    opPromoteBtn.disabled = !slug || promoteInFlight;
     opSlugEl.textContent = slug || '—';
   }
   function opPost(path) {
@@ -1344,6 +1351,53 @@
         setOpMsg('Restart scan failed (' + res.status + ')' + opErrText(res), true);
       }
     }).catch(opUnreachable);
+  });
+  // Promote: build the filter from two-pass-verified intervals and
+  // apply it to the player live via the control server. Segment
+  // start/end in the response are presentation seconds, so they are
+  // formatted with fmtClock directly (no chunk conversion).
+  function promoteRanges(segs) {
+    var out = [];
+    var n = Math.min(segs.length, 4);
+    for (var i = 0; i < n; i++) {
+      var seg = segs[i];
+      if (seg && typeof seg === 'object') {
+        out.push(fmtClock(seg.start) + '–' + fmtClock(seg.end));
+      }
+    }
+    var extra = segs.length - out.length;
+    return out.join(', ') + (extra > 0 ? '… (+' + extra + ' more)' : '');
+  }
+  opPromoteBtn.addEventListener('click', function () {
+    var slug = currentSlug();
+    if (!slug || promoteInFlight) return;
+    if (!confirm('Promote two-pass-verified intervals for slug ' + slug + '? This applies blackouts to the player immediately (no commit needed). Unverified spans are excluded.')) return;
+    promoteInFlight = true;
+    opPromoteBtn.disabled = true;
+    setOpMsg('Promoting ' + slug + '… (takes ~30s)');
+    opPost('/promote?slug=' + encodeURIComponent(slug)).then(function (res) {
+      promoteInFlight = false;
+      updateOpControls();
+      if (res.ok) {
+        var data = res.data || {};
+        var segs = Array.isArray(data.segments) ? data.segments : [];
+        var cuts = isFinite(Number(data.cuts)) && data.cuts !== undefined && data.cuts !== null
+          ? Number(data.cuts) : segs.length;
+        var ranges = promoteRanges(segs);
+        setOpMsg('Promoted ' + cuts + (cuts === 1 ? ' cut' : ' cuts') +
+          ' for slug ' + slug +
+          (ranges ? ': ' + ranges : '') +
+          (data.pushed ? ' · pushed to player' : (data.pushed === false ? ' · not pushed to player' : '')) +
+          (data.registry ? ' · registered' : ''));
+        pollState();
+      } else {
+        setOpMsg('Promote failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(function () {
+      promoteInFlight = false;
+      updateOpControls();
+      opUnreachable();
+    });
   });
   opRestartControlBtn.addEventListener('click', function () {
     if (!confirm('Restart the control server? This page will briefly show offline, then reconnect.')) return;

@@ -233,6 +233,10 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default=None,
                     help="markdown report path (default: "
                          "<runs-dir>/<slug>-refine-report.md)")
+    ap.add_argument("--json-out", default=None,
+                    help="also write the summarize() dict (windows/"
+                         "intervals/review, exactly as returned) as JSON "
+                         "to this path")
     args = ap.parse_args(argv)
 
     runs = Path(args.runs_dir)
@@ -253,6 +257,12 @@ def main(argv=None) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(build_markdown(args.slug, result, asset_id),
                         encoding="utf-8")
+    if args.json_out:
+        json_path = Path(args.json_out)
+        if json_path.parent and str(json_path.parent) not in ("", "."):
+            json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(result, indent=2) + "\n",
+                             encoding="utf-8")
     print(f"[summarize-refine] windows={len(result['windows'])} "
           f"records={sum(len(w['records']) for w in result['windows'])} "
           f"intervals={len(result['intervals'])} review={len(result['review'])} "

@@ -339,6 +339,36 @@ class CliTest(unittest.TestCase):
             self.assertIn("w00", text)
             self.assertIn("MISSING", text)
 
+    def test_main_json_out_writes_summarize_dict_sidecar(self):
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            (runs / "myshow-refine-w00.frames.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in [
+                    rec(10.0, 0.0),
+                    rec(12.0, 0.69, {"nudity": 2}, "exposed"),
+                    rec(14.0, 0.0),
+                ]), encoding="utf-8")
+            log_path = runs / "myshow-refine.log"
+            log_path.write_text(
+                "w00: trigger_pres=1000.0 sampling 10s at 0.5x\n",
+                encoding="utf-8")
+            out_path = runs / "myshow-refine-report.md"
+            json_path = runs / "myshow-refine.json"
+            rc = summarize_refine.main([
+                "--slug", "myshow", "--runs-dir", str(runs),
+                "--log", str(log_path), "--out", str(out_path),
+                "--json-out", str(json_path)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_path.exists())
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(data.keys()),
+                             ["intervals", "review", "windows"])
+            self.assertEqual([w["name"] for w in data["windows"]], ["w00"])
+            self.assertEqual(len(data["intervals"]), 1)
+            self.assertAlmostEqual(data["intervals"][0]["start"], 1001.0)
+            self.assertEqual(data["intervals"][0].get("category"), "nudity")
+            self.assertEqual(data["review"], [])
+
     def test_main_exit2_when_no_triggers_and_no_frames(self):
         with TemporaryDirectory() as td:
             runs = Path(td)

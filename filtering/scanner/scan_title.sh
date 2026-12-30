@@ -287,6 +287,7 @@ print(max(0.0, float(first) - 50.0) if first is not None else "")
       || log "WARNING: auto-refine failed (see $RUNS/$SLUG-refine.log); localize report stands"
     python3 filtering/scanner/summarize_refine.py --slug "$SLUG" \
       --runs-dir "$RUNS" --log "$RUNS/$SLUG-refine.log" \
+      --json-out "$RUNS/$SLUG-refine.json" \
       || log "WARNING: refine summary failed"
     log "Refine report: $RUNS/$SLUG-refine-report.md (log: $RUNS/$SLUG-refine.log)"
     write_state done
