@@ -272,6 +272,55 @@ def _touch_scan_state(state_path, phase="refine") -> bool:
         return False
 
 
+_SEED_PRES_EXPR = """(() => { const out = [];
+  const walk = (root) => {
+    try { root.querySelectorAll('[role=slider]').forEach(e => {
+      out.push([e.getAttribute('aria-valuenow'),
+                e.getAttribute('aria-valuemax')]); }); } catch (err) {}
+    try { root.querySelectorAll('*').forEach(el => {
+      if (el.shadowRoot) walk(el.shadowRoot); }); } catch (err) {} };
+  walk(document);
+  return JSON.stringify(out); })()"""
+
+
+def _pick_seed_pres(pairs):
+    """Seed presentation time from slider (now, max) pairs: the
+    progress slider is the pair with the largest valuemax (>600
+    excludes volume); ties resolve to the larger now. None when no
+    usable pair -- traverse then starts continuity from 0 as before.
+    (Cold-starting continuity at prev=0 mid-episode makes ax_pres
+    pick the wrong remaining-time candidate and traverse can chase
+    a phantom pres forever -- verified live.)"""
+    best = None
+    for pair in pairs or []:
+        try:
+            now_f, max_f = float(pair[0]), float(pair[1])
+        except Exception:
+            continue
+        if max_f != max_f or max_f in (float("inf"), float("-inf")) \
+                or now_f != now_f or now_f in (float("inf"), float("-inf")):
+            continue
+        if max_f <= 600:
+            continue
+        if best is None or (max_f, now_f) > best:
+            best = (max_f, now_f)
+    return best[1] if best else None
+
+
+async def _seed_pres(cdp):
+    """Initial presentation-time continuity anchor for traverse():
+    wake chrome, read slider (now,max) pairs, pick the progress
+    slider. Returns float|None (None -> traverse starts at 0)."""
+    try:
+        await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
+                       x=494, y=300)
+        await asyncio.sleep(0.7)
+        raw = await cdp.eval(_SEED_PRES_EXPR)
+        return _pick_seed_pres(json.loads(raw))
+    except Exception:
+        return None
+
+
 async def traverse(cdp, targets, asset_uuid, traverse_rate,
                    state_path=None, heartbeat_s=10.0):
     """Play at traverse_rate until pres reaches targets[0]; return (name, pres).
@@ -279,7 +328,8 @@ async def traverse(cdp, targets, asset_uuid, traverse_rate,
     When ``state_path`` is given, heartbeat the scan-state file (see
     _touch_scan_state) at most every ``heartbeat_s`` seconds so its
     mtime/updated_at stay fresh across long traverse gaps."""
-    prev, smax = 0.0, None
+    prev = await _seed_pres(cdp) or 0.0
+    smax = None
     none_streak = 0
     recovered = False
     deadline = time.time() + 3600

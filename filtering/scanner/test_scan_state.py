@@ -553,16 +553,72 @@ class BudgetElapsedTest(unittest.TestCase):
 
 class ChunkAdTrackerTest(unittest.TestCase):
     """ChunkAdTracker: provisional constant-short-duration chunk
-    heuristic (tracker-style), chunk-local samples only."""
+    heuristic (tracker-style) gated on frozen-pres evidence, chunk-
+    local samples only."""
 
     def setUp(self):
         self.ls = _load_live_sample(self)
 
     def test_constant_short_dur_ad_from_second_sample(self):
+        # Constant short dur AND frozen pres_now: ad once the frozen
+        # span reaches >=5 chunk-seconds with >=2 readings.
         tracker = self.ls.ChunkAdTracker()
-        self.assertFalse(tracker.update(20.0, 50.08))
-        self.assertTrue(tracker.update(20.4, 50.08))
-        self.assertTrue(tracker.update(20.8, 50.08))
+        self.assertFalse(tracker.update(20.0, 50.08, pres_now=1000))
+        self.assertFalse(tracker.update(22.0, 50.08, pres_now=1000))
+        self.assertFalse(tracker.update(24.0, 50.08, pres_now=1000))
+        self.assertTrue(tracker.update(25.5, 50.08, pres_now=1000))
+
+    def test_constant_short_content_segment_advancing_pres_is_not_ad(self):
+        # Regression (live bug): a legitimate short CONTENT segment
+        # reports a constant ~80s asset duration from its first tick --
+        # indistinguishable by (t, dur) from an ad spot -- but its
+        # pres_now ADVANCES with t, so it must never be skipped.
+        tracker = self.ls.ChunkAdTracker()
+        for i in range(12):
+            t = 21.0 + 5.0 * i
+            pres_now = 1408.0 + (t - 21.0)
+            self.assertFalse(
+                tracker.update(t, 80.117, pres_now=pres_now),
+                f"t={t} pres_now={pres_now}")
+
+    def test_constant_short_dur_without_pres_now_is_not_ad(self):
+        # Duration never votes alone: with no pres_now readings the
+        # frozen-evidence requirement can never be met.
+        tracker = self.ls.ChunkAdTracker()
+        for t in (20.0, 22.0, 26.0, 30.0):
+            self.assertFalse(
+                tracker.update(t, 50.08, pres_now=None), f"t={t}")
+
+    def test_frozen_pres_requires_current_tick_reading(self):
+        # A stale anchor (slider unmounted this tick) is not frozen
+        # evidence; a fresh equal reading at >=5 chunk-seconds is.
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(20.0, 50.08, pres_now=1000))
+        self.assertFalse(tracker.update(22.0, 50.08, pres_now=1000))
+        self.assertFalse(tracker.update(26.0, 50.08, pres_now=None))
+        self.assertTrue(tracker.update(27.0, 50.08, pres_now=1000))
+
+    def test_frozen_pres_but_growing_dur_is_content(self):
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(20.0, 50.0, pres_now=1000))
+        self.assertFalse(tracker.update(22.0, 506.0, pres_now=1000))
+        # Frozen span reached, but dur grew past the constant-short rule.
+        self.assertFalse(tracker.update(26.0, 506.0, pres_now=1000))
+        self.assertFalse(tracker.update(30.0, 506.0, pres_now=1000))
+        self.assertEqual(tracker.chunk["dur_first"], 50.0)
+        self.assertEqual(tracker.chunk["dur_max"], 506.0)
+
+    def test_boundary_reset_clears_pres_anchor(self):
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(20.0, 50.08, pres_now=1000))
+        self.assertTrue(tracker.update(26.0, 50.08, pres_now=1000))
+        # t drop 26 -> 0 (>25s): new chunk; anchor reset even though
+        # pres_now carries the same value, so frozen evidence must be
+        # re-earned (>=5 chunk-seconds) in the new chunk.
+        self.assertFalse(tracker.update(0.0, 50.08, pres_now=1000))
+        self.assertEqual(tracker.chunk_index, 1)
+        self.assertFalse(tracker.update(4.0, 50.08, pres_now=1000))
+        self.assertTrue(tracker.update(5.5, 50.08, pres_now=1000))
 
     def test_growing_dur_is_content(self):
         tracker = self.ls.ChunkAdTracker()
@@ -595,11 +651,11 @@ class ChunkAdTrackerTest(unittest.TestCase):
 
     def test_constant_dur_but_t_past_dur_is_content(self):
         tracker = self.ls.ChunkAdTracker()
-        self.assertFalse(tracker.update(20.0, 50.0))
-        self.assertTrue(tracker.update(30.0, 50.0))
-        self.assertTrue(tracker.update(50.0, 50.0))
+        self.assertFalse(tracker.update(20.0, 50.0, pres_now=1000))
+        self.assertTrue(tracker.update(30.0, 50.0, pres_now=1000))
+        self.assertTrue(tracker.update(50.0, 50.0, pres_now=1000))
         # t_max 56 > dur_max + 5: the chunk grew, not still that ad.
-        self.assertFalse(tracker.update(56.0, 50.0))
+        self.assertFalse(tracker.update(56.0, 50.0, pres_now=1000))
 
     def test_boundary_drop_resets_chunk(self):
         tracker = self.ls.ChunkAdTracker()

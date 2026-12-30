@@ -712,7 +712,8 @@ class ChunkAdTracker:
 
     Simplified mirror of ``AbsoluteTracker._provisional_ad`` in
     broadcast/control_server.py: feed every non-paused play tick with
-    ``(t, dur)`` (chunk-local player times); :meth:`update` reports
+    ``(t, dur, pres_now)`` (chunk-local player times plus the
+    presentation-clock seek-slider value); :meth:`update` reports
     whether the *current* chunk looks like an ad pod. No offset math
     -- scanner records stay chunk-local and content_time reconstructs
     absolute content time offline as before.
@@ -724,18 +725,40 @@ class ChunkAdTracker:
     ``dur_first`` is set on the first finite dur and ``dur_max`` is
     the max of finite durs. A None/non-finite ``t`` does not update
     any stats and returns False (fail-open: scan normally).
+
+    Duration alone is NOT enough to call a chunk an ad: Disney's
+    chunked-player content segments can report a constant short
+    asset duration (~80s) from their first tick, indistinguishable
+    by ``(t, dur)`` from an ad spot -- that false positive skipped
+    sampling an entire legitimate content chunk live. The reliable
+    discriminator is the presentation clock: during a real ad pod
+    ``pres_now`` freezes while chunk ``t`` advances, whereas during
+    content it advances with ``t`` (stepwise, changing at least
+    every ~1 presentation second, so a content anchor resets long
+    before 5 chunk-seconds elapse). The duration branch therefore
+    also requires frozen-pres evidence (see :meth:`update`); with
+    no ``pres_now`` readings duration never votes alone.
     """
 
     def __init__(self):
         self.chunk_index = 0
         self.last_t = None
         self.chunk = None
+        self.pres_anchor_val = None
+        self.pres_anchor_t = None
+        self.pres_anchor_readings = 0
+
+    def _reset_pres_anchor(self):
+        self.pres_anchor_val = None
+        self.pres_anchor_t = None
+        self.pres_anchor_readings = 0
 
     def _new_chunk(self, t_f, dur_f):
         self.chunk = {"dur_first": dur_f, "dur_max": dur_f,
                       "t_min": t_f, "t_max": t_f, "samples": 1}
+        self._reset_pres_anchor()
 
-    def _provisional_ad(self) -> bool:
+    def _provisional_ad(self, pres_frozen=False) -> bool:
         chunk = self.chunk
         if chunk is None:
             return False
@@ -749,16 +772,21 @@ class ChunkAdTracker:
             # is the ad signal for dur-None chunks; duration only
             # votes once a finite duration has been reported.
             return False
-        # Constant short duration = ad pod -- but only while t stays
-        # within it (an MSE chunk may first report a short finite
-        # duration and then grow; t past dur_max means it grew).
-        return (chunk["samples"] >= 2
+        # Constant short duration + frozen presentation clock = ad
+        # pod -- but only while t stays within it (an MSE chunk may
+        # first report a short finite duration and then grow; t past
+        # dur_max means it grew). The frozen-pres requirement is what
+        # keeps legitimate short CONTENT segments (constant short
+        # ``dur`` but ``pres_now`` advancing with ``t``) from being
+        # skipped as ads.
+        return (pres_frozen
+                and chunk["samples"] >= 2
                 and chunk["dur_first"] is not None
                 and (chunk["dur_max"] - chunk["dur_first"]) <= 1
                 and chunk["dur_max"] <= 240
                 and (chunk["t_max"] or 0) <= chunk["dur_max"] + 5)
 
-    def update(self, t, dur) -> bool:
+    def update(self, t, dur, pres_now=None) -> bool:
         """Feed one play tick; True iff the current chunk is
         provisionally an ad. None/non-finite ``t`` -> False, no stats
         updated."""
@@ -766,6 +794,7 @@ class ChunkAdTracker:
         if t_f is None:
             return False
         dur_f = _finite_number(dur)
+        pres_f = _finite_number(pres_now)
         if self.chunk is None:
             self._new_chunk(t_f, dur_f)
         elif self.last_t is not None and t_f < self.last_t - 25:
@@ -781,8 +810,33 @@ class ChunkAdTracker:
             chunk["t_min"] = min(chunk["t_min"], t_f)
             chunk["t_max"] = max(chunk["t_max"], t_f)
             chunk["samples"] += 1
+        # Presentation-clock anchor (reset at every chunk boundary via
+        # _new_chunk): a finite pres_now differing from the anchor
+        # starts a new anchor at this tick; an equal reading
+        # increments the count of readings at the anchor value.
+        if pres_f is not None:
+            if (self.pres_anchor_val is None
+                    or pres_f != self.pres_anchor_val):
+                self.pres_anchor_val = pres_f
+                self.pres_anchor_t = t_f
+                self.pres_anchor_readings = 1
+            else:
+                self.pres_anchor_readings += 1
+        # Frozen evidence requires a CURRENT-tick reading equal to the
+        # anchor (not a stale cached anchor from when the slider was
+        # mounted): readings >= 2 at the same value spanning >= 5
+        # chunk-seconds. Content pres_now advances with t, so its
+        # anchor resets long before 5 chunk-seconds elapse.
+        pres_frozen = (
+            pres_f is not None
+            and self.pres_anchor_val is not None
+            and pres_f == self.pres_anchor_val
+            and self.pres_anchor_readings >= 2
+            and self.pres_anchor_t is not None
+            and (t_f - self.pres_anchor_t) >= 5.0
+        )
         self.last_t = t_f
-        return self._provisional_ad()
+        return self._provisional_ad(pres_frozen)
 
 
 class PresOffsetTracker:
@@ -2167,7 +2221,8 @@ async def run(args) -> int:
                         ad_reason = None
                         if skip_ads:
                             dom_ad, dom_reason = await probe_ad()
-                            dur_ad = chunk_ad.update(t, state.get("dur"))
+                            dur_ad = chunk_ad.update(
+                                t, state.get("dur"), state.get("pres_now"))
                             is_ad = dom_ad or dur_ad
                             ad_reason = dom_reason or "duration"
                         if is_ad:

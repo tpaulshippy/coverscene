@@ -259,6 +259,29 @@ class WindowEndPresTest(unittest.TestCase):
         self.assertTrue(refine_window.reached_window_end(1490.1, 1490.0))
 
 
+class PickSeedPresTest(unittest.TestCase):
+    def test_progress_slider_wins_over_volume(self):
+        import refine_window
+        self.assertEqual(
+            refine_window._pick_seed_pres([["70", "100"], ["1447", "2562"]]),
+            1447.0)
+
+    def test_no_usable_pair_returns_none(self):
+        import refine_window
+        self.assertIsNone(refine_window._pick_seed_pres([]))
+        self.assertIsNone(refine_window._pick_seed_pres(None))
+        self.assertIsNone(refine_window._pick_seed_pres([["70", "100"]]))
+        self.assertIsNone(
+            refine_window._pick_seed_pres([["x", "2562"], [None, None]]))
+
+    def test_largest_max_then_largest_now(self):
+        import refine_window
+        self.assertEqual(
+            refine_window._pick_seed_pres(
+                [["100", "2562"], ["200", "2562"], ["900", "2000"]]),
+            200.0)
+
+
 class TouchScanStateTest(unittest.TestCase):
     def test_updates_phase_and_updated_at_preserving_other_fields(self):
         import refine_window
