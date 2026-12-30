@@ -4,8 +4,11 @@
 Small HTTP server (binds ONE address -- pass the Mac's Tailscale IPv4)
 that drives the guest <video> element over the CDP tunnel:
 
-  GET  /state            -> {"paused", "t", "dur", "title"} (guest tab title;
-                              the player page shows it as the show name)
+  GET  /state            -> {"paused", "t", "dur", "title", "tab_visible", ...}
+                              (guest tab title; the player page shows it as
+                              the show name; tab_visible=false means another
+                              guest tab is covering the player -- tab_guard
+                              fronts it again)
   POST /play  /pause  /toggle
   POST /skip?delta=10    (relative seek, seconds, may be negative)
   POST /seek?t=123       (absolute seek)
@@ -75,6 +78,9 @@ STATE_EXPR = ("(() => { const v = " + _BEST + "; " + _FIND_SLIDER_JS +
               " rate: v ? v.playbackRate : null, url: location.href,"
               " pres_now: s ? parseFloat(s.getAttribute('aria-valuenow')) : null,"
               " pres_max: s ? parseFloat(s.getAttribute('aria-valuemax')) : null,"
+              " tab_visible: document.visibilityState === 'visible',"
+              " tab_focused: document.hasFocus(),"
+              " vw: innerWidth, vh: innerHeight,"
               " title: document.title}); })()")
 
 # Hide Disney+'s own player chrome (title bug top strip, seek bar +
@@ -96,10 +102,16 @@ STATE_EXPR = ("(() => { const v = " + _BEST + "; " + _FIND_SLIDER_JS +
 # fade pulses): a document-level rule for the host, plus a :host rule
 # ONLY in that host's shadow root. Already-injected styles converge
 # by textContent comparison on each visit/hide.
+# v5 also hides the pointer itself (*{cursor:none!important} in BASE_CSS,
+# so it lands in the document and every visited shadow root): the wake
+# mousemove leaves the guest pointer parked wherever it fired, and that
+# pointer is composited into the broadcast framebuffer -- over the page
+# it must simply not exist. (Over Chrome's own UI the native cursor
+# still shows, which is fine: that area is outside the broadcast crop.)
 _HIDE_CHROME_EXPR = """(() => {
   const SEL = '.controls-header, .controls-footer';
   const OVERLAY_TAG = 'MAIN-APP-CONTROLS-OVERLAY';
-  const BASE_CSS = '.controls-header,.controls-footer{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
+  const BASE_CSS = '.controls-header,.controls-footer{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}*{cursor:none!important}';
   const DOC_CSS = 'main-app-controls-overlay::before,main-app-controls-overlay::after{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
   const HOST_CSS = ':host::before,:host::after{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
   const ensureStyle = (root, isOverlay) => {
@@ -158,7 +170,9 @@ _HIDE_CHROME_EXPR = """(() => {
   const hide = () => visit(document);
   const first = hide();
   // Version-gated reinstall so updated observer logic deploys live
-  // on the next eval (no page reload). v4 callback stays targeted:
+  // on the next eval (no page reload). v5 = BASE_CSS cursor:none (see
+  // header comment); the stylesheet converges by textContent either
+  // way. v4 callback stays targeted:
   // it only re-hides, scoped to the mutated root (getRootNode()),
   // when header/footer actually mount/change, a container class
   // toggles, or a NEW shadow root appears (observe + style it via
@@ -172,7 +186,7 @@ _HIDE_CHROME_EXPR = """(() => {
   // the overlay-host ::before/::after scrim rules (document-level,
   // plus :host only in the overlay host's shadow root -- see
   // ensureStyle); existing v3 styles converge by textContent.
-  var SYFT_CHROME_V = 4;
+  var SYFT_CHROME_V = 5;
   if (window.__syftChromeObserverV !== SYFT_CHROME_V) {
     if (window.__syftChromeObserver) { try { window.__syftChromeObserver.disconnect(); } catch (e) {} }
     window.__syftWatchedRoots = new WeakSet();
@@ -354,6 +368,53 @@ def fetch_ax_clock():
 _AX_WAKE_S = 0.6
 _AX_POLL_S = 0.04
 
+# Pointer hygiene for the broadcast: player wakes need a real pointer
+# move over the page (a centre mouseMoved mounts Disney+'s chrome / AX
+# slider nodes -- verified live), but the guest pointer is composited
+# into the framebuffer blood-stream broadcasts, so leaving it parked
+# at the wake point puts a cursor in the middle of the phone video.
+# Wake at the proven centre point (494,300 = centre of the 988x605
+# guest viewport), then park at the viewport's bottom-right corner:
+# the arrow glyph extends down/right of its hotspot, so parked there
+# it falls off-frame / outside the crop. _hide_chrome_and_park runs
+# the hide AFTER the park move, because that move itself re-wakes
+# Disney's chrome. (The v5 cursor:none stylesheet in _HIDE_CHROME_EXPR
+# hides the pointer over the page regardless of position; parking is
+# the belt to that suspender, and covers fullscreen.)
+# NOTE: this CDP park moves only Chrome's internal hover pointer.
+# The guest OS (QEMU usb-tablet) pointer -- the one composited into
+# the broadcast framebuffer -- is parked over VNC by tab_guard
+# (VncPointerPark); CDP dispatchMouseEvent does not move it.
+_WAKE_POINT = (494, 300)
+_VIEWPORT_EXPR = "JSON.stringify({vw: innerWidth, vh: innerHeight})"
+
+
+async def _park_cursor(cdp):
+    """Best-effort move of the pointer to the viewport bottom-right
+    corner. Never raises: pointer hygiene must not fail the enclosing
+    control action."""
+    try:
+        m = json.loads(await cdp.eval(_VIEWPORT_EXPR))
+        x = max(0, int(m["vw"]) - 2)
+        y = max(0, int(m["vh"]) - 2)
+    except Exception:
+        return
+    try:
+        await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
+                       x=x, y=y)
+    except Exception:
+        pass
+
+
+async def _hide_chrome_and_park(cdp):
+    """Park the pointer, then hide player chrome (the park move
+    re-wakes the chrome, so hide must come last)."""
+    await _park_cursor(cdp)
+    try:
+        await cdp.eval(_HIDE_CHROME_EXPR)
+    except Exception:
+        pass
+
 
 def _ax_midpoint(s1, s2):
     """(t_mid, t2) from the STATE samples bracketing an AX fetch."""
@@ -435,7 +496,7 @@ async def _ax_clock_now():
         except Exception:
             pass
         await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
-                       x=494, y=300)
+                       x=_WAKE_POINT[0], y=_WAKE_POINT[1])
         wake_deadline = time.monotonic() + _AX_WAKE_S
         while True:
             _poll_ax, poll_now, poll_max = await _ax_attempt(cdp)
@@ -445,10 +506,9 @@ async def _ax_clock_now():
             if time.monotonic() >= wake_deadline:
                 break
             await asyncio.sleep(_AX_POLL_S)
-        try:
-            await cdp.eval(_HIDE_CHROME_EXPR)
-        except Exception:
-            pass
+        # Park the pointer off the wake point before hiding (the park
+        # move re-wakes chrome, hence park-then-hide order).
+        await _hide_chrome_and_park(cdp)
         s1 = json.loads(await cdp.eval(STATE_EXPR))
         ax, _slider_now, _slider_max = await _ax_attempt(cdp)
         s2 = json.loads(await cdp.eval(STATE_EXPR))
@@ -1119,7 +1179,8 @@ async def _keyboard_skip(delta):
         vk = 39 if delta > 0 else 37
         presses = max(1, round(abs(delta) / 10))
         await cdp.call("Input.dispatchMouseEvent",
-                       type="mouseMoved", x=494, y=300)
+                       type="mouseMoved",
+                       x=_WAKE_POINT[0], y=_WAKE_POINT[1])
         await asyncio.sleep(0.3)
         for _ in range(presses):
             await cdp.call("Input.dispatchKeyEvent", type="keyDown",
@@ -1144,10 +1205,7 @@ async def _keyboard_skip(delta):
             now = json.loads(await cdp.eval(STATE_EXPR))
             if not now.get("paused"):
                 await cdp.eval(restore)
-        try:
-            await cdp.eval(_HIDE_CHROME_EXPR)
-        except Exception:
-            pass
+        await _hide_chrome_and_park(cdp)
         return json.loads(await cdp.eval(STATE_EXPR))
 
 
@@ -1185,7 +1243,8 @@ async def _cc_apply(on):
     async with CDP(page_ws()) as cdp:
         await cdp.call("Runtime.enable")
         await cdp.call("Input.dispatchMouseEvent",
-                       type="mouseMoved", x=494, y=300)
+                       type="mouseMoved",
+                       x=_WAKE_POINT[0], y=_WAKE_POINT[1])
         await asyncio.sleep(0.8)
         try:
             await cdp.eval(_HIDE_CHROME_EXPR)
@@ -1231,10 +1290,7 @@ async def _cc_apply(on):
         else:
             await esc()
             verified_on = currently_on
-        try:
-            await cdp.eval(_HIDE_CHROME_EXPR)
-        except Exception:
-            pass
+        await _hide_chrome_and_park(cdp)
         state = json.loads(await cdp.eval(STATE_EXPR))
         state["cc_on"] = verified_on
         return state
@@ -1270,11 +1326,13 @@ async def _click_seek_bar(cdp, target_pres):
     fraction target/max. Returns True when a usable slider was
     clicked. (Idle-hidden controls report no rect, so the wake +
     fresh rect read must happen here, not in callers.)"""
-    await cdp.call("Input.dispatchMouseEvent", type="mouseMoved", x=494, y=300)
+    await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
+                   x=_WAKE_POINT[0], y=_WAKE_POINT[1])
     await asyncio.sleep(1.0)
     info = json.loads(await cdp.eval(_SEEK_INFO_EXPR))
     maxv = info.get("max")
     if not (info.get("w") and maxv and maxv > 0):
+        await _hide_chrome_and_park(cdp)
         return False
     frac = min(1.0, max(0.0, float(target_pres) / float(maxv)))
     # Scrub-drag semantics (press, move, release): plain clicks on
@@ -1295,6 +1353,9 @@ async def _click_seek_bar(cdp, target_pres):
     await cdp.call("Input.dispatchMouseEvent", type="mouseReleased",
                    x=x_rel, y=y, button="left", clickCount=1)
     await asyncio.sleep(2.0)
+    # Release leaves the pointer on the seek bar inside the crop:
+    # park it in the corner (and re-hide chrome the park move wakes).
+    await _hide_chrome_and_park(cdp)
     return True
 
 

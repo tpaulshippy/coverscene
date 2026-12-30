@@ -112,7 +112,9 @@ STATE_EXPR = """(() => { const vids = [...document.querySelectorAll('video')];
   for (const c of vids) { const r = c.getBoundingClientRect();
     const a = r.width * r.height; if (a > best) { best = a; v = c; } }
   return JSON.stringify({t: v && v.currentTime, dur: v && v.duration,
-    paused: v && v.paused, ended: v && v.ended, title: document.title});
+    paused: v && v.paused, ended: v && v.ended,
+    tab_visible: document.visibilityState === 'visible',
+    title: document.title});
 })()"""
 
 
@@ -363,6 +365,11 @@ def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
         "dur": (round(float(state["dur"]), 3)
                 if isinstance(state.get("dur"), (int, float))
                 else None),
+        # False when another guest tab covered the player at sample
+        # time (per-target CDP screenshots can still succeed then, so
+        # stamp it: those samples' meaning is suspect post-hoc).
+        # None when the STATE snapshot carried no visibility field.
+        "tab_visible": state.get("tab_visible"),
         "classifier": result["score"],
         "verifier": None,
         "hits": result["hits"],

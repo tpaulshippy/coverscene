@@ -45,7 +45,9 @@ rm -f "$SERVE_DIR/hls"/*.ts "$SERVE_DIR/hls/index.m3u8"
 
 python3 "$HERE/serve_nocache.py" --bind "$TS_IP" --directory "$SERVE_DIR" --port "$HTTP_PORT" >/dev/null 2>&1 &
 SERVER_PID=$!
+GUARD_PID=""
 cleanup() {
+  [ -n "$GUARD_PID" ] && kill "$GUARD_PID" 2>/dev/null || true
   kill "$SERVER_PID" 2>/dev/null || true
   rm -f "$SERVE_DIR/hls"/*.ts "$SERVE_DIR/hls/index.m3u8"
 }
@@ -65,6 +67,17 @@ if [ "${CROP:-1}" != "0" ]; then
     echo "crop: rect unavailable, streaming full frame" >&2
     rm -f "$CROP_FILE"
   fi
+fi
+
+# Tab guard: the broadcast shows whatever tab is foreground in the
+# guest window, so keep the player tab fronted (and spare
+# about:blank tabs closed) for the whole stream. TAB_GUARD=0 disables.
+# Skipped if one is already running (e.g. started by scan_title.sh);
+# a pre-existing guard is left running on our exit, not killed.
+if [ "${TAB_GUARD:-1}" != "0" ] && ! pgrep -f "tab_guard.py" >/dev/null 2>&1; then
+  CDP_PORT="${CDP_PORT:-9223}" python3 "$HERE/tab_guard.py" \
+    --vnc-port "$VNC_PORT" --vnc-password-file "$TART_LOG" &
+  GUARD_PID=$!
 fi
 
 echo "stream: http://$TS_IP:$HTTP_PORT/  (iPhone Safari, live broadcast only)"

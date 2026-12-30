@@ -79,6 +79,19 @@ if ! cdp_up; then
 fi
 log "CDP up on $CDP_PORT"
 
+# --- preflight: tab guard -------------------------------------------------------
+# Keeps the player tab foreground in the guest window (a stray
+# about:blank covering it would silently corrupt CDP screenshots'
+# meaning and any concurrent phone stream). TAB_GUARD=0 disables.
+if [ "${TAB_GUARD:-1}" != "0" ] && ! pgrep -f "tab_guard.py" >/dev/null 2>&1; then
+  log "starting tab guard (log: $RUNS/tab_guard.log)"
+  CDP_PORT="$CDP_PORT" nohup python3 poc/windows-guest/host/tab_guard.py \
+    --vnc-port "${VNC_PORT:-5901}" \
+    >"$RUNS/tab_guard.log" 2>&1 &
+  sleep 1
+fi
+log "tab guard ok"
+
 # --- preflight: Ollama model + control server --------------------------------
 if command -v ollama >/dev/null 2>&1; then
   ollama list 2>/dev/null | grep -q 'qwen3-vl:2b-instruct' \

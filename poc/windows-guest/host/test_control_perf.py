@@ -437,6 +437,8 @@ class ControlPerfTestBase(unittest.TestCase):
                 evals.append(expr)
                 if expr == cs.STATE_EXPR:
                     return json.dumps(canned)
+                if expr == cs._VIEWPORT_EXPR:
+                    return json.dumps({"vw": 988, "vh": 605})
                 return "ok"
 
         old_wake = cs._AX_WAKE_S
@@ -493,11 +495,19 @@ class ControlPerfTestBase(unittest.TestCase):
         self.assertEqual(ax, 600)
         self.assertEqual(t_mid, 300.0)
         self.assertEqual(t2, 300.0)
+        # One centre wake + one corner park (pointer hygiene: the
+        # wake point is mid-video in the broadcast if left parked).
         self.assertEqual(self._count(calls, "Input.dispatchMouseEvent",
-                                     type="mouseMoved"), 1)
+                                     type="mouseMoved"), 2)
+        moves = [p for m, p in calls
+                 if m == "Input.dispatchMouseEvent"
+                 and p.get("type") == "mouseMoved"]
+        self.assertEqual(moves[0]["x"], cs._WAKE_POINT[0])
+        self.assertEqual(moves[0]["y"], cs._WAKE_POINT[1])
+        self.assertEqual((moves[-1]["x"], moves[-1]["y"]), (986, 603))
         # warm + 2 polls + final
         self.assertEqual(self._count(calls, "Accessibility.getFullAXTree"), 4)
-        # pre-wake + post-poll + final
+        # pre-wake + post-poll (park-then-hide) + final
         self.assertEqual(evals.count(cs._HIDE_CHROME_EXPR), 3)
 
     def test_ax_still_invalid_returns_fallback_parse(self):
@@ -511,8 +521,9 @@ class ControlPerfTestBase(unittest.TestCase):
         # (legacy most-common parse of "1:42"), no exception.
         self.assertEqual(ax, 102)
         self.assertEqual(t_mid, 300.0)
+        # centre wake + corner park, as in the cold-success path
         self.assertEqual(self._count(calls, "Input.dispatchMouseEvent",
-                                     type="mouseMoved"), 1)
+                                     type="mouseMoved"), 2)
         self.assertEqual(self._count(calls, "Accessibility.getFullAXTree"), 3)
         # pre-wake + post-poll + final
         self.assertEqual(evals.count(cs._HIDE_CHROME_EXPR), 3)
@@ -523,8 +534,12 @@ class ControlPerfTestBase(unittest.TestCase):
         # including the overlay-host ::before/::after scrim rules
         # (document-level host selector + :host in its shadow root).
         self.assertIn("data-syft-chrome-hide", expr)
-        self.assertIn("SYFT_CHROME_V = 4", expr)
+        self.assertIn("SYFT_CHROME_V = 5", expr)
         self.assertIn("opacity:0!important", expr)
+        # v5: pointer hidden over the page (wake moves park it in a
+        # corner too -- see _park_cursor -- but over the video the
+        # broadcast must never show a cursor at all).
+        self.assertIn("*{cursor:none!important}", expr)
         self.assertIn("main-app-controls-overlay::before", expr)
         self.assertIn("main-app-controls-overlay::after", expr)
         self.assertIn(":host::before", expr)
