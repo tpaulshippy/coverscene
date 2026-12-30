@@ -235,7 +235,8 @@ def reconstruct(records: list, drop_threshold_s: float = 25.0,
                     "verifier": record.get("verifier"),
                     "episode": episode,
                 }
-                for key in ("error", "classifier_error", "verifier_error", "hits"):
+                for key in ("error", "classifier_error", "verifier_error", "hits",
+                            "vlm", "categories", "diff", "shot", "mode"):
                     if key in record:
                         out[key] = record[key]
                 mapped.append(out)

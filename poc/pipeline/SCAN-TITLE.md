@@ -72,6 +72,45 @@ tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 5).
    (play-through positioning only); Peacock paused seeking skips ad pods,
    so step-mode and play-mode asset clocks diverge by cumulative ads.
 
+### Disney+ refinement (`refine_window.py`, proven on Rivals S1E1)
+
+`scan_title.sh` does not automate refinement. `poc/pipeline/refine_window.py`
+does the Disney+ play-through version: one continuous session, traverse at
+2x to each window start, sample at 1x. Windows are PRES (presentation)
+seconds — the AX clock is authoritative; mapped chunk-offset times from the
+localize pass do not transfer across sessions (chunk lengths vary per
+session; mapped lagged presentation by ~0s at Ep1 chunk7 but ~40-60s at
+chunks 2/4 on Rivals).
+
+```sh
+python3 poc/pipeline/refine_window.py --slug rivals-s1e1 \
+  --asset-uuid <playback-uuid> \
+  --browse-url 'https://www.disneyplus.com/browse/entity-<uuid>' \
+  --episode-needle '<episode-row synopsis text>' \
+  --window tennis:1300:250 --window bed:3050:380
+# or --attach to reuse the current player session (no navigation)
+```
+
+Learnings baked in (each cost a failed attempt on Rivals):
+
+- **Position by AX remaining-time**, not the slider value: slider
+  `aria-valuenow` was observed frozen at 1273 while video played to ~1575.
+  valuemax (3276 on Rivals S1E1) minus remaining-time, disambiguated by
+  continuity; wake the mouse + `Accessibility.enable` before each poll.
+- **`--rate 1` in live_sample is a no-op** (SETRATE only applied when
+  != 1): the player stays at traverse rate and races past the window.
+  Drive 1x via control `/rate?rate=1` before sampling (the script does).
+- **Wedge recovery**: if AX time nodes vanish entirely (player UI
+  unmounted, spinner stuck), `Page.reload` + autoplay restores it and
+  Disney resumes near the current position. Built into the traverse loop.
+- **Fresh-start verification**: browse `clicktext` can match the header
+  "continue" synopsis instead of the episode row and silently resume
+  mid-episode. The script aborts unless the first pres reading is <300.
+- Re-apply traverse rate every poll: Disney resets playbackRate at
+  segment transitions. Expect ~0.4 content-s sample spacing at 1x.
+- Align refine records to presentation via the logged trigger:
+  `pres(t) ≈ pres_first_record + (t - t_first)` within a chunk (±3s).
+
 ## The prompt (copy-paste for an agent session)
 
 Just reference this file — the details live here, not in the prompt:
@@ -89,6 +128,8 @@ Run ./scan_title.sh --slug <slug> --service <service> --url '<url>'
 --profile <profile> for the localize pass, then:
 1. Refine each hit cluster at --step-s 1, entering continuously from ≥40s
    before (never raw-seek into a window and step — frames freeze).
+   Disney+: use refine_window.py (AX-pres traverse + 1x sampling; see
+   "Disney+ refinement" above) instead of step mode.
    Boundaries = union of passes, ends widened for the ±8s guest lag.
 2. Convert to content time with this title's measured offset
    (dur − pres_max via /state; note it in your report).
