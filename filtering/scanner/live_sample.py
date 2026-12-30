@@ -7,6 +7,8 @@ filtering/windows-vm/cdp_nav_host.py), and at each tick:
   1. reads video.currentTime (the timestamp we record),
   2. captures the page viewport via Page.captureScreenshot (bytes in
      memory only -- frames are NEVER written to disk),
+     Player chrome is hidden before each capture so frames/VLM input
+     are clean (see HIDE_CHROME_EXPR/_hide_chrome),
   3. gates on a cheap grayscale frame-diff (scene change),
   4. scores the frame with NudeNetClassifier + the safety ONNX
      classifier (SafetyClassifier),
@@ -294,6 +296,59 @@ AD_PROBE_EXPR = """(() => { try {
     adSelectorHit: adSelectorHit});
 } catch (e) {
   return JSON.stringify({text: '', classNames: '', adSelectorHit: false});
+} })()"""
+
+
+# Hide Disney player chrome before every screenshot: parent AX polls
+# (and any mouse wake) mount .controls-header/.controls-footer (seek
+# bar, pause/settings/fullscreen icons, timestamps) plus the overlay
+# ::before/::after scrims, and a full-viewport capture would burn
+# that chrome into safe-shot thumbnails and VLM/classifier input.
+# Self-contained mirror of control_server's _HIDE_CHROME_EXPR (the
+# scanner stays standalone -- do NOT import control_server): install
+# a converged <style data-syft-hide> in the document and every shadow
+# root on each capture, so remounts at chunk swaps / new shadow roots
+# are covered by the per-capture install (no MutationObserver).
+# Never throws: returns 'ok'/'err'.
+HIDE_CHROME_EXPR = """(() => { try {
+  const OVERLAY_TAG = 'MAIN-APP-CONTROLS-OVERLAY';
+  const BASE_CSS = '.controls-header,.controls-footer{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}*{cursor:none!important}';
+  const DOC_CSS = 'main-app-controls-overlay::before,main-app-controls-overlay::after{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
+  const HOST_CSS = ':host::before,:host::after{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++) {
+    const root = roots[i];
+    try {
+      const isDoc = root === document;
+      const isOverlay = !!(root.host && root.host.tagName === OVERLAY_TAG);
+      const desired = BASE_CSS + (isDoc ? DOC_CSS : (isOverlay ? HOST_CSS : ''));
+      let existing = null;
+      try {
+        existing = root.querySelector
+          ? root.querySelector('style[data-syft-hide]') : null;
+      } catch (e) {}
+      let needs = true;
+      if (existing) {
+        if (existing.textContent === desired) needs = false;
+        else existing.remove();
+      }
+      if (needs) {
+        const st = document.createElement('style');
+        st.setAttribute('data-syft-hide', '');
+        st.textContent = desired;
+        const host = isDoc
+          ? (document.head || document.documentElement) : root;
+        if (host) host.appendChild(st);
+      }
+    } catch (e) {}
+    try {
+      if (root.querySelectorAll) root.querySelectorAll('*').forEach(
+        el => { if (el.shadowRoot) roots.push(el.shadowRoot); });
+    } catch (e) {}
+  }
+  return 'ok';
+} catch (e) {
+  return 'err';
 } })()"""
 
 
@@ -1673,6 +1728,24 @@ async def run(args) -> int:
             # duration-chunk tracker. probe_ad warns only on the
             # first failure (sticky flag).
             probe_warned = False
+            # Hide player chrome before every capture (fail-open --
+            # losing the sample is worse than a frame with chrome;
+            # warns only on the first failure, sticky flag, like
+            # probe_ad below).
+            hide_chrome_warned = False
+
+            async def _hide_chrome(cdp):
+                """Install HIDE_CHROME_EXPR in document + shadow roots."""
+                nonlocal hide_chrome_warned
+                try:
+                    await cdp.eval(HIDE_CHROME_EXPR)
+                except Exception as exc:
+                    if not hide_chrome_warned:
+                        hide_chrome_warned = True
+                        print(f"[sample] warning: hide-chrome failed "
+                              f"({exc}); continuing to capture "
+                              "without it (fail-open)",
+                              file=sys.stderr, flush=True)
 
             async def probe_ad():
                 """(is_ad, reason) from the DOM ad-chrome probe."""
@@ -1824,6 +1897,7 @@ async def run(args) -> int:
                             if time.monotonic() - poll_start >= 3.0:
                                 break
                             await asyncio.sleep(0.2)
+                        await _hide_chrome(cdp)
                         screenshot = await cdp.call(
                             "Page.captureScreenshot", format="png"
                         )
@@ -2023,6 +2097,7 @@ async def run(args) -> int:
                         else:
                             was_ad = False
                             prev_was_ad = False
+                            await _hide_chrome(cdp)
                             screenshot = await cdp.call("Page.captureScreenshot", format="png")
                             raw = base64.b64decode(screenshot["data"])
                             image = Image.open(io.BytesIO(raw)).convert("RGB")

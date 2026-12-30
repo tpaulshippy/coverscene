@@ -211,6 +211,43 @@ class WindowEndPresTest(unittest.TestCase):
         self.assertTrue(refine_window.reached_window_end(1490.1, 1490.0))
 
 
+class TouchScanStateTest(unittest.TestCase):
+    def test_updates_phase_and_updated_at_preserving_other_fields(self):
+        import refine_window
+        with TemporaryDirectory() as td:
+            path = Path(td) / "myshow.scan-state.json"
+            path.write_text(json.dumps({
+                "slug": "myshow", "phase": "localize",
+                "updated_at": "2026-12-30T00:00:00+00:00",
+                "counts": {"frames": 3}, "service": "disney"}),
+                encoding="utf-8")
+            self.assertTrue(refine_window._touch_scan_state(path))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["phase"], "refine")
+            self.assertNotEqual(data["updated_at"],
+                                "2026-12-30T00:00:00+00:00")
+            self.assertEqual(data["counts"], {"frames": 3})
+            self.assertEqual(data["service"], "disney")
+            # Atomic write leaves no tmp behind.
+            self.assertEqual([p.name for p in Path(td).iterdir()],
+                             ["myshow.scan-state.json"])
+
+    def test_missing_or_corrupt_file_is_noop_never_raises(self):
+        import refine_window
+        with TemporaryDirectory() as td:
+            missing = Path(td) / "nosuch.scan-state.json"
+            self.assertFalse(refine_window._touch_scan_state(missing))
+            self.assertFalse(missing.exists())
+            self.assertFalse(refine_window._touch_scan_state(None))
+            corrupt = Path(td) / "bad.scan-state.json"
+            corrupt.write_text("{nope", encoding="utf-8")
+            self.assertFalse(refine_window._touch_scan_state(corrupt))
+            self.assertEqual(corrupt.read_text(encoding="utf-8"), "{nope")
+            nondict = Path(td) / "list.scan-state.json"
+            nondict.write_text("[1, 2]", encoding="utf-8")
+            self.assertFalse(refine_window._touch_scan_state(nondict))
+
+
 class CliTest(unittest.TestCase):
     def test_main_writes_report_and_exit_zero_with_missing_window(self):
         with TemporaryDirectory() as td:

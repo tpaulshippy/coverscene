@@ -769,7 +769,7 @@ class ControlPerfTestBase(unittest.TestCase):
     def test_scan_active_discovery(self):
         orig_runs = cs._scan_runs_dir
         try:
-            # 1. No scan files -> inactive, nulls, empty scans.
+            # 1. No scan files -> inactive, nulls, empty scans/discoverable.
             with tempfile.TemporaryDirectory() as td:
                 cs._scan_runs_dir = lambda: Path(td)
                 r = self._request("/scan-active")
@@ -780,6 +780,7 @@ class ControlPerfTestBase(unittest.TestCase):
                 self.assertIsNone(r["body"]["phase"])
                 self.assertIsNone(r["body"]["updated_at"])
                 self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["discoverable"], [])
             # 2. One fresh localize file -> active, top level mirrors it.
             with tempfile.TemporaryDirectory() as td:
                 cs._scan_runs_dir = lambda: Path(td)
@@ -799,7 +800,12 @@ class ControlPerfTestBase(unittest.TestCase):
                     "slug": "myshow", "phase": "localize",
                     "updated_at": "2026-12-30T00:00:00Z",
                     "service": "disney", "asset_id": UNKNOWN_UUID}])
-            # 3. Done (fresh), stale localize, and corrupt files ignored.
+                # Fresh scans are also discoverable (duplication is fine).
+                self.assertEqual(r["body"]["discoverable"],
+                                 r["body"]["scans"])
+            # 3. Done (fresh) and corrupt files ignored everywhere; a
+            # stale localize file is not active but IS discoverable, so
+            # the top-level slug/phase fall back to it.
             with tempfile.TemporaryDirectory() as td:
                 cs._scan_runs_dir = lambda: Path(td)
                 (Path(td) / "doneshow.scan-state.json").write_text(
@@ -814,10 +820,14 @@ class ControlPerfTestBase(unittest.TestCase):
                 self.assertEqual(r["status"], 200)
                 self.assertTrue(r["body"]["ok"])
                 self.assertFalse(r["body"]["active"])
-                self.assertIsNone(r["body"]["slug"])
-                self.assertIsNone(r["body"]["phase"])
+                self.assertEqual(r["body"]["slug"], "staleshow")
+                self.assertEqual(r["body"]["phase"], "localize")
                 self.assertIsNone(r["body"]["updated_at"])
                 self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["discoverable"], [{
+                    "slug": "staleshow", "phase": "localize",
+                    "updated_at": None, "service": None,
+                    "asset_id": None}])
             # 4. Two active files -> newest mtime first, top slug = newest.
             with tempfile.TemporaryDirectory() as td:
                 cs._scan_runs_dir = lambda: Path(td)
@@ -843,6 +853,88 @@ class ControlPerfTestBase(unittest.TestCase):
                 self.assertEqual(
                     [s["slug"] for s in r["body"]["scans"]],
                     ["newershow", "oldershow"])
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["discoverable"]],
+                    ["newershow", "oldershow"])
+            # 5. Stale in-progress refine (mtime >900s via os.utime) ->
+            # inactive with empty scans, but top-level slug/phase/
+            # updated_at mirror it and discoverable contains it (the
+            # monitor-reload-after-a-killed/traverse-gap-run case).
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                stale = Path(td) / "refineshow.scan-state.json"
+                stale.write_text(json.dumps(
+                    {"phase": "refine",
+                     "updated_at": "2026-12-30T01:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                old = time.time() - 1000
+                os.utime(stale, (old, old))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["slug"], "refineshow")
+                self.assertEqual(r["body"]["phase"], "refine")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T01:00:00Z")
+                self.assertEqual(r["body"]["discoverable"], [{
+                    "slug": "refineshow", "phase": "refine",
+                    "updated_at": "2026-12-30T01:00:00Z",
+                    "service": "disney", "asset_id": UNKNOWN_UUID}])
+            # 6. Stale done-phase state alone -> slug None, discoverable [].
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                stale = Path(td) / "doneshow.scan-state.json"
+                stale.write_text(json.dumps(
+                    {"phase": "done",
+                     "updated_at": "2026-12-30T01:00:00Z"}))
+                old = time.time() - 1000
+                os.utime(stale, (old, old))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertIsNone(r["body"]["slug"])
+                self.assertIsNone(r["body"]["phase"])
+                self.assertIsNone(r["body"]["updated_at"])
+                self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["discoverable"], [])
+            # 7. Fresh preferred over stale: a fresh localize file plus
+            # a stale refine file -> top-level slug is the FRESH one
+            # (fresh list wins over the discoverable fallback). Note a
+            # stale file's mtime is by definition older than any fresh
+            # file's, so the fresh file carries the newer mtime here;
+            # freshness, not discoverable ordering, picks the slug.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                fresh = Path(td) / "freshshow.scan-state.json"
+                fresh.write_text(json.dumps(
+                    {"phase": "localize",
+                     "updated_at": "2026-12-30T00:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                stale = Path(td) / "refineshow.scan-state.json"
+                stale.write_text(json.dumps(
+                    {"phase": "refine",
+                     "updated_at": "2026-12-30T02:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                now = time.time()
+                os.utime(fresh, (now - 100, now - 100))
+                os.utime(stale, (now - 1000, now - 1000))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertTrue(r["body"]["active"])
+                self.assertEqual(r["body"]["slug"], "freshshow")
+                self.assertEqual(r["body"]["phase"], "localize")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T00:00:00Z")
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["scans"]],
+                    ["freshshow"])
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["discoverable"]],
+                    ["freshshow", "refineshow"])
         finally:
             cs._scan_runs_dir = orig_runs
 

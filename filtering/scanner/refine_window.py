@@ -70,6 +70,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -214,14 +215,56 @@ async def reload_recover(cdp):
                    f"return 'ok'}})()")
 
 
-async def traverse(cdp, targets, asset_uuid, traverse_rate):
-    """Play at traverse_rate until pres reaches targets[0]; return (name, pres)."""
+def _touch_scan_state(state_path, phase="refine") -> bool:
+    """Heartbeat an existing scan-state file: set ``phase`` and refresh
+    ``updated_at`` (now, ISO UTC), written back atomically (tmp +
+    replace in the same dir, like the sampler's write_scan_state).
+
+    Traverse gaps between windows write nothing, so without this the
+    state file's mtime goes stale mid-refine and /scan-active's
+    freshness gate lapses even though refinement is actively running.
+    Only an existing file is updated -- a manual refine with no prior
+    localize must not conjure a state file from nothing. Never raises;
+    returns True iff the file was rewritten."""
+    try:
+        if not state_path:
+            return False
+        path = Path(state_path)
+        if not path.is_file():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+        data["phase"] = phase
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        tmp = path.parent / (path.name + ".tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+async def traverse(cdp, targets, asset_uuid, traverse_rate,
+                   state_path=None, heartbeat_s=10.0):
+    """Play at traverse_rate until pres reaches targets[0]; return (name, pres).
+
+    When ``state_path`` is given, heartbeat the scan-state file (see
+    _touch_scan_state) at most every ``heartbeat_s`` seconds so its
+    mtime/updated_at stay fresh across long traverse gaps."""
     prev, smax = 0.0, None
     none_streak = 0
     recovered = False
     deadline = time.time() + 3600
     last_print = 0
+    last_touch = None
     while time.time() < deadline:
+        if state_path and heartbeat_s and heartbeat_s > 0:
+            now_mono = time.monotonic()
+            if last_touch is None or now_mono - last_touch >= heartbeat_s:
+                _touch_scan_state(state_path)
+                last_touch = now_mono
         pres, smax = await poll_pres(cdp, prev, smax)
         if pres is None:
             none_streak += 1
@@ -357,7 +400,8 @@ async def run(args):
         pres_by_name = {n: p for n, p, _ in windows}
         while targets:
             name, pres = await traverse(cdp, targets, args.asset_uuid,
-                                        args.traverse_rate)
+                                        args.traverse_rate,
+                                        state_path=state_path)
             if name is None:
                 break
             targets = targets[1:]

@@ -405,11 +405,28 @@
     try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); }
     catch (e) { return m[1]; }
   }
-  // Slug being monitored: the ?slug= page parameter on load, a scan
-  // started from this page, or the running scan found automatically
-  // via /scan-active. The start-form slug input is deliberately not a
-  // source here — it only names a scan being started.
-  var monitoredSlug = querySlug();
+  // Persisted monitored slug: setMonitoredSlug() stores it so a page
+  // reload resumes the last watched scan directly, even when
+  // /scan-active has nothing fresh to offer (e.g. a long refine
+  // traverse writing no state). Storage access can throw in some
+  // contexts -- fall back to memory-only (the monitoredSlug var).
+  function storedSlug() {
+    try { return String(localStorage.getItem('syftMonitorSlug') || '').trim(); }
+    catch (e) { return ''; }
+  }
+  function storeSlug(slug) {
+    try {
+      if (slug) localStorage.setItem('syftMonitorSlug', slug);
+      else localStorage.removeItem('syftMonitorSlug');
+    } catch (e) { /* memory-only: monitoredSlug var still holds it */ }
+  }
+  // Slug being monitored: the ?slug= page parameter on load (wins),
+  // else the slug persisted in localStorage on a previous visit, or
+  // a scan started/found automatically while this page is open. The
+  // start-form slug input is deliberately not a source here — it
+  // only names a scan being started.
+  var monitoredSlug = querySlug() || storedSlug();
+  storeSlug(monitoredSlug);
   function currentSlug() {
     return monitoredSlug || '';
   }
@@ -417,6 +434,7 @@
     slug = slug ? String(slug).trim() : '';
     var changed = slug !== monitoredSlug;
     monitoredSlug = slug;
+    storeSlug(slug);
     if (changed) { clearSafeFrame(); lastSeenSlug = slug; }
     currentSlugEl.textContent = slug || '—';
   }

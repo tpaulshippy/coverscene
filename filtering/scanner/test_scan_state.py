@@ -7,6 +7,7 @@ Run from the repo root:
 
 import base64
 import importlib
+import inspect
 import json
 import tempfile
 import threading
@@ -776,6 +777,35 @@ class EpisodeTransitionTest(unittest.TestCase):
                     self.ls.episode_transition(
                         prev_url, url, prev_pres, pres_now, pres_max),
                     expected)
+
+
+class HideChromeExprTest(unittest.TestCase):
+    """HIDE_CHROME_EXPR: player chrome must be hidden before every
+    capture, or seek bar / icons / timestamps burn into safe-shot
+    thumbnails and VLM/classifier input frames."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_hide_chrome_expr_rules(self):
+        expr = self.ls.HIDE_CHROME_EXPR
+        for needle in (".controls-footer", "pointer-events:none",
+                       "cursor:none", "data-syft-hide",
+                       "MAIN-APP-CONTROLS-OVERLAY"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, expr)
+        # Overlay-host scrim rule lives in the host's shadow root.
+        self.assertIn(":host::before", expr)
+        self.assertIn(":host::after", expr)
+
+    def test_run_hides_chrome_at_both_capture_sites(self):
+        source = inspect.getsource(self.ls.run)
+        # One awaited hide per Page.captureScreenshot site (step +
+        # play); the def line does not count via the await prefix.
+        self.assertGreaterEqual(
+            source.count("await _hide_chrome(cdp)"), 2)
+        self.assertGreaterEqual(
+            source.count("Page.captureScreenshot"), 2)
 
 
 class PresOffsetTrackerTest(unittest.TestCase):

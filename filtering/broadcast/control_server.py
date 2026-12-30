@@ -28,7 +28,10 @@ that drives the guest <video> element over the CDP tunnel:
   GET  /scan             (scanner monitor page, text/html)
   GET  /scan-state?slug= (a scan run's scan-state JSON, plus ok:true)
   GET  /scan-active        (active scans, newest first; slug/phase/
-                           updated_at mirror the newest)
+                           updated_at mirror the newest fresh scan,
+                           else the newest discoverable (stale but
+                           unfinished) scan; "discoverable" lists the
+                           latter regardless of freshness)
   GET  /catalogue?title= (JustWatch catalogue episodes for a title)
   POST /scan?slug=&title=&season=&episode=&url=&service=&profile=
                          (spawn scanner/scan_title.sh; 409 if that
@@ -525,14 +528,19 @@ def _any_scan_active():
                for path in paths)
 
 
-def _active_scans():
-    """Active scans as [{slug, phase, updated_at, service, asset_id}],
+def _collect_scans(fresh_only):
+    """Scan-state rows [{slug, phase, updated_at, service, asset_id}],
     newest first by scan-state file mtime. Slug is derived from the
     filename (strip ".scan-state.json") -- authoritative because
     /scan-state?slug= looks up by filename -- and only files whose
     derived slug fullmatches _SLUG_RE are included. Fields come from
     the parsed JSON when str-or-None, else None. Never raises:
-    unreadable entries are skipped."""
+    unreadable entries are skipped. With fresh_only, only scans that
+    are fresh (mtime < 900s) and unfinished qualify (see
+    _scan_data_is_active); otherwise any readable state whose phase
+    is not done/error qualifies, however stale (an abandoned/killed
+    scan stuck mid-phase is discoverable for resume; finished scans
+    are excluded by phase)."""
     try:
         paths = list(_scan_runs_dir().glob("*.scan-state.json"))
     except Exception:
@@ -551,7 +559,11 @@ def _active_scans():
             except Exception:
                 continue
             data = _read_scan_state(path)
-            if not _scan_data_is_active(data, path):
+            if fresh_only:
+                if not _scan_data_is_active(data, path):
+                    continue
+            elif not isinstance(data, dict) \
+                    or data.get("phase") in _SCAN_DONE_PHASES:
                 continue
 
             def _str_or_none(value):
@@ -568,6 +580,19 @@ def _active_scans():
             continue
     rows.sort(key=lambda row: row[0], reverse=True)
     return [row[1] for row in rows]
+
+
+def _active_scans():
+    """Fresh, unfinished scans, newest first (see _collect_scans)."""
+    return _collect_scans(fresh_only=True)
+
+
+def _discoverable_scans():
+    """Unfinished scans regardless of freshness, newest first (see
+    _collect_scans): stale in-progress states a killed/interrupted
+    run or a long traverse gap left behind still surface here so the
+    monitor can resume them, while done/error states never do."""
+    return _collect_scans(fresh_only=False)
 
 
 # --- Serve mode (:8080 index.html swap) -------------------------------
@@ -2724,8 +2749,18 @@ def _handle_scan_state(params):
 
 
 def _handle_scan_active(params):
+    """Fresh scans drive "active"/"scans" (player gating relies on
+    that freshness). The top-level slug/phase/updated_at mirror the
+    newest fresh scan when one exists, else the newest discoverable
+    (stale but unfinished) scan, else nulls -- so a monitor reload
+    after a long traverse gap or a killed run still finds the scan
+    to resume instead of reporting "No scan running". The full
+    discoverable list (which may duplicate the fresh subset) rides
+    along as "discoverable"."""
     scans = _active_scans()
-    newest = scans[0] if scans else None
+    discoverable = _discoverable_scans()
+    newest = scans[0] if scans else (
+        discoverable[0] if discoverable else None)
     return 200, {
         "ok": True,
         "active": bool(scans),
@@ -2733,6 +2768,7 @@ def _handle_scan_active(params):
         "phase": newest["phase"] if newest else None,
         "updated_at": newest["updated_at"] if newest else None,
         "scans": scans,
+        "discoverable": discoverable,
     }
 
 
