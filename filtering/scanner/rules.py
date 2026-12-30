@@ -62,7 +62,13 @@ decision (never a crash). Within the valid category tier, in order:
   ``tags`` are all categories at exactly ``bar - 1`` (the near miss), in
   canonical order. (Confidence-0 reviews tag only the winning category;
   VLM-error reviews carry ``tags=[]``.)
-* Else fall through to the scalar decision below unchanged.
+* Else, when confidence is present and nonzero (the model could tell
+  and nothing is at/above bar or near-bar) -> rejected: an explicit
+  clean verdict on this tier. Falling through here would land every
+  VLM-cleared suspect in the scalar tier's ``verifier_missing`` review,
+  because category records carry no legacy scalar ``verifier`` score.
+* Else (confidence missing/None) fall through to the scalar decision
+  below unchanged.
 
 Decision per point, scalar tier (fail-to-review: errors are never
 silently dropped):
@@ -379,6 +385,16 @@ def _decide_category_tier_full(record: dict, cfg: RulesConfig) -> Optional[tuple
             _pick_top_category(near_bar, bars),
             _canonical_tags(near_bar),
         )
+
+    # Valid categories, nonzero confidence, nothing at/above bar and
+    # nothing near-bar: the VLM looked, could tell, and saw nothing.
+    # That is a clean verdict -- reject here instead of falling through
+    # to the scalar tier, which would demand a legacy scalar ``verifier``
+    # score category records never carry and review every VLM-cleared
+    # suspect as ``verifier_missing``. Missing/None confidence keeps the
+    # old fall-through (no usable "model could tell" signal).
+    if _is_number(confidence) and float(confidence) != 0.0:
+        return "rejected", None, None, []
 
     return None
 

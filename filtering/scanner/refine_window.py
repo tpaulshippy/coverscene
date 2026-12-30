@@ -9,6 +9,8 @@ Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
   reaches the window start, then sample at --sample-rate (default 0.5x --
   half-speed dense refinement of suspect windows only; the initial
   localize scan runs at >=1fps realtime) with live_sample.py play mode.
+  Refinement VLM is targeted -- it fires only on combined suspects
+  (NudeNet exposed >= 0.08 or safety max(NSFW, NSFL) >= safety threshold).
 * Presentation clock: AX remaining-time nodes converted via the Timeline
   slider's valuemax, disambiguated by continuity. The slider's own value
   (aria-valuenow) was observed frozen while video played on, so it is only
@@ -239,7 +241,7 @@ async def run(args):
             r = subprocess.run(
                 ["python3", "filtering/scanner/live_sample.py", "--mode", "play",
                  "--rate", str(args.sample_rate), "--interval", "0.25",
-                 "--vlm-on", "suspect", "--audit-every", "15",
+                 "--vlm-on", "suspect", "--safety", "on",
                  "--seconds", str(secs), "--out", out],
                 cwd=ROOT, env=env, timeout=secs + 300)
             log(f"{name}: sampler exit={r.returncode}")

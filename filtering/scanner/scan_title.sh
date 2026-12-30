@@ -12,9 +12,10 @@
 # SCAN_RATE (1, disney play pass; realtime 1x with --interval 0.5: the
 # tick sleeps a full interval AFTER capture+score, so interval 1 measured
 # ~0.7fps live; 0.5 sustains >=1 frame per content-second).
-# The initial localize scan always runs at >=1fps realtime (no 2x/4x
-# speedups); suspect windows are refined afterwards at half speed with
-# dense frames (see SCAN-TITLE.md).
+# The initial localize scan uses no >1x playback speedups; VLM-every-frame
+# means wall-clock sampling is VLM-bound (see localize comment below).
+# Suspect windows are refined afterwards at half speed with dense frames
+# (see SCAN-TITLE.md).
 set -eu
 
 SLUG="" SERVICE="peacock" URL="" PROFILE=""
@@ -213,20 +214,23 @@ elif [ "$SCAN_SECONDS" = 0 ]; then
 fi
 
 # --- localize pass -------------------------------------------------------------
+# VLM runs on EVERY scored frame on this pass by design (slow; in play
+# mode sampling thins to roughly one sample per VLM latency -- accepted
+# tradeoff).
 FRAMES="$RUNS/$SLUG-localize.frames.jsonl"
 SECONDS_ARG=""
 [ "$SCAN_SECONDS" != 0 ] && SECONDS_ARG="--seconds $SCAN_SECONDS"
 log "localize pass -> $FRAMES (frames in RAM only; records flushed per sample)"
 if [ "$SERVICE" = peacock ]; then
   CDP_PORT="$CDP_PORT" python3 filtering/scanner/live_sample.py \
-    --mode step --step-s "$SCAN_STEP_S" --vlm-on suspect --audit-every 10 \
+    --mode step --step-s "$SCAN_STEP_S" --vlm-on always --safety on \
     --scan-state "$STATE" --scan-phase localize --scan-slug "$SLUG" \
     --asset-id "$ASSET_ID" --service "$STATE_SERVICE" \
     $SECONDS_ARG --out "$FRAMES"
 else
   CDP_PORT="$CDP_PORT" python3 filtering/scanner/live_sample.py \
-    --mode play --rate "$SCAN_RATE" --interval 0.5 --vlm-on suspect \
-    --audit-every 10 \
+    --mode play --rate "$SCAN_RATE" --interval 0.5 --vlm-on always \
+    --safety on \
     --scan-state "$STATE" --scan-phase localize --scan-slug "$SLUG" \
     --asset-id "$ASSET_ID" --service "$STATE_SERVICE" \
     $SECONDS_ARG --out "$FRAMES"

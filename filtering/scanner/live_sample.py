@@ -8,8 +8,10 @@ filtering/windows-vm/cdp_nav_host.py), and at each tick:
   2. captures the page viewport via Page.captureScreenshot (bytes in
      memory only -- frames are NEVER written to disk),
   3. gates on a cheap grayscale frame-diff (scene change),
-  4. scores the frame with NudeNetClassifier,
-  5. appends one JSONL record {"t", "classifier", "verifier": null,
+  4. scores the frame with NudeNetClassifier + the safety ONNX
+     classifier (SafetyClassifier),
+  5. appends one JSONL record {"t", "classifier", "safety",
+     "safety_error", "verifier": null,
      "hits", "diff", "shot", "vlm", "categories", "mode"} for the rules
      layer (run_pipeline.py); step mode adds "step_target"/"seek_drift".
 
@@ -119,6 +121,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cdp_nav_host import CDP, page_ws  # noqa: E402
 from detect import NudeNetClassifier  # noqa: E402
+from safety_classifier import SafetyClassifier  # noqa: E402
 from rules import build_intervals  # noqa: E402
 
 # Pick the LARGEST visible <video>, not the first: the Disney+ player
@@ -222,6 +225,12 @@ def _finite_number(value):
 # in this sampler (mirrors rules.RulesConfig.suspect_threshold default).
 SUSPECT_SCORE = 0.08
 
+# Safety suspect = max(NSFW, NSFL) >= this. Safety scores are recorded
+# separately and only act as an extra VLM trigger -- never merged into
+# the NudeNet `classifier` score (the rules auto-confirm tier must not
+# inherit safety softmax semantics).
+SAFETY_SUSPECT_THRESHOLD = 0.5
+
 
 def _is_shot(diff, shot_diff) -> bool:
     """Scene-change flag: diff is None/inf/NaN, or diff >= shot_diff."""
@@ -234,7 +243,64 @@ def _is_shot(diff, shot_diff) -> bool:
     return d is not None and threshold is not None and d >= threshold
 
 
-def should_vlm(classifier_score, diff, shot_diff, vlm_on, audit_hit) -> bool:
+def normalize_safety_result(result):
+    """Normalize a safety-classifier result to ``(scores|None, error|None)``.
+
+    Accepts None, a SafetyClassifier classify-result
+    ``{"scores": {...}|None, "error": ...}``, or a plain scores dict
+    ``{"NSFW":.., "NSFL":.., "SFW":..}``. The three scores must be
+    finite numbers; valid scores are returned rounded to 4dp. On
+    invalid/missing values returns ``(None, short error string)``; a
+    classify-shaped result with an error and no scores propagates
+    that error.
+    """
+    if result is None:
+        return None, None
+    if not isinstance(result, dict):
+        return None, "invalid safety result"
+    if "scores" in result or "error" in result:
+        err = result.get("error")
+        scores = result.get("scores")
+        if scores is None:
+            if err:
+                return None, str(err)
+            return None, "invalid safety result: missing scores"
+    else:
+        err = None
+        scores = result
+    if not isinstance(scores, dict):
+        return None, "invalid safety scores"
+    normalized = {}
+    for key in ("NSFW", "NSFL", "SFW"):
+        value = _finite_number(scores.get(key))
+        if value is None:
+            return None, f"invalid safety scores: {key}"
+        normalized[key] = round(value, 4)
+    return normalized, None
+
+
+def safety_max_score(scores):
+    """max(NSFW, NSFL) for a normalized safety scores dict, else None.
+
+    Also accepts a classify-shaped result (unwrapped via
+    :func:`normalize_safety_result` semantics for the NSFW/NSFL keys).
+    Uses :func:`_finite_number`, so absent/invalid/non-finite values
+    yield None.
+    """
+    if isinstance(scores, dict) and ("scores" in scores or "error" in scores):
+        scores = scores.get("scores")
+    if not isinstance(scores, dict):
+        return None
+    nsfw = _finite_number(scores.get("NSFW"))
+    nsfl = _finite_number(scores.get("NSFL"))
+    if nsfw is None or nsfl is None:
+        return None
+    return max(nsfw, nsfl)
+
+
+def should_vlm(classifier_score, diff, shot_diff, vlm_on, audit_hit,
+               safety_score=None,
+               safety_threshold=SAFETY_SUSPECT_THRESHOLD) -> bool:
     """Pure VLM-trigger decision. No I/O, no state.
 
     * ``vlm_on == "off"`` -> False (even on an audit hit: audits only
@@ -243,13 +309,16 @@ def should_vlm(classifier_score, diff, shot_diff, vlm_on, audit_hit) -> bool:
       ``audit_hit and vlm_on != "off"`` per spec; folding it in here too
       keeps this helper self-contained for any other caller.)
     * ``"always"`` -> True.
-    * ``"suspect"`` -> classifier score >= 0.08.
-    * ``"shot"`` -> score >= 0.08, or a scene change: ``diff`` is
-      None/inf (or NaN), or ``diff >= shot_diff``.
+    * ``"suspect"`` -> classifier score >= 0.08, or safety score
+      (max(NSFW, NSFL)) >= ``safety_threshold``.
+    * ``"shot"`` -> suspect (NudeNet or safety, as above), or a scene
+      change: ``diff`` is None/inf (or NaN), or ``diff >= shot_diff``.
 
     Unknown ``vlm_on`` values -> False (argparse restricts the choices;
     this stays safe for programmatic callers). A missing/non-numeric
-    classifier score is never suspect.
+    classifier score is never suspect, and a missing/non-finite
+    safety score is never a safety suspect (so existing truth-table
+    results are unchanged when ``safety_score`` is None).
     """
     if vlm_on == "off":
         return False
@@ -258,7 +327,14 @@ def should_vlm(classifier_score, diff, shot_diff, vlm_on, audit_hit) -> bool:
     if vlm_on == "always":
         return True
     score = _finite_number(classifier_score)
-    suspect = score is not None and score >= SUSPECT_SCORE
+    safety = _finite_number(safety_score)
+    threshold = _finite_number(safety_threshold)
+    if threshold is None:
+        threshold = SAFETY_SUSPECT_THRESHOLD
+    suspect = (
+        (score is not None and score >= SUSPECT_SCORE)
+        or (safety is not None and safety >= threshold)
+    )
     if vlm_on == "suspect":
         return suspect
     if vlm_on == "shot":
@@ -365,12 +441,17 @@ def ended_action(t, dur, ended) -> str:
 
 
 def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
-                 step_target=None, chunk_roll=False) -> dict:
+                 step_target=None, chunk_roll=False, safety=None,
+                 safety_error=None) -> dict:
     """One JSONL record. Play-mode keys are exactly the original ones plus
-    ``shot``, ``vlm``, ``categories`` and ``mode``; step mode adds
+    ``shot``, ``vlm``, ``categories``, ``mode``, ``safety`` and
+    ``safety_error``; step mode adds
     ``step_target``/``seek_drift`` on top of those, and ``chunk_roll``
     (only ever True, only in step mode) on the first record after a
-    successful chunk rollover -- the key is absent otherwise."""
+    successful chunk rollover -- the key is absent otherwise. ``safety``
+    accepts a classify-shaped result or a plain scores dict (see
+    :func:`normalize_safety_result`)."""
+    safety_scores, normalized_safety_error = normalize_safety_result(safety)
     categories = None
     if isinstance(vlm_result, dict):
         cats = vlm_result.get("categories")
@@ -389,6 +470,8 @@ def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
         # None when the STATE snapshot carried no visibility field.
         "tab_visible": state.get("tab_visible"),
         "classifier": result["score"],
+        "safety": safety_scores,
+        "safety_error": safety_error or normalized_safety_error or None,
         "verifier": None,
         "hits": result["hits"],
         "diff": round(diff, 3) if diff != float("inf") else None,
@@ -840,6 +923,49 @@ async def run(args) -> int:
     )
     shot_diff_value = _finite_number(getattr(args, "shot_diff", 12.0))
     shot_diff = shot_diff_value if shot_diff_value is not None else 12.0
+    safety_on = getattr(args, "safety", "on") or "on"
+    safety_threshold_value = _finite_number(
+        getattr(args, "safety_threshold", SAFETY_SUSPECT_THRESHOLD))
+    safety_threshold = (
+        safety_threshold_value if safety_threshold_value is not None
+        else SAFETY_SUSPECT_THRESHOLD
+    )
+    # Construction is lazy (no onnxruntime import/download yet).
+    safety_clf = SafetyClassifier() if safety_on != "off" else None
+    safety_disabled = False
+    safety_sticky_error = None
+
+    def classify_safety(image):
+        """Score one frame with the safety classifier.
+
+        Returns ``(scores|None, error|None)``. When safety is off this
+        is always ``(None, None)``. After the first failure the
+        classifier is disabled for the run: later calls return the
+        sticky error without retrying (avoiding repeated
+        model-download attempts per frame) and only one warning is
+        printed.
+        """
+        nonlocal safety_disabled, safety_sticky_error
+        if safety_clf is None:
+            return None, None
+        if safety_disabled:
+            return None, safety_sticky_error
+        try:
+            raw = safety_clf.classify(image)
+        except Exception as exc:  # classify should not raise; belt-and-braces
+            raw = {"scores": None, "error": f"{type(exc).__name__}: {exc}"}
+        scores, error = normalize_safety_result(raw)
+        if error is None and scores is None:
+            error = "invalid safety result"
+        if error is not None:
+            safety_disabled = True
+            safety_sticky_error = error
+            print(f"[sample] warning: safety classifier unavailable "
+                  f"({error}); safety classifier disabled for the run, "
+                  "continuing",
+                  file=sys.stderr, flush=True)
+            return None, error
+        return scores, None
 
     # Optional scan-state snapshot (--scan-state): records are also kept
     # in memory and the state file is rewritten atomically after each
@@ -941,9 +1067,11 @@ async def run(args) -> int:
             desc_holder.update(result, at_t)
         return result
 
-    def maybe_run_vlm(image, score, diff, t):
+    def maybe_run_vlm(image, score, diff, t, safety_score=None):
         """Run the VLM when triggered; return (vlm_dict|None, shot_flag).
 
+        A safety score at/above the safety threshold counts as a
+        suspect trigger in suspect/shot modes (see :func:`should_vlm`).
         ``shot_flag`` is always computed (it is recorded even with VLM
         off). Suspect/shot triggers (and "always") run synchronously and
         their result lands on the record. Audit-only triggers (periodic
@@ -964,7 +1092,9 @@ async def run(args) -> int:
         )
         if vlm_disabled or vlm_on == "off":
             return None, shot_flag
-        sync_hit = should_vlm(score, diff, shot_diff, vlm_on, False)
+        sync_hit = should_vlm(
+            score, diff, shot_diff, vlm_on, False,
+            safety_score=safety_score, safety_threshold=safety_threshold)
         if sync_hit:
             if not _ensure_verifier():
                 return None, shot_flag
@@ -1131,13 +1261,17 @@ async def run(args) -> int:
                         diff = frame_diff(prev_small, cur_small)
                         prev_small = cur_small
                         result = classifier.classify(image)
+                        safety_scores, safety_error = classify_safety(image)
+                        safety_score = safety_max_score(safety_scores)
                         vlm_result, shot_flag = maybe_run_vlm(
-                            image, result["score"], diff, actual_t
+                            image, result["score"], diff, actual_t,
+                            safety_score=safety_score,
                         )
                         record = _make_record(
                             state, actual_t, result, diff, vlm_result,
                             shot_flag, "step", step_target=target,
                             chunk_roll=pending_chunk_roll,
+                            safety=safety_scores, safety_error=safety_error,
                         )
                         pending_chunk_roll = False
                         fh.write(json.dumps(record) + "\n")
@@ -1155,6 +1289,8 @@ async def run(args) -> int:
                                 f"score={result['score']:.3f} top={top}")
                         if record.get("chunk_roll"):
                             line += " chunk_roll"
+                        if safety_score is not None:
+                            line += f" safety={safety_score:.3f}"
                         print(line, file=sys.stderr, flush=True)
                         del screenshot, raw, image, cur_small
                         last_actual_t = actual_t
@@ -1229,14 +1365,19 @@ async def run(args) -> int:
                                   file=sys.stderr, flush=True)
                         else:
                             result = classifier.classify(image)
+                            safety_scores, safety_error = classify_safety(image)
+                            safety_score = safety_max_score(safety_scores)
                             # VLM (when triggered) runs on the in-RAM image
                             # here, BEFORE the del below drops the frame.
                             vlm_result, shot_flag = maybe_run_vlm(
-                                image, result["score"], diff, t
+                                image, result["score"], diff, t,
+                                safety_score=safety_score,
                             )
                             record = _make_record(
                                 state, t, result, diff, vlm_result,
                                 shot_flag, "play",
+                                safety=safety_scores,
+                                safety_error=safety_error,
                             )
                             fh.write(json.dumps(record) + "\n")
                             fh.flush()
@@ -1251,6 +1392,8 @@ async def run(args) -> int:
                                     f" vlm_categories="
                                     f"{vlm_result.get('categories')!r}"
                                 )
+                            if safety_score is not None:
+                                line += f" safety={safety_score:.3f}"
                             print(line, file=sys.stderr, flush=True)
                         del screenshot, raw, image, cur_small
                     if args.seconds > 0 and time.monotonic() - start_wall >= args.seconds:
@@ -1307,6 +1450,15 @@ def main() -> int:
     ap.add_argument("--shot-diff", type=float, default=12.0,
                     help="grayscale mean-abs-diff at/above which a frame "
                          "counts as a shot change (default 12.0)")
+    ap.add_argument("--safety", choices=("on", "off"), default="on",
+                    help="safety ONNX classifier (default on): its "
+                         "first-stage NSFW/NSFL/SFW scores are recorded "
+                         "per record (safety/safety_error); off disables it")
+    ap.add_argument("--safety-threshold", type=float,
+                    default=SAFETY_SUSPECT_THRESHOLD,
+                    help="safety suspect threshold (default 0.5): "
+                         "max(NSFW, NSFL) at/above this also counts as "
+                         "suspect for --vlm-on suspect/shot")
     ap.add_argument("--out", required=True, help="output frames.jsonl path")
     ap.add_argument("--scan-state", default=None,
                     help="no-video monitor state file: after each scored "

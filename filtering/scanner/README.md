@@ -33,12 +33,14 @@ exact-asset video (user-provided, offline)          OR live guest playback
   v                                                    v
 keyframe images + timestamps.txt (content-time seconds)   in-memory frames + t
   |                                                    |
-  +----------------->  NudeNetClassifier  <------------+
+  +----------------->  NudeNetClassifier + SafetyClassifier (ONNX
+  |                    NSFW/NSFL/SFW, recorded per frame)  <------------+
                       [implemented, local ONNX]
   v
-frame records {t, classifier, verifier, error}
+frame records {t, classifier, safety, verifier, error}
   |
-  |  verifier, suspicious frames only       [vlm_verifier.py: Ollama Qwen3-VL]
+  |  verifier (localize scan: every scored frame; refinement:
+  |  combined suspects only)                [vlm_verifier.py: Ollama Qwen3-VL]
   v
 rules.build_intervals()                     [implemented, deterministic]
   |
@@ -71,6 +73,7 @@ current work.
 | Setting | Default | Rationale |
 |---|---|---|
 | `suspect_threshold` | 0.08 | Cheap classifier runs hot/low: anything at/above is "suspicious" and earns a verifier call. High recall at this gate; precision is the verifier's job. |
+| `safety_threshold` (live_sample `--safety-threshold`) | 0.5 | Safety suspect: max(NSFW, NSFL) at/above 0.5 earns a verifier call in suspect mode (and shot mode). Safety scores are recorded separately (`safety`/`safety_error`) and never auto-confirm. |
 | `auto_threshold` | 0.60 | At/above this the classifier alone confirms; no verifier call needed. |
 | `verifier_accept` | 0.70 | Verifier at/above confirms a suspect frame. |
 | `verifier_reject` | 0.30 | Verifier at/below rejects it. Between 0.30 and 0.70 the verifier abstains -> human review. |
@@ -275,8 +278,11 @@ Further episodes/titles are scanned only after a human has watched the edited re
    but Disney+ chunk rollover loops on short intro chunks when
    paused — play-through positioning still required there, and
    Peacock paused seeking skips ad pods so step/play clocks
-   diverge). `safety_classifier.py` (NSFW/NSFL/SFW ONNX) built but
-   not yet wired into the sampler. Threshold calibration on
+   diverge). `safety_classifier.py` (NSFW/NSFL/SFW ONNX) is wired into
+   `live_sample.py` as a per-frame first-stage scorer (`--safety on` by
+   default; `safety`/`safety_error` recorded per record, and
+   max(NSFW,NSFL) >= 0.5 counts as a suspect for VLM triggering, never
+   auto-confirm). Threshold calibration on
    labeled frames remains open (kissing now scores in its own
    category; the 2B may still over-fire `sexual_activity` on
    intimate close-ups).
