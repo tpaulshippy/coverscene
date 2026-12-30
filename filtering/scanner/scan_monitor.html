@@ -328,6 +328,13 @@
   // for (a slug change clears the previous slug's frame).
   var shownFrameKey = '';
   var lastSeenSlug = null;
+  // Sticky displayed duration: pres_max is only present on some
+  // polls (Disney+ remounts the player chrome), so without this the
+  // duration flips between the real value and --:--. Keyed by the
+  // monitored slug + cleaned title it was seen under, so a new
+  // episode/scan never inherits the previous one's duration.
+  var stickyDur = null;
+  var stickyKey = null;
 
   function querySlug() {
     var m = location.search.match(/[?&]slug=([^&]*)/);
@@ -581,11 +588,40 @@
     } else {
       posCatalogueEl.textContent = '—';
     }
-    var pos, dur;
-    if (st.episode && st.abs_t != null && st.runtime_s) {
-      pos = st.abs_t; dur = st.runtime_s;
+    // Displayed clock prefers episode/presentation time over
+    // chunk-local time: abs_t (true episode position; frozen during
+    // genuine ad pods), then the player slider pres_now (stepwise,
+    // may lag), then chunk-local t as last resort. Duration prefers
+    // catalogue runtime_s, then slider pres_max, then chunk-local
+    // dur. Explicit Number checks (firstNumber's style, but skipping
+    // non-finite / non-positive candidates instead of stopping at
+    // the first present key) so a 0 runtime cannot shadow pres_max.
+    // All absent -> the sticky duration last seen for this
+    // slug+title (pres_max flickers as Disney+ remounts the player
+    // chrome), else null -> fmtClock renders "--:--".
+    var pos = null, dur = null;
+    var posKeys = ['abs_t', 'pres_now', 't'];
+    for (var pi = 0; pi < posKeys.length; pi++) {
+      var pv = st[posKeys[pi]];
+      if (pv !== undefined && pv !== null && pv !== '') {
+        var pn = Number(pv);
+        if (isFinite(pn)) { pos = pn; break; }
+      }
+    }
+    var durKeys = ['runtime_s', 'pres_max', 'dur'];
+    for (var di = 0; di < durKeys.length; di++) {
+      var dv = st[durKeys[di]];
+      if (dv !== undefined && dv !== null && dv !== '') {
+        var dn = Number(dv);
+        if (isFinite(dn) && dn > 0) { dur = dn; break; }
+      }
+    }
+    var durKey = currentSlug() + '|' + cleaned;
+    if (stickyKey !== durKey) { stickyDur = null; stickyKey = durKey; }
+    if (dur !== null) {
+      stickyDur = dur;
     } else {
-      pos = st.t; dur = st.dur;
+      dur = stickyDur;
     }
     posTimesEl.textContent = fmtClock(pos) + ' / ' + fmtClock(dur);
     var pct = (isFinite(pos) && isFinite(dur) && dur > 0)

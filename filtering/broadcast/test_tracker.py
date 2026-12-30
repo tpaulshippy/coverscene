@@ -106,15 +106,15 @@ class TestAbsoluteTracker(unittest.TestCase):
         _, in_ad = self.tr.update(state(100.0, None))
         self.assertFalse(in_ad)
 
-    def test_unknown_duration_first_chunk_clears_past_ad_max(self):
-        # First chunk observed mid-stream (dur unknown): presumed ad
-        # only within observed ad lengths; past 240s it is content.
-        self.tr.update(state(25.0, None))
-        self.tr.update(state(60.0, None))
-        _, in_ad = self.tr.update(state(120.0, None))
-        self.assertTrue(in_ad)
-        _, in_ad = self.tr.update(state(300.0, None))
-        self.assertFalse(in_ad)
+    def test_unknown_duration_first_chunk_is_not_ad_by_duration(self):
+        # Regression: a legitimate episode-start content chunk reports
+        # dur=None until near its end, with t_min~20 from preload
+        # swap-in -- indistinguishable by (t, dur) from a preroll ad,
+        # so duration must not vote until finite. Unanchored -> None.
+        for t in (25.0, 60.0, 120.0, 300.0):
+            abs_t, in_ad = self.tr.update(state(t, None))
+            self.assertFalse(in_ad)
+            self.assertIsNone(abs_t)
 
     def test_ax_abs_interpolation(self):
         self.assertEqual(cs._ax_abs(1000.0, 200.0, 200.0), 1000.0)
@@ -272,6 +272,39 @@ class TestAssetKeyAndFilterStatus(unittest.TestCase):
             cs.TRACKER = cs.AbsoluteTracker()
             cs._LAST_ASSET_KEY["value"] = cs._AX_ASSET_UNSET
             cs._AX_PLAY_NEXT["value"] = None
+
+    def test_enrich_pres_max_sticky_per_asset(self):
+        cs.TRACKER = cs.AbsoluteTracker()
+        cs._AX_CACHE.update({"ax": None, "t_mid": None, "t2": None,
+                             "wall": 0.0, "prev_ax": None})
+        try:
+            cs._LAST_ASSET_KEY["value"] = cs._AX_ASSET_UNSET
+            cs._AX_PLAY_NEXT["value"] = None
+            cs._LAST_PRES_MAX["asset_key"] = None
+            cs._LAST_PRES_MAX["value"] = None
+            out = cs._enrich({
+                "url": EP1, "paused": True, "t": 10.0, "dur": 50.0,
+                "pres_max": 2562.0,
+            })
+            self.assertEqual(out["pres_max"], 2562.0)
+            # Slider unmounted this poll: cached value replays.
+            out = cs._enrich({
+                "url": EP1, "paused": True, "t": 10.0, "dur": 50.0,
+                "pres_max": None,
+            })
+            self.assertEqual(out["pres_max"], 2562.0)
+            # Different asset: cache must not leak across assets.
+            out = cs._enrich({
+                "url": EP2, "paused": True, "t": 10.0, "dur": 50.0,
+                "pres_max": None,
+            })
+            self.assertIsNone(out["pres_max"])
+        finally:
+            cs.TRACKER = cs.AbsoluteTracker()
+            cs._LAST_ASSET_KEY["value"] = cs._AX_ASSET_UNSET
+            cs._AX_PLAY_NEXT["value"] = None
+            cs._LAST_PRES_MAX["asset_key"] = None
+            cs._LAST_PRES_MAX["value"] = None
 
 
 class TestHandleEpisodeDelta(unittest.TestCase):

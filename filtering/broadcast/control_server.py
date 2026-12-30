@@ -54,7 +54,7 @@ scan ends). PLAYER is the default mode.
 
 STATE responses also carry serve_mode (current :8080 page mode) and
 episode {num, uuid, title, runtime_s} (guest
-URL, verified set only), desired_rate (last /rate value, default 4.0),
+URL, verified set only), desired_rate (last /rate value, default 1.0),
 filter_status/filter_count (extension-published filter state for the
 current asset), scan_active (a fresh, unfinished scan-state exists
 for the current asset), has_next_episode (PLAY NEXT presence from the
@@ -328,7 +328,7 @@ def _cc_option_expr(text):
 # display for any future verified entries.
 EPISODES = {}
 ALLOWED_RATES = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0]
-DESIRED_RATE = 4.0
+DESIRED_RATE = 1.0
 
 
 def episode_for_url(url):
@@ -1595,6 +1595,13 @@ def _ax_clock_cached(max_age_s: float = _AX_TTL_S):
 _AX_ASSET_UNSET = object()
 _AX_EP_UNSET = _AX_ASSET_UNSET
 _LAST_ASSET_KEY = {"value": _AX_ASSET_UNSET}
+# Last finite pres_max (player seek-slider valuemax) seen for an asset.
+# Disney+ unmounts/remounts the player chrome (and slider) between polls,
+# so pres_max appears in only ~1 in 3 /state responses; stickiness here
+# keeps the displayed duration from flickering to --:-- on the misses.
+# Keyed by asset_key so a new asset never inherits the previous one's
+# duration. Guarded by TRACKER_LOCK in _enrich (handler threads).
+_LAST_PRES_MAX = {"asset_key": None, "value": None}
 
 
 def _ax_invalidate_negative():
@@ -1667,12 +1674,14 @@ class AbsoluteTracker:
         if chunk is None:
             return False
         if chunk["dur_max"] is None:
-            # Unknown-duration first chunk seen mid-stream: presume an
-            # ad pod only while t is within observed ad lengths (<=240s);
-            # a longer unknown-duration chunk is content.
-            return (chunk["index"] == 0 and (chunk["t_min"] or 0) >= 20
-                    and chunk["samples"] >= 3
-                    and (chunk["t_max"] or 0) <= 240)
+            # Duration never votes until finite: a legitimate
+            # episode-start content chunk reports dur=None until near
+            # its end (t_min~20 from preload swap-in), indistinguishable
+            # by (t, dur) from a swapped-in preroll ad. The AX
+            # strong-evidence path in the /state handler (presentation
+            # clock frozen while t advances) is the dur-None ad signal;
+            # see the scanner ChunkAdTracker fix for the same lesson.
+            return False
         # Constant short duration = ad pod -- but only while t stays
         # within it. An MSE chunk may first report a short finite
         # duration and then grow (duration -> Infinity/null, which
@@ -1933,6 +1942,20 @@ def _enrich(state):
         state["serve_mode"] = _SERVE["mode"]
     seed_info = None
     with TRACKER_LOCK:
+        # Sticky pres_max: refresh the cache on a finite positive
+        # sample, otherwise replay the cached value for this asset
+        # (slider unmounted this poll). pres_now stays live above.
+        pm = state.get("pres_max")
+        if (isinstance(pm, (int, float)) and not isinstance(pm, bool)
+                and 0 < pm < float("inf")):
+            _LAST_PRES_MAX["asset_key"] = asset_key
+            _LAST_PRES_MAX["value"] = pm
+        elif (_LAST_PRES_MAX["value"] is not None
+                and _LAST_PRES_MAX["asset_key"] == asset_key):
+            state["pres_max"] = _LAST_PRES_MAX["value"]
+        elif _LAST_PRES_MAX["asset_key"] != asset_key:
+            _LAST_PRES_MAX["asset_key"] = None
+            _LAST_PRES_MAX["value"] = None
         # Deferred seeding: update() never fetches AX under the lock.
         abs_t, in_ad = TRACKER.update(state, ax_seed=None)
         if TRACKER.needs_seed:

@@ -87,7 +87,7 @@ class ScanStatePayloadTest(unittest.TestCase):
         )
         self.assertEqual(
             payload["counts"],
-            {"samples": 5, "scored": 3, "gated": 2,
+            {"samples": 5, "scored": 3, "gated": 2, "ad_skipped": 0,
              "vlm_calls": 1, "vlm_errors": 0},
         )
         self.assertEqual(
@@ -144,7 +144,7 @@ class ScanStatePayloadTest(unittest.TestCase):
              "vlm": None, "description": None, "frame": None})
         self.assertEqual(
             payload["counts"],
-            {"samples": 0, "scored": 0, "gated": 0,
+            {"samples": 0, "scored": 0, "gated": 0, "ad_skipped": 0,
              "vlm_calls": 0, "vlm_errors": 0})
         self.assertIsNone(payload["asset_id"])
         self.assertEqual(payload["phase"], "localize")
@@ -230,8 +230,18 @@ class ScanStatePayloadTest(unittest.TestCase):
             updated_at="2026-01-01T00:00:01+00:00")
         self.assertEqual(payload["counts"]["scored"], 3)
         self.assertEqual(payload["counts"]["samples"], 3)
+        self.assertEqual(payload["counts"]["ad_skipped"], 0)
         self.assertEqual(payload["counts"]["vlm_calls"], 1)
         self.assertEqual(payload["counts"]["vlm_errors"], 0)
+
+    def test_counts_ad_skipped_passthrough(self):
+        payload = self.ls.build_scan_state_payload(
+            self._records(), slug="s",
+            counts={"samples": 10, "scored": 3, "gated": 2,
+                    "ad_skipped": 4, "vlm_calls": 1, "vlm_errors": 0})
+        self.assertEqual(payload["counts"]["ad_skipped"], 4)
+        self.assertEqual(payload["counts"]["samples"], 10)
+        self.assertEqual(payload["counts"]["scored"], 3)
 
     def _valid_frame(self):
         return {"verdict": "safe",
@@ -452,6 +462,126 @@ class AsyncAuditDispatchTest(unittest.TestCase):
         self.assertEqual(frame["at_t"], 42.0)
         self.assertTrue(frame["data_uri"].startswith(
             "data:image/jpeg;base64,"))
+
+
+class DetectAdSnapshotTest(unittest.TestCase):
+    """detect_ad_snapshot: Python port of filter-extension core.js
+    detectAd() (mirrors its test table; bare "Ad" is NOT a signal)."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_table(self):
+        # (label, snapshot, is_ad, reason_or_"text:" prefix)
+        cases = [
+            ("ad 1 of 2", {"text": "Ad 1 of 2"}, True, "text:ad 1 of 2"),
+            ("ad 1/3 countdown", {"text": "Ad 1/3 · 0:15"},
+             True, "text:"),
+            ("ad bullet countdown", {"text": "Ad • 0:07"},
+             True, "text:"),
+            ("will resume", {"text": "Your video will resume in 5"},
+             True, "text:your video will resume"),
+            ("ads remaining", {"text": "2 ads remaining"},
+             True, "text:ads remaining"),
+            ("title Ad Astra", {"text": "Ad Astra — now playing"},
+             False, None),
+            ("bare Ad", {"text": "Ad"}, False, None),
+            ("player-ad class", {"classNames": "player-ad-container dark"},
+             True, "class:ad"),
+            ("benign classes", {"classNames": "loading header shadow"},
+             False, None),
+            ("selector hit", {"text": "a calm scene",
+                              "adSelectorHit": True},
+             True, "selector"),
+            ("empty dict", {}, False, None),
+            ("none snapshot", None, False, None),
+        ]
+        for label, snapshot, expected, reason in cases:
+            with self.subTest(label=label):
+                is_ad, got_reason = self.ls.detect_ad_snapshot(snapshot)
+                self.assertIs(is_ad, expected)
+                if reason is not None and reason.startswith("text:") \
+                        and reason.endswith("text:"):
+                    self.assertTrue(
+                        got_reason is not None
+                        and got_reason.startswith("text:"),
+                        f"{label}: reason={got_reason!r}")
+                else:
+                    self.assertEqual(got_reason, reason)
+
+
+class ChunkAdTrackerTest(unittest.TestCase):
+    """ChunkAdTracker: provisional constant-short-duration chunk
+    heuristic (tracker-style), chunk-local samples only."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_constant_short_dur_ad_from_second_sample(self):
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(20.0, 50.08))
+        self.assertTrue(tracker.update(20.4, 50.08))
+        self.assertTrue(tracker.update(20.8, 50.08))
+
+    def test_growing_dur_is_content(self):
+        tracker = self.ls.ChunkAdTracker()
+        for t, dur in [(10.0, 30.0), (11.0, 100.0), (12.0, 300.0),
+                       (13.0, 300.0)]:
+            self.assertFalse(tracker.update(t, dur), f"t={t} dur={dur}")
+        self.assertEqual(tracker.chunk["dur_first"], 30.0)
+        self.assertEqual(tracker.chunk["dur_max"], 300.0)
+
+    def test_none_dur_first_chunk_is_never_ad_by_duration(self):
+        # Regression (live relaunch): episode-start content chunk 0
+        # legitimately reports dur=None with t_min~=20 (swap-in), which
+        # the broadcast tracker's mid-stream dur-None presumption
+        # misclassifies as an ad and skips ~240s of real content. The
+        # DOM probe is the dur-None ad signal; duration never votes
+        # until finite.
+        tracker = self.ls.ChunkAdTracker()
+        for t in (22.0, 22.4, 22.8, 100.0, 241.0):
+            self.assertFalse(tracker.update(t, None), f"t={t}")
+
+    def test_none_dur_later_chunk_is_not_ad(self):
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(100.0, None))
+        self.assertFalse(tracker.update(101.0, None))
+        # t drop >25s -> chunk_index 1; dur-None never votes anyway.
+        self.assertFalse(tracker.update(25.0, None))
+        self.assertEqual(tracker.chunk_index, 1)
+        self.assertFalse(tracker.update(26.0, None))
+        self.assertFalse(tracker.update(27.0, None))
+
+    def test_constant_dur_but_t_past_dur_is_content(self):
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(20.0, 50.0))
+        self.assertTrue(tracker.update(30.0, 50.0))
+        self.assertTrue(tracker.update(50.0, 50.0))
+        # t_max 56 > dur_max + 5: the chunk grew, not still that ad.
+        self.assertFalse(tracker.update(56.0, 50.0))
+
+    def test_boundary_drop_resets_chunk(self):
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(100.0, 300.0))
+        self.assertFalse(tracker.update(101.0, 300.0))
+        self.assertEqual(tracker.chunk_index, 0)
+        self.assertEqual(tracker.chunk["samples"], 2)
+        self.assertFalse(tracker.update(50.0, 200.0))
+        self.assertEqual(tracker.chunk_index, 1)
+        self.assertEqual(tracker.chunk["samples"], 1)
+        self.assertEqual(tracker.chunk["t_min"], 50.0)
+        self.assertEqual(tracker.chunk["t_max"], 50.0)
+        self.assertEqual(tracker.chunk["dur_first"], 200.0)
+        self.assertEqual(tracker.chunk["dur_max"], 200.0)
+        self.assertEqual(tracker.last_t, 50.0)
+
+    def test_non_finite_t_does_not_update(self):
+        tracker = self.ls.ChunkAdTracker()
+        self.assertFalse(tracker.update(20.0, 50.0))
+        self.assertFalse(tracker.update(None, 50.0))
+        self.assertFalse(tracker.update(float("nan"), 50.0))
+        self.assertEqual(tracker.chunk["samples"], 1)
+        self.assertEqual(tracker.last_t, 20.0)
 
 
 class ScanStateWriterTest(unittest.TestCase):

@@ -15,6 +15,13 @@ filtering/windows-vm/cdp_nav_host.py), and at each tick:
      "hits", "diff", "shot", "vlm", "categories", "mode"} for the rules
      layer (run_pipeline.py); step mode adds "step_target"/"seek_drift".
 
+In play mode each non-paused tick is first checked for an ad (DOM
+ad-chrome probe + provisional constant-short-duration chunk heuristic,
+fail-open -- see :func:`detect_ad_snapshot`/:class:`ChunkAdTracker`):
+ad ticks are skipped entirely (no screenshot, score or record), so no
+frames are recorded for ads; post-hoc ``content_time`` filtering
+remains the backstop.
+
 Frames exist only in RAM and are dropped after scoring -- this samples a
 live broadcast for timestamps/scores, it does not record the movie.
 Verifier is left null in v1: suspect-tier points land in the rules
@@ -108,6 +115,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -197,6 +205,62 @@ ROLL_PLAY_EXPR = """(() => { const vids = [...document.querySelectorAll('video')
   v.play();
   return String(v.currentTime);
 })()"""
+
+
+# Play-mode ad DOM probe: snapshot for detect_ad_snapshot(), mirroring
+# probeAdSignal() in filtering/filter-extension/content.js. Selects the
+# largest visible <video> (same idiom as STATE_EXPR), ascends to the
+# player container (parentElement, then 2 more parents -- exactly as
+# content.js probeAdSignal), collects
+# whitespace-collapsed container text (slice 2000), classNames from the
+# video + 3 ancestors (slice 500), and adSelectorHit from the known ad
+# selectors (visible = getClientRects().length > 0) scoped to
+# container-or-document. Never throws: any failure returns the JSON of
+# an empty snapshot (which detect_ad_snapshot() classifies as no ad).
+AD_PROBE_EXPR = """(() => { try {
+  const vids = [...document.querySelectorAll('video')];
+  let v = null, best = -1;
+  for (const c of vids) { const r = c.getBoundingClientRect();
+    const a = r.width * r.height; if (a > best) { best = a; v = c; } }
+  const empty = JSON.stringify({text: '', classNames: '', adSelectorHit: false});
+  if (!v) return empty;
+  let container = v.parentElement;
+  for (let i = 0; i < 2 && container && container.parentElement; i++) {
+    container = container.parentElement;
+  }
+  const text = container
+    ? String(container.textContent || '').replace(/\\s+/g, ' ').slice(0, 2000) : '';
+  let classNames = '';
+  let node = v;
+  for (let j = 0; j < 4 && node; j++) {
+    if (typeof node.className === 'string') classNames += ' ' + node.className;
+    node = node.parentElement;
+  }
+  classNames = classNames.slice(0, 500);
+  const AD_SELECTORS = [
+    '.AdUnitView__adBarContainer',
+    '.AdPlayer:not(.AdPlayer--hidden)',
+    '[data-automationid="ad-overlay"]',
+    '[data-testid="ad-badge"]',
+    '[data-testid="ad-countdown"]',
+    '.Timeline__playhead--ad'
+  ];
+  let adSelectorHit = false;
+  const scope = container || document;
+  for (let k = 0; k < AD_SELECTORS.length && !adSelectorHit; k++) {
+    const hits = scope.querySelectorAll ? scope.querySelectorAll(AD_SELECTORS[k]) : [];
+    for (let h = 0; h < hits.length; h++) {
+      if (hits[h].getClientRects && hits[h].getClientRects().length > 0) {
+        adSelectorHit = true;
+        break;
+      }
+    }
+  }
+  return JSON.stringify({text: text, classNames: classNames,
+    adSelectorHit: adSelectorHit});
+} catch (e) {
+  return JSON.stringify({text: '', classNames: '', adSelectorHit: false});
+} })()"""
 
 
 def frame_diff(prev_small, cur_small) -> float:
@@ -438,6 +502,124 @@ def ended_action(t, dur, ended) -> str:
     if t_f is not None and dur_f is not None and t_f >= dur_f - 1.5:
         return "roll"
     return "stop"
+
+
+# Ad-text patterns ported exactly from AD_TEXT_RE in
+# filtering/filter-extension/core.js detectAd() (Peacock "Ad 1 of 2" /
+# "your video will resume", Disney+/Hulu SSAI "Ad 1/3 · 0:15",
+# countdown / "ad break"). A bare "Ad" label is deliberately NOT a
+# signal: it false-fires on titles ("Ad Astra").
+AD_TEXT_RE = re.compile(
+    r"(ad\s*\d+\s*of\s*\d+|ad\s*\d+\s*\/\s*\d+|ad\s*[•·]\s*\d+:\d\d|"
+    r"your video will resume|will resume in|advertisement|ad ends in|"
+    r"ad break|ads?\s+remaining|skip ad\b|sponsored)",
+    re.IGNORECASE,
+)
+
+
+def detect_ad_snapshot(snapshot):
+    """Pure Python port of core.js ``detectAd()``.
+
+    ``snapshot`` is a dict ``{"text", "classNames", "adSelectorHit"}``
+    (as collected by :data:`AD_PROBE_EXPR`); anything else (None,
+    non-dict) -> ``(False, None)``. Returns ``(is_ad, reason)`` where
+    reason is ``"selector"``, ``"text:<match lower>"``,
+    ``"class:<tok>"``, or None.
+    """
+    if not isinstance(snapshot, dict):
+        return False, None
+    if snapshot.get("adSelectorHit"):
+        return True, "selector"
+    match = AD_TEXT_RE.search(str(snapshot.get("text") or ""))
+    if match:
+        return True, f"text:{match.group(0).lower()}"
+    tokens = re.split(
+        r"[\s_-]+", str(snapshot.get("classNames") or "").lower())
+    for tok in tokens:
+        if not tok:
+            continue
+        if tok in {"ad", "ads", "advert", "advertisement"} \
+                or tok.startswith("advert"):
+            return True, f"class:{tok}"
+    return False, None
+
+
+class ChunkAdTracker:
+    """Provisional per-chunk ad classification for play mode.
+
+    Simplified mirror of ``AbsoluteTracker._provisional_ad`` in
+    broadcast/control_server.py: feed every non-paused play tick with
+    ``(t, dur)`` (chunk-local player times); :meth:`update` reports
+    whether the *current* chunk looks like an ad pod. No offset math
+    -- scanner records stay chunk-local and content_time reconstructs
+    absolute content time offline as before.
+
+    A chunk boundary is a t drop of >25s (``t < last_t - 25``): the
+    chunk index increments and a fresh chunk starts with the current
+    sample (nothing is finalized). ``dur`` may be None/non-finite
+    (Disney+ often reports no duration until near chunk end):
+    ``dur_first`` is set on the first finite dur and ``dur_max`` is
+    the max of finite durs. A None/non-finite ``t`` does not update
+    any stats and returns False (fail-open: scan normally).
+    """
+
+    def __init__(self):
+        self.chunk_index = 0
+        self.last_t = None
+        self.chunk = None
+
+    def _new_chunk(self, t_f, dur_f):
+        self.chunk = {"dur_first": dur_f, "dur_max": dur_f,
+                      "t_min": t_f, "t_max": t_f, "samples": 1}
+
+    def _provisional_ad(self) -> bool:
+        chunk = self.chunk
+        if chunk is None:
+            return False
+        if chunk["dur_max"] is None:
+            # Unknown duration: NEVER ad by duration alone. The
+            # broadcast tracker's dur-None first-chunk presumption
+            # (mid-stream seeding) false-fires here: a scanner starting
+            # at the episode beginning legitimately sees chunk 0 with
+            # dur=None and t_min~=20 (preload swap-in), indistinguishable
+            # by (t, dur) from a swapped-in preroll ad. The DOM probe
+            # is the ad signal for dur-None chunks; duration only
+            # votes once a finite duration has been reported.
+            return False
+        # Constant short duration = ad pod -- but only while t stays
+        # within it (an MSE chunk may first report a short finite
+        # duration and then grow; t past dur_max means it grew).
+        return (chunk["samples"] >= 2
+                and chunk["dur_first"] is not None
+                and (chunk["dur_max"] - chunk["dur_first"]) <= 1
+                and chunk["dur_max"] <= 240
+                and (chunk["t_max"] or 0) <= chunk["dur_max"] + 5)
+
+    def update(self, t, dur) -> bool:
+        """Feed one play tick; True iff the current chunk is
+        provisionally an ad. None/non-finite ``t`` -> False, no stats
+        updated."""
+        t_f = _finite_number(t)
+        if t_f is None:
+            return False
+        dur_f = _finite_number(dur)
+        if self.chunk is None:
+            self._new_chunk(t_f, dur_f)
+        elif self.last_t is not None and t_f < self.last_t - 25:
+            self.chunk_index += 1
+            self._new_chunk(t_f, dur_f)
+        else:
+            chunk = self.chunk
+            if dur_f is not None:
+                if chunk["dur_first"] is None:
+                    chunk["dur_first"] = dur_f
+                chunk["dur_max"] = (dur_f if chunk["dur_max"] is None
+                                     else max(chunk["dur_max"], dur_f))
+            chunk["t_min"] = min(chunk["t_min"], t_f)
+            chunk["t_max"] = max(chunk["t_max"], t_f)
+            chunk["samples"] += 1
+        self.last_t = t_f
+        return self._provisional_ad()
 
 
 def _make_record(state, t, result, diff, vlm_result, shot_flag, mode,
@@ -962,6 +1144,7 @@ def _normalize_counts(counts, records) -> dict:
         "samples": getint("samples", scored + gated),
         "scored": scored,
         "gated": gated,
+        "ad_skipped": getint("ad_skipped", 0),
         "vlm_calls": getint("vlm_calls", len(vlm_records)),
         "vlm_errors": getint(
             "vlm_errors",
@@ -1069,7 +1252,7 @@ async def run(args) -> int:
     classifier = NudeNetClassifier()
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    scored = skipped_gate = skipped_paused = 0
+    scored = skipped_gate = skipped_paused = skipped_ad = 0
     tick_no = 0
     start_wall = time.monotonic()
     # New-era args via getattr: programmatic callers with an old-style
@@ -1094,6 +1277,9 @@ async def run(args) -> int:
         safety_threshold_value if safety_threshold_value is not None
         else SAFETY_SUSPECT_THRESHOLD
     )
+    # Play-mode live ad skipping (see --skip-ads): default on for
+    # old-style programmatic namespaces without the arg.
+    skip_ads = (getattr(args, "skip_ads", "on") or "on") != "off"
     # Construction is lazy (no onnxruntime import/download yet).
     safety_clf = SafetyClassifier() if safety_on != "off" else None
     safety_disabled = False
@@ -1173,9 +1359,11 @@ async def run(args) -> int:
                 started_at=scan_started_at,
                 elapsed_s=time.monotonic() - start_wall,
                 counts={
-                    "samples": scored + skipped_gate + skipped_paused,
+                    "samples": (scored + skipped_gate + skipped_paused
+                                + skipped_ad),
                     "scored": scored,
                     "gated": skipped_gate,
+                    "ad_skipped": skipped_ad,
                     "vlm_calls": vlm_counters["calls"],
                     "vlm_errors": vlm_counters["errors"],
                 },
@@ -1286,6 +1474,27 @@ async def run(args) -> int:
             await cdp.call("Page.enable")
             await cdp.call("Runtime.enable")
             prev_small = None
+            # Play-mode ad skipping: DOM probe (fail-open -- any
+            # exception/parse failure scans normally; losing content
+            # coverage is worse than scanning an ad) + provisional
+            # duration-chunk tracker. probe_ad warns only on the
+            # first failure (sticky flag).
+            probe_warned = False
+
+            async def probe_ad():
+                """(is_ad, reason) from the DOM ad-chrome probe."""
+                nonlocal probe_warned
+                try:
+                    raw = await cdp.eval(AD_PROBE_EXPR)
+                    return detect_ad_snapshot(json.loads(raw))
+                except Exception as exc:
+                    if not probe_warned:
+                        probe_warned = True
+                        print(f"[sample] warning: ad probe failed "
+                              f"({exc}); continuing without DOM ad "
+                              "detection (fail-open)",
+                              file=sys.stderr, flush=True)
+                    return False, None
             if mode == "step":
                 await cdp.eval(PAUSE_EXPR)
                 state = json.loads(await cdp.eval(STATE_EXPR))
@@ -1511,6 +1720,11 @@ async def run(args) -> int:
                             pending_chunk_roll = True
                             continue
             else:
+                # Play-mode ad skipping state (unused in step mode,
+                # which never probes: paused stepping already skips
+                # ad pods). Only fed while skip_ads is on.
+                chunk_ad = ChunkAdTracker()
+                was_ad = False
                 while True:
                     tick_no += 1
                     state = json.loads(await cdp.eval(STATE_EXPR))
@@ -1522,55 +1736,83 @@ async def run(args) -> int:
                     else:
                         if args.rate != 1.0:
                             await cdp.eval(SETRATE_EXPR.replace("%RATE%", repr(args.rate)))
-                        screenshot = await cdp.call("Page.captureScreenshot", format="png")
-                        raw = base64.b64decode(screenshot["data"])
-                        image = Image.open(io.BytesIO(raw)).convert("RGB")
-                        cur_small = small_gray(image)
-                        diff = frame_diff(prev_small, cur_small)
-                        prev_small = cur_small
-                        forced = (tick_no % args.force_every == 0)
-                        if diff < args.min_diff and not forced:
-                            skipped_gate += 1
-                            print(f"[sample] t={t:.1f} diff={diff:.2f} -- gated out",
-                                  file=sys.stderr, flush=True)
+                        # Live ad skip (play mode only): DOM probe +
+                        # provisional duration-chunk heuristic, checked
+                        # BEFORE any screenshot so ad ticks cost no
+                        # capture/classify/VLM calls and record no
+                        # frames. Rate enforcement above stays first so
+                        # the player rate stays correct during ads.
+                        # prev_small is deliberately untouched during
+                        # ads: the resume diff will be large -> shot
+                        # flag, fine. When skip_ads is off the tracker
+                        # is not fed at all.
+                        is_ad = False
+                        ad_reason = None
+                        if skip_ads:
+                            dom_ad, dom_reason = await probe_ad()
+                            dur_ad = chunk_ad.update(t, state.get("dur"))
+                            is_ad = dom_ad or dur_ad
+                            ad_reason = dom_reason or "duration"
+                        if is_ad:
+                            skipped_ad += 1
+                            if not was_ad:
+                                print(f"[sample] t={t:.1f} ad detected "
+                                      f"({ad_reason}) -- skipping scan "
+                                      "until content resumes",
+                                      file=sys.stderr, flush=True)
+                            was_ad = True
                         else:
-                            result = classifier.classify(image)
-                            safety_scores, safety_error = classify_safety(image)
-                            safety_score = safety_max_score(safety_scores)
-                            # VLM (when triggered) runs on the in-RAM image
-                            # here, BEFORE the del below drops the frame.
-                            vlm_result, shot_flag = maybe_run_vlm(
-                                image, result["score"], diff, t,
-                                safety_score=safety_score,
-                            )
-                            record = _make_record(
-                                state, t, result, diff, vlm_result,
-                                shot_flag, "play",
-                                safety=safety_scores,
-                                safety_error=safety_error,
-                            )
-                            fh.write(json.dumps(record) + "\n")
-                            fh.flush()
-                            state_records.append(record)
-                            scored += 1
-                            write_state(state)
-                            top = result["hits"][0]["label"] if result["hits"] else "-"
-                            line = (f"[sample] t={t:.1f} diff={diff:.2f} "
-                                    f"score={result['score']:.3f} top={top}")
-                            if vlm_result is not None:
-                                line += (
-                                    f" vlm_categories="
-                                    f"{vlm_result.get('categories')!r}"
+                            was_ad = False
+                            screenshot = await cdp.call("Page.captureScreenshot", format="png")
+                            raw = base64.b64decode(screenshot["data"])
+                            image = Image.open(io.BytesIO(raw)).convert("RGB")
+                            cur_small = small_gray(image)
+                            diff = frame_diff(prev_small, cur_small)
+                            prev_small = cur_small
+                            forced = (tick_no % args.force_every == 0)
+                            if diff < args.min_diff and not forced:
+                                skipped_gate += 1
+                                print(f"[sample] t={t:.1f} diff={diff:.2f} -- gated out",
+                                      file=sys.stderr, flush=True)
+                            else:
+                                result = classifier.classify(image)
+                                safety_scores, safety_error = classify_safety(image)
+                                safety_score = safety_max_score(safety_scores)
+                                # VLM (when triggered) runs on the in-RAM image
+                                # here, BEFORE the del below drops the frame.
+                                vlm_result, shot_flag = maybe_run_vlm(
+                                    image, result["score"], diff, t,
+                                    safety_score=safety_score,
                                 )
-                            if safety_score is not None:
-                                line += f" safety={safety_score:.3f}"
-                            print(line, file=sys.stderr, flush=True)
-                        del screenshot, raw, image, cur_small
+                                record = _make_record(
+                                    state, t, result, diff, vlm_result,
+                                    shot_flag, "play",
+                                    safety=safety_scores,
+                                    safety_error=safety_error,
+                                )
+                                fh.write(json.dumps(record) + "\n")
+                                fh.flush()
+                                state_records.append(record)
+                                scored += 1
+                                write_state(state)
+                                top = result["hits"][0]["label"] if result["hits"] else "-"
+                                line = (f"[sample] t={t:.1f} diff={diff:.2f} "
+                                        f"score={result['score']:.3f} top={top}")
+                                if vlm_result is not None:
+                                    line += (
+                                        f" vlm_categories="
+                                        f"{vlm_result.get('categories')!r}"
+                                    )
+                                if safety_score is not None:
+                                    line += f" safety={safety_score:.3f}"
+                                print(line, file=sys.stderr, flush=True)
+                            del screenshot, raw, image, cur_small
                     if args.seconds > 0 and time.monotonic() - start_wall >= args.seconds:
                         break
                     await asyncio.sleep(args.interval)
     print(f"[sample] done: scored={scored} gated={skipped_gate} "
-          f"paused-skips={skipped_paused} -> {out}", file=sys.stderr)
+          f"paused-skips={skipped_paused} ads-skipped={skipped_ad} "
+          f"-> {out}", file=sys.stderr)
     return 0
 
 
@@ -1603,6 +1845,14 @@ def main() -> int:
                     help="playbackRate to enforce on the player each tick "
                     "(>1 speeds a full-episode scan; segment transitions "
                     "reset it, hence per-tick. Default 1.0 = untouched)")
+    ap.add_argument("--skip-ads", choices=("on", "off"), default="on",
+                    help="play mode only (default on): skip ad chunks "
+                         "live via a fail-open DOM ad-chrome probe plus "
+                         "a provisional constant-short-duration chunk "
+                         "heuristic -- ad ticks take no screenshot/score "
+                         "and record no frames. Post-hoc content_time "
+                         "filtering remains the backstop. Step mode "
+                         "never probes (paused stepping skips pods)")
     ap.add_argument("--vlm-model", default="qwen3-vl:2b-instruct",
                     help="Ollama VLM model (default qwen3-vl:2b-instruct)")
     ap.add_argument("--vlm-width", type=int, default=672,
