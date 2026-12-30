@@ -86,63 +86,127 @@ STATE_EXPR = ("(() => { const v = " + _BEST + "; " + _FIND_SLIDER_JS +
 # Full-player containers are never hidden (would take the video).
 # Re-applied on every AX fetch / episode goto / skip settle, since
 # Disney remounts fresh control nodes when the mouse wakes them.
+# v3 also injects a persistent opacity-0 stylesheet (never
+# display/visibility -- nodes must stay mounted for AX) into the
+# document head + every visited shadow root, so remounted/new-
+# shadow-root controls are hidden at birth, and its observer
+# re-hides scoped to the mutated root (new roots, container toggles).
+# v4 also kills the overlay HOST gradient scrims
+# (main-app-controls-overlay::before/::after -- the actual top/bottom
+# fade pulses): a document-level rule for the host, plus a :host rule
+# ONLY in that host's shadow root. Already-injected styles converge
+# by textContent comparison on each visit/hide.
 _HIDE_CHROME_EXPR = """(() => {
-  const hide = () => {
+  const SEL = '.controls-header, .controls-footer';
+  const OVERLAY_TAG = 'MAIN-APP-CONTROLS-OVERLAY';
+  const BASE_CSS = '.controls-header,.controls-footer{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
+  const DOC_CSS = 'main-app-controls-overlay::before,main-app-controls-overlay::after{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
+  const HOST_CSS = ':host::before,:host::after{opacity:0!important;pointer-events:none!important;transition:none!important;animation:none!important}';
+  const ensureStyle = (root, isOverlay) => {
+    try {
+      const overlay = !!isOverlay || !!(root && root.host && root.host.tagName === OVERLAY_TAG);
+      const desired = BASE_CSS + (root === document ? DOC_CSS : (overlay ? HOST_CSS : ''));
+      const existing = root.querySelector && root.querySelector('style[data-syft-chrome-hide]');
+      if (existing) {
+        if (existing.textContent !== desired) existing.textContent = desired;
+        return;
+      }
+      const st = document.createElement('style');
+      st.setAttribute('data-syft-chrome-hide', '');
+      st.textContent = desired;
+      const host = (root === document) ? (document.head || document.documentElement) : root;
+      if (host) host.appendChild(st);
+    } catch (e) {}
+  };
+  const hideInRoot = (root, isOverlay) => {
     let n = 0;
-    const visit = (root) => {
-      try {
-        for (const el of root.querySelectorAll('.controls-header, .controls-footer')) {
-          const r = el.getBoundingClientRect();
-          if (r.width > 0.9 * innerWidth && r.height > 0.5 * innerHeight) continue;
-          if (el.style.getPropertyPriority('opacity') !== 'important') {
-            el.style.setProperty('opacity', '0', 'important');
-            el.style.setProperty('pointer-events', 'none', 'important');
-          }
-          n++;
+    ensureStyle(root, isOverlay);
+    try {
+      for (const el of root.querySelectorAll(SEL)) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0.9 * innerWidth && r.height > 0.5 * innerHeight) continue;
+        if (el.style.getPropertyPriority('opacity') !== 'important') {
+          el.style.setProperty('opacity', '0', 'important');
+          el.style.setProperty('pointer-events', 'none', 'important');
         }
-      } catch (e) {}
-      try {
-        for (const el of root.querySelectorAll('*')) {
-          if (el.shadowRoot) {
-            if (window.__syftChromeObserver && !window.__syftWatchedRoots.has(el.shadowRoot)) {
-              window.__syftWatchedRoots.add(el.shadowRoot);
-              try { window.__syftChromeObserver.observe(el.shadowRoot, {childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class']}); } catch (e) {}
-            }
-            visit(el.shadowRoot);
-          }
-        }
-      } catch (e) {}
-    };
-    visit(document);
+        n++;
+      }
+    } catch (e) {}
     return n;
   };
+  const observeRoot = (root) => {
+    try {
+      if (!window.__syftChromeObserver || !window.__syftWatchedRoots) return;
+      if (window.__syftWatchedRoots.has(root)) return;
+      window.__syftWatchedRoots.add(root);
+      window.__syftChromeObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class']});
+    } catch (e) {}
+  };
+  const rootOf = (node) => {
+    try { return (node && node.getRootNode) ? node.getRootNode() : document; }
+    catch (e) { return document; }
+  };
+  const visit = (root, isOverlay) => {
+    let n = hideInRoot(root, isOverlay);
+    try {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) { observeRoot(el.shadowRoot); n += visit(el.shadowRoot, el.tagName === OVERLAY_TAG); }
+      }
+    } catch (e) {}
+    return n;
+  };
+  const hide = () => visit(document);
   const first = hide();
   // Version-gated reinstall so updated observer logic deploys live
-  // on the next eval (no page reload). Callback only walks the DOM
-  // when control bars actually mount/change -- Disney mutates
-  // constantly during playback, and walking every batch saturates
-  // guest CPU (observed ~0.34x effective playback while infected).
-  var SYFT_CHROME_V = 2;
+  // on the next eval (no page reload). v4 callback stays targeted:
+  // it only re-hides, scoped to the mutated root (getRootNode()),
+  // when header/footer actually mount/change, a container class
+  // toggles, or a NEW shadow root appears (observe + style it via
+  // visit, then hide only within that new root). Walking every
+  // batch saturates guest CPU (v2-era note: Disney mutates
+  // constantly -- observed ~0.34x effective playback while infected).
+  // The injected stylesheet above hides header/footer from birth
+  // in every visited root, so remounts under new shadow roots
+  // never paint first; this callback is the backstop (e.g. inline
+  // styles stripped, container toggles). v4 stylesheet also carries
+  // the overlay-host ::before/::after scrim rules (document-level,
+  // plus :host only in the overlay host's shadow root -- see
+  // ensureStyle); existing v3 styles converge by textContent.
+  var SYFT_CHROME_V = 4;
   if (window.__syftChromeObserverV !== SYFT_CHROME_V) {
     if (window.__syftChromeObserver) { try { window.__syftChromeObserver.disconnect(); } catch (e) {} }
     window.__syftWatchedRoots = new WeakSet();
     const obs = new MutationObserver((recs) => {
-      var need = false;
-      for (var i = 0; i < recs.length && !need; i++) {
-        var r = recs[i];
-        if (r.type === 'childList') {
-          for (var j = 0; j < r.addedNodes.length && !need; j++) {
-            var n = r.addedNodes[j];
-            if (n.nodeType !== 1) continue;
-            if (n.classList && (n.classList.contains('controls-header') || n.classList.contains('controls-footer'))) need = true;
-            else if (n.querySelector && n.querySelector('.controls-header, .controls-footer')) need = true;
+      try {
+        const roots = new Set();
+        const newRoots = [];
+        for (var i = 0; i < recs.length; i++) {
+          var r = recs[i];
+          if (r.type === 'childList') {
+            for (var j = 0; j < r.addedNodes.length; j++) {
+              var n = r.addedNodes[j];
+              if (n.nodeType !== 1) continue;
+              try {
+                if (n.shadowRoot && window.__syftWatchedRoots && !window.__syftWatchedRoots.has(n.shadowRoot)) {
+                  observeRoot(n.shadowRoot);
+                  newRoots.push([n.shadowRoot, n.tagName === OVERLAY_TAG]);
+                } else if (n.classList && (n.classList.contains('controls-header') || n.classList.contains('controls-footer'))) {
+                  roots.add(rootOf(r.target));
+                } else if (n.querySelector && n.querySelector(SEL)) {
+                  roots.add(rootOf(r.target));
+                }
+              } catch (e) {}
+            }
+          } else if (r.type === 'attributes' && r.target && r.target.classList
+                     && (r.target.classList.contains('controls-header')
+                         || r.target.classList.contains('controls-footer')
+                         || r.target.classList.contains('controls-container'))) {
+            roots.add(rootOf(r.target));
           }
-        } else if (r.type === 'attributes' && r.target.classList
-                   && (r.target.classList.contains('controls-header') || r.target.classList.contains('controls-footer'))) {
-          need = true;
         }
-      }
-      if (need) hide();
+        roots.forEach((root) => hideInRoot(root));
+        for (var k = 0; k < newRoots.length; k++) visit(newRoots[k][0], newRoots[k][1]);
+      } catch (e) {}
     });
     window.__syftChromeObserver = obs;
     window.__syftChromeObserverV = SYFT_CHROME_V;
@@ -329,7 +393,9 @@ async def _ax_clock_now():
     timeline slider is present and sane (slider_now/max both
     present, 0 <= now <= max); _parse_ax_clock alone is NOT
     sufficient evidence cold, where it returns a bogus most-common
-    candidate. Otherwise fall through to the cold path: mouse wake,
+    candidate. Otherwise fall through to the cold path: hide-chrome
+    eval BEFORE the wake (installs observer + stylesheet first, so
+    the wake's mount is hidden at birth), mouse wake,
     then poll AX attempts every _AX_POLL_S until the slider is
     present+sane or a _AX_WAKE_S deadline from the wake passes (at
     least one poll attempt always; replaces the old fixed sleep so
@@ -354,14 +420,20 @@ async def _ax_clock_now():
             s2 = json.loads(await cdp.eval(STATE_EXPR))
             t_mid, t2 = _ax_midpoint(s1, s2)
             return ax, t_mid, t2
-        # Cold fallback: wake the player chrome, poll for the slider
-        # (same sane predicate as the warm path) instead of sleeping
-        # a fixed _AX_WAKE_S -- the woken chrome can paint visible
-        # during that sleep, especially before the hide observer is
+        # Cold fallback: hide BEFORE waking (installs the observer +
+        # stylesheet so the wake's mount is hidden at birth), then
+        # wake the player chrome and poll for the slider (same sane
+        # predicate as the warm path) instead of sleeping a fixed
+        # _AX_WAKE_S -- the woken chrome can paint visible during
+        # that sleep, especially before the hide observer is
         # installed. Deadline is _AX_WAKE_S from the wake, so the
         # worst case is unchanged; at least one poll attempt runs
         # even when _AX_WAKE_S is 0 (deadline checked after it).
         # Raising polls propagate to _ax_perform_fetch, as warm.
+        try:
+            await cdp.eval(_HIDE_CHROME_EXPR)
+        except Exception:
+            pass
         await cdp.call("Input.dispatchMouseEvent", type="mouseMoved",
                        x=494, y=300)
         wake_deadline = time.monotonic() + _AX_WAKE_S

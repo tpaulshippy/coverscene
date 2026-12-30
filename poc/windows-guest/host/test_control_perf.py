@@ -410,7 +410,7 @@ class ControlPerfTestBase(unittest.TestCase):
         nodes.extend({"name": {"value": n}} for n in names)
         return {"nodes": nodes}
 
-    def _run_scripted_ax_clock_now(self, trees):
+    def _run_scripted_ax_clock_now(self, trees, wake_s=0, poll_s=None):
         queue = list(trees)
         calls, evals = [], []
         canned = self.canned_state
@@ -440,13 +440,18 @@ class ControlPerfTestBase(unittest.TestCase):
                 return "ok"
 
         old_wake = cs._AX_WAKE_S
-        cs._AX_WAKE_S = 0
+        old_poll = getattr(cs, "_AX_POLL_S", None)
+        cs._AX_WAKE_S = wake_s
+        if poll_s is not None:
+            cs._AX_POLL_S = poll_s
         cs.CDP = ScriptedCDP
         cs._ax_clock_now = self._orig_ax_now
         try:
             result = asyncio.run(cs._ax_clock_now())
         finally:
             cs._AX_WAKE_S = old_wake
+            if old_poll is not None:
+                cs._AX_POLL_S = old_poll
         return result, calls, evals
 
     @staticmethod
@@ -470,30 +475,64 @@ class ControlPerfTestBase(unittest.TestCase):
 
     def test_ax_cold_fallback_wakes_once(self):
         cold = self._ax_tree(names=["1:42"])  # sliderless: invalid warm
-        # slider 516/3012, remaining 41:36 (=2496 -> pos 516 ~= now).
-        warm = self._ax_tree(slider=(516.0, 3012.0), names=["41:36", "0:59"])
+        poll_cold = self._ax_tree(names=["1:42"])  # sliderless: 1st poll
+        # Poll-valid: slider 516/3012, remaining 41:36 (=2496 -> pos 516).
+        poll_warm = self._ax_tree(slider=(516.0, 3012.0),
+                                  names=["41:36", "0:59"])
+        # Final (under hidden chrome): slider 600/3012, remaining
+        # 40:12 (=2412 -> pos 600). Distinct from the poll tree so the
+        # assertion proves the final attempt -- not the poll result --
+        # is what gets returned.
+        final = self._ax_tree(slider=(600.0, 3012.0),
+                              names=["40:12", "0:59"])
+        # Nonzero wake deadline + tiny poll interval so the poll loop
+        # runs at least twice (sliderless, then valid) well inside
+        # the deadline; FakeCDP fetches are instant.
         (ax, t_mid, t2), calls, evals = self._run_scripted_ax_clock_now(
-            [cold, warm])
-        self.assertEqual(ax, 516)
+            [cold, poll_cold, poll_warm, final], wake_s=0.6, poll_s=0.001)
+        self.assertEqual(ax, 600)
         self.assertEqual(t_mid, 300.0)
         self.assertEqual(t2, 300.0)
         self.assertEqual(self._count(calls, "Input.dispatchMouseEvent",
                                      type="mouseMoved"), 1)
-        self.assertEqual(self._count(calls, "Accessibility.getFullAXTree"), 2)
-        self.assertEqual(evals.count(cs._HIDE_CHROME_EXPR), 2)
+        # warm + 2 polls + final
+        self.assertEqual(self._count(calls, "Accessibility.getFullAXTree"), 4)
+        # pre-wake + post-poll + final
+        self.assertEqual(evals.count(cs._HIDE_CHROME_EXPR), 3)
 
     def test_ax_still_invalid_returns_fallback_parse(self):
-        cold1 = self._ax_tree(names=["1:42"])
-        cold2 = self._ax_tree(names=["1:42"])
-        (ax, t_mid, t2), calls, _evals = self._run_scripted_ax_clock_now(
-            [cold1, cold2])
-        # Both sliderless: cold attempt's result returned as-is
+        # wake_s=0 (helper default): the poll loop makes its one
+        # guaranteed attempt, sees the deadline has passed, and
+        # falls through -- bounded/deterministic (warm + 1 poll +
+        # final = 3 fetches), no reliance on wall-clock timing.
+        trees = [self._ax_tree(names=["1:42"]) for _ in range(3)]
+        (ax, t_mid, t2), calls, evals = self._run_scripted_ax_clock_now(trees)
+        # All sliderless: final attempt's result returned as-is
         # (legacy most-common parse of "1:42"), no exception.
         self.assertEqual(ax, 102)
         self.assertEqual(t_mid, 300.0)
         self.assertEqual(self._count(calls, "Input.dispatchMouseEvent",
                                      type="mouseMoved"), 1)
-        self.assertEqual(self._count(calls, "Accessibility.getFullAXTree"), 2)
+        self.assertEqual(self._count(calls, "Accessibility.getFullAXTree"), 3)
+        # pre-wake + post-poll + final
+        self.assertEqual(evals.count(cs._HIDE_CHROME_EXPR), 3)
+
+    def test_hide_chrome_expr_v4_style_injection_ax_safe(self):
+        expr = cs._HIDE_CHROME_EXPR
+        # v4: persistent stylesheet marker + version-gated reinstall,
+        # including the overlay-host ::before/::after scrim rules
+        # (document-level host selector + :host in its shadow root).
+        self.assertIn("data-syft-chrome-hide", expr)
+        self.assertIn("SYFT_CHROME_V = 4", expr)
+        self.assertIn("opacity:0!important", expr)
+        self.assertIn("main-app-controls-overlay::before", expr)
+        self.assertIn("main-app-controls-overlay::after", expr)
+        self.assertIn(":host::before", expr)
+        self.assertIn(":host::after", expr)
+        # AX-safety guard: header/footer must stay MOUNTED (opacity 0)
+        # for AX clock resolution; never unmount via these properties.
+        self.assertNotIn("display:none", expr)
+        self.assertNotIn("visibility:hidden", expr)
 
     # -- (d) tracker seeding outside the lock, no double fetch --------
     def test_tracker_seeding_via_state_anchors_without_fetch_ax_clock(self):
