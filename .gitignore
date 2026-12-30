@@ -7,12 +7,12 @@ wrangler.toml
 .slim/worktrees.json
 # END oh-my-opencode-slim worktrees
 # POC artifacts: VM images/build outputs must never be committed
-poc/windows-vm/tart-home/
-poc/windows-vm/tart-src/
-poc/windows-vm/vm/
-poc/windows-vm/vzrunner/vzrun
-poc/windows-vm/vzrunner/state/
-poc/windows-vm/vzrunner/logs/
-poc/windows-vm/*.log
-poc/windows-vm/*.pid
-poc/scanner/runs/
+filtering/windows-vm/tart-home/
+filtering/windows-vm/tart-src/
+filtering/windows-vm/vm/
+filtering/windows-vm/vzrunner/vzrun
+filtering/windows-vm/vzrunner/state/
+filtering/windows-vm/vzrunner/logs/
+filtering/windows-vm/*.log
+filtering/windows-vm/*.pid
+filtering/scanner/runs/

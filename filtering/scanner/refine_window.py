@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Refine one or more hit windows on Disney+ by play-through sampling.
+
+Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
+
+* One continuous playback session. Traverse at --traverse-rate (default 2x;
+  re-applied per poll because Disney resets playbackRate at segment
+  transitions) until the AX *presentation* clock reaches the window start,
+  then sample at --sample-rate (default 1x) with live_sample.py play mode.
+* Presentation clock: AX remaining-time nodes converted via the Timeline
+  slider's valuemax, disambiguated by continuity. The slider's own value
+  (aria-valuenow) was observed frozen while video played on, so it is only
+  a fallback. Mouse-wake + Accessibility.enable before each poll; the
+  player chrome (and its AX nodes) only mounts after a wake.
+* Sample rate 1x must be driven through the control server (/rate?rate=1):
+  live_sample --rate 1 is a no-op (SETRATE is only applied when != 1).
+* If the AX clock stays absent >~90s the player UI has wedged (controls
+  unmounted): recover with Page.reload + autoplay (SCAN-TITLE.md), which
+  resumes near the current position, then keep polling.
+* Fresh starts: browse-page episode-row clicks are ambiguous (the header
+  "continue" synopsis matches text searches first). After navigating, the
+  first valid presentation reading must be <300s or the session resumed
+  mid-episode — abort instead of silently sampling the wrong window.
+* Chunk segmentation/durations vary per session, so mapped (chunk-offset)
+  times from the localize pass do not transfer reliably; AX presentation
+  times do. Record trigger pres + first sampled chunk-local t per window
+  to align refine records: pres(t) ~= pres_first + (t - t_first) in-chunk.
+
+Usage:
+  refine_window.py --slug rivals-s1e1 --asset-uuid <uuid> \
+    --browse-url 'https://www.disneyplus.com/browse/entity-<uuid>' \
+    --episode-needle 'Declan joins' \
+    --window tennis:1300:250 --window bed:3050:380
+  refine_window.py --slug rivals-s1e1 --asset-uuid <uuid> --attach \
+    --window bed:3050:380
+
+Windows are processed in presentation order in ONE session. Outputs:
+runs/<slug>-refine-<name>.frames.jsonl (skipped if already present).
+Frames stay in RAM (live_sample); only records land on disk.
+"""
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "filtering" / "windows-vm"))
+from cdp_nav_host import CDP, page_ws  # noqa: E402
+
+BEST = ("[...document.querySelectorAll('video')].sort((a,b)=>{"
+        "const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();"
+        "return rb.width*rb.height-ra.width*ra.height})[0]")
+
+
+def log(*a):
+    print(f"[{time.strftime('%H:%M:%S')}]", *a, flush=True)
+
+
+def control_url():
+    if os.environ.get("CONTROL_URL"):
+        return os.environ["CONTROL_URL"]
+    try:
+        ip = subprocess.run(["tailscale", "ip", "-4"], capture_output=True,
+                            text=True, timeout=10).stdout.splitlines()[0].strip()
+    except Exception:
+        ip = "127.0.0.1"
+    return f"http://{ip or '127.0.0.1'}:8081"
+
+
+def post(ctrl, path):
+    req = urllib.request.Request(f"{ctrl}{path}", method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def nav(env, *args):
+    subprocess.run(["python3", "filtering/windows-vm/cdp_nav_host.py", *args],
+                   cwd=ROOT, env=env, capture_output=True, timeout=90)
+
+
+def ax_pres(nodes, prev, smax):
+    """(pres, smax) from AX nodes. Remaining-time continuity FIRST (slider
+    aria-valuenow observed frozen while video played on); slider only fallback."""
+    slider_val = None
+    for n in nodes:
+        if (n.get("role") or {}).get("value") == "slider":
+            for p in n.get("properties", []):
+                if p.get("name") == "valuemax":
+                    smax = (p.get("value") or {}).get("value")
+            v = ((n.get("value") or {}).get("value"))
+            if isinstance(v, (int, float)):
+                slider_val = float(v)
+    if smax:
+        cands = []
+        for n in nodes:
+            name = ((n.get("name") or {}).get("value", "") or "").strip()
+            if name and ":" in name and all(c.isdigit() or c == ":" for c in name):
+                parts = [int(x) for x in name.split(":")]
+                secs = (parts[0] * 60 + parts[1] if len(parts) == 2
+                        else parts[0] * 3600 + parts[1] * 60 + parts[2])
+                if smax - secs >= 0:
+                    cands.append(smax - secs)
+        if cands:
+            return float(min(cands, key=lambda c: abs(c - prev))), smax
+    return slider_val, smax
+
+
+async def poll_pres(cdp, prev, smax):
+    await cdp.call("Accessibility.enable")
+    await cdp.call("Input.dispatchMouseEvent", type="mouseMoved", x=494, y=300)
+    await asyncio.sleep(0.7)
+    tree = await cdp.call("Accessibility.getFullAXTree")
+    return ax_pres(tree.get("nodes", []), prev, smax)
+
+
+async def reload_recover(cdp):
+    """Page.reload + autoplay at 1x (SCAN-TITLE.md wedge recovery)."""
+    log("AX clock absent >90s: Page.reload recovery")
+    await cdp.call("Page.enable")
+    await cdp.call("Page.reload", ignoreCache=False)
+    await asyncio.sleep(6)
+    await cdp.eval(f"(()=>{{const v={BEST}; if(v){{v.playbackRate=1; "
+                   f"const p=v.play(); if(p&&p.catch)p.catch(()=>{{}});}} "
+                   f"return 'ok'}})()")
+
+
+async def traverse(cdp, targets, asset_uuid, traverse_rate):
+    """Play at traverse_rate until pres reaches targets[0]; return (name, pres)."""
+    prev, smax = 0.0, None
+    none_streak = 0
+    recovered = False
+    deadline = time.time() + 3600
+    last_print = 0
+    while time.time() < deadline:
+        pres, smax = await poll_pres(cdp, prev, smax)
+        if pres is None:
+            none_streak += 1
+            if none_streak >= 30 and not recovered:  # ~90s of absent clock
+                recovered = True
+                await reload_recover(cdp)
+                none_streak = 0
+            await asyncio.sleep(2)
+            continue
+        none_streak = 0
+        prev = pres
+        if asset_uuid:
+            url = await cdp.eval("location.href")
+            if asset_uuid not in url:
+                log(f"ABORT pres={pres:.1f}: URL not asset {asset_uuid}: {url[:100]}")
+                return None, pres
+        if targets and pres >= targets[0][1]:
+            log(f"trigger {targets[0][0]} at pres={pres:.1f} smax={smax}")
+            return targets[0][0], pres
+        await cdp.eval(f"(()=>{{const v={BEST}; if(v) v.playbackRate={traverse_rate!r}; return 'ok'}})()")
+        if time.time() - last_print > 30:
+            log(f"traversing pres={pres:.1f} next={targets[0][0] if targets else '-'}")
+            last_print = time.time()
+        await asyncio.sleep(2.5)
+    return None, prev
+
+
+async def verify_fresh_start(cdp, timeout_s=120):
+    """After a fresh navigate, first valid pres must be <300 (not a resume)."""
+    prev, smax = 0.0, None
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        pres, smax = await poll_pres(cdp, prev, smax)
+        if pres is not None:
+            log(f"fresh-start check: pres={pres:.1f}")
+            return pres < 300
+        await asyncio.sleep(2.5)
+    log("fresh-start check: no pres reading in timeout (proceeding; "
+        "traverse will reload-recover if the UI stays wedged)")
+    return True
+
+
+async def run(args):
+    env = dict(os.environ, CDP_PORT=str(args.cdp_port))
+    os.environ["CDP_PORT"] = str(args.cdp_port)
+    ctrl = control_url()
+    windows = []
+    for w in args.window:
+        name, pres, secs = w.split(":")
+        windows.append((name, float(pres), int(secs)))
+    windows.sort(key=lambda x: x[1])
+
+    if not args.attach:
+        nav(env, "goto", args.browse_url)
+        time.sleep(3)
+        nav(env, "clicktext", args.episode_needle)
+        time.sleep(3)
+    else:
+        log("attach mode: using current player session")
+
+    try:
+        post(ctrl, f"/rate?rate={args.traverse_rate}")
+    except Exception as e:
+        log("traverse rate post failed:", e)
+
+    async with CDP(page_ws()) as cdp:
+        await cdp.call("Runtime.enable")
+        await cdp.call("Accessibility.enable")
+        if not args.attach:
+            if not await verify_fresh_start(cdp):
+                log("ABORT: session resumed mid-episode (pres>=300); "
+                    "retry with --attach after positioning, or click the "
+                    "episode row that starts from the beginning")
+                return 2
+        targets = [(n, p) for n, p, _ in windows]
+        secs_by_name = {n: s for n, _, s in windows}
+        while targets:
+            name, pres = await traverse(cdp, targets, args.asset_uuid,
+                                        args.traverse_rate)
+            if name is None:
+                break
+            targets = targets[1:]
+            secs = secs_by_name[name]
+            try:
+                post(ctrl, f"/rate?rate={args.sample_rate}")
+            except Exception as e:
+                log("sample rate post failed:", e)
+            time.sleep(1)
+            out = f"filtering/scanner/runs/{args.slug}-refine-{name}.frames.jsonl"
+            if (ROOT / out).exists():
+                log(f"SKIP {name}: {out} exists")
+                continue
+            log(f"{name}: trigger_pres={pres:.1f} sampling {secs}s at "
+                f"{args.sample_rate}x -> {out}")
+            r = subprocess.run(
+                ["python3", "filtering/scanner/live_sample.py", "--mode", "play",
+                 "--rate", str(args.sample_rate), "--interval", "0.5",
+                 "--vlm-on", "suspect", "--audit-every", "15",
+                 "--seconds", str(secs), "--out", out],
+                cwd=ROOT, env=env, timeout=secs + 300)
+            log(f"{name}: sampler exit={r.returncode}")
+            if targets:
+                try:
+                    post(ctrl, f"/rate?rate={args.traverse_rate}")
+                except Exception:
+                    pass
+    try:
+        post(ctrl, "/pause")
+    except Exception:
+        pass
+    log("ALL DONE")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--slug", required=True, help="output prefix runs/<slug>-refine-<name>.frames.jsonl")
+    ap.add_argument("--window", action="append", required=True,
+                    metavar="NAME:PRES:SECS",
+                    help="repeatable; start presentation s + sample wall seconds")
+    ap.add_argument("--attach", action="store_true",
+                    help="reuse the current player session (no navigation)")
+    ap.add_argument("--browse-url", default="",
+                    help="series browse URL (fresh start; with --episode-needle)")
+    ap.add_argument("--episode-needle", default="",
+                    help="text to clicktext on the browse page (episode row)")
+    ap.add_argument("--asset-uuid", default="",
+                    help="expected playback UUID in URL (abort if session switches)")
+    ap.add_argument("--traverse-rate", type=float, default=2.0)
+    ap.add_argument("--sample-rate", type=float, default=1.0)
+    ap.add_argument("--cdp-port", type=int, default=9224)
+    args = ap.parse_args()
+    if not args.attach and not (args.browse_url and args.episode_needle):
+        ap.error("--browse-url and --episode-needle required unless --attach")
+    raise SystemExit(asyncio.run(run(args)))
+
+
+if __name__ == "__main__":
+    main()

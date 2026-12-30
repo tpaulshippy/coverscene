@@ -1,23 +1,24 @@
 # POC next steps — VidAngel-style filtering (handoff for the next agent)
 
 > **2026-12-29 restructure:** the POC is now three products —
-> `poc/filter-extension/` (1), `poc/broadcast/` (2), `poc/scanner/`
-> (3) — over shared `poc/windows-vm/` infra, meeting at the shared
-> `poc/filter-file/` timestamp format (Clean Movie Night-compatible).
-> See [`poc/README.md`](poc/README.md) for the map; session notes
+> `filtering/filter-extension/` (1), `filtering/broadcast/` (2), `filtering/scanner/`
+> (3) — over shared `filtering/windows-vm/` infra, meeting at the shared
+> `filtering/filter-file/` timestamp format (Clean Movie Night-compatible).
+> See [`filtering/README.md`](filtering/README.md) for the map; session notes
 > below are historical, with paths updated to the new layout.
+> (`poc/` was renamed to `filtering/` later on 2026-12-29.)
 
 Status as of 2026-12-28 on branch `filtered-streaming`. This repo is
 Syft Watching (Cloudflare Pages kid-safe search). The POC lives under
-`poc/` so the Pages deploy (`public/` + `functions/`) is unaffected.
+`filtering/` so the Pages deploy (`public/` + `functions/`) is unaffected.
 
 **Update 2026-12-28 (second session):**
 route decided — desktop extension primary, VM = personal bridge,
-gateway deferred (`poc/DECISION.md`, incl. fail policy + bundled
-intervals rationale). Steps 1–3 advanced offline: `poc/scanner/`
+gateway deferred (`filtering/DECISION.md`, incl. fail policy + bundled
+intervals rationale). Steps 1–3 advanced offline: `filtering/scanner/`
 (deterministic fail-to-review rules, evaluator, JSONL→asset CLI +
 JS-fragment emitter, stubbed detect adapters; 31 unittests) and
-`poc/filter-extension/` gained `core.js` (pure ad-pod content-time mapper +
+`filtering/filter-extension/` gained `core.js` (pure ad-pod content-time mapper +
 interval/ad-signal logic, 14 node tests), pause-in-interval blackout,
 textTrack hiding, PiP prevention, fullscreen re-parenting. Detection
 since wired: NudeNet classifier (verified installed API, in-memory
@@ -49,7 +50,7 @@ segments, no ad signals in light DOM — see extension README live
 findings) and any Hulu playback.
 
 **Update 2026-12-29 (fourth session):** verifier stage wired and
-live-tried on both platforms. `poc/scanner/vlm_verifier.py`
+live-tried on both platforms. `filtering/scanner/vlm_verifier.py`
 (Ollama `qwen3-vl:2b-instruct`, 1.9GB, ~4.2s/frame @672px on this M1
 Pro, structured-JSON severity per category nudity/sexual_activity/
 gore/violence + 1-line description, refusal/error => fail-to-review)
@@ -62,7 +63,7 @@ Disney+ chunk-end `ended` rollover fixed but paused-step traverse
 loops on short intro chunks — play-through remains the Disney+
 positioning method) and VLM triggers (`--vlm-on
 suspect|shot|always`, `--audit-every`). Live trials
-(`poc/scanner/runs/trial-report-2026-12-29.md`, gitignored runs/):
+(`filtering/scanner/runs/trial-report-2026-12-29.md`, gitignored runs/):
 Disney+ Tell Me Lies 1x play — VLM descriptions accurate, bed/
 kissing scenes surfaced (sex 1-2), swimwear correctly 0, several
 NudeNet FPs correctly rejected, but ~4-5s effective spacing still
@@ -84,14 +85,14 @@ here) is still the working CDP path.
 
 ## What is proven (evidence in repo)
 
-1. **Overlay extension blackout works.** MV3 extension in `poc/filter-extension/`
+1. **Overlay extension blackout works.** MV3 extension in `filtering/filter-extension/`
    blacks out + mutes the Peacock `<video>` during precomputed intervals.
    Verified in a Windows guest Chrome via CDP state (`#bloodclone-overlay`
    display none→block, `video.muted` true→restored) and VNC captures:
-   `poc/windows-vm/evidence/extension-blackout-active.png` (pure black
+   `filtering/windows-vm/evidence/extension-blackout-active.png` (pure black
    video area) vs `extension-restored.png` (clean frame after).
 2. **A Windows 11 ARM guest on this Mac can play Peacock DRM.**
-   `poc/windows-vm/evidence/oppenheimer-syncopy.png` (feature frame)
+   `filtering/windows-vm/evidence/oppenheimer-syncopy.png` (feature frame)
    plus ad frames. Linux guest Chrome fails licensing (second Widevine
    license request → HTTP 400, every title); Windows passes.
 3. **The Mac can capture the guest display.** tart's
@@ -143,14 +144,14 @@ Peacock app (no cross-app overlay API on iOS).
 ### A. Desktop extension (fastest loop)
 
 1. Chrome → `chrome://extensions` → Developer mode → Load unpacked →
-   select `poc/filter-extension/`.
+   select `filtering/filter-extension/`.
 2. Open a Peacock playback URL with `?bloodclone-test=1` appended.
    Within ~10s of playback starting, video should black out + mute for
    20s, then restore. (Test interval anchors at first *playing* frame.)
    The same test applies to Disney+ `/play/<uuid>` and Hulu
    `/watch/<uuid>` URLs — check the console `[bloodclone] init` log
    for the resolved `assetId`.
-3. Real intervals: edit `poc/filter-extension/intervals.js`
+3. Real intervals: edit `filtering/filter-extension/intervals.js`
    (`BLOODCLONE_INTERVALS[assetUuid] = [{start, end}, ...]`, content-time
    seconds; asset UUID is the UUID path segment in
    `/watch/playback/vod/_/<uuid>`), reload extension.
@@ -163,13 +164,13 @@ All commands run on the Mac host; guest IP comes from `tart ip win11`
 
 ```sh
 # 0. Build tart fork from source (pinned commit, codesigned)
-poc/windows-vm/build-tart.sh        # binary: ~/.cache/syft-tart-src/.build/release/tart
+filtering/windows-vm/build-tart.sh        # binary: ~/.cache/syft-tart-src/.build/release/tart
 
 # 1. Get Windows 11 ARM64 ISO (tokenized Microsoft API flow; URL never printed)
-python3 poc/windows-vm/get_iso.py ~/Win11.iso   # ~8.5 GB, prints SHA256
+python3 filtering/windows-vm/get_iso.py ~/Win11.iso   # ~8.5 GB, prints SHA256
 
 # 2. Create + run the guest (unattended DISM install, ~12 min)
-export TART_HOME=$PWD/poc/windows-vm/tart-home   # gitignored
+export TART_HOME=$PWD/filtering/windows-vm/tart-home   # gitignored
 $TART create win11 --from-iso ~/Win11.iso --disk-size 64
 nohup $TART run win11 --vnc-experimental > tart-run.log 2>&1 &
 $TART ip win11   # guest IP on 192.168.64.0/24
@@ -194,14 +195,14 @@ Browser automation (guest Chrome must run in the interactive session):
 
 ```sh
 # Launch Chrome with remote debugging via a scheduled task (/IT) running
-# poc/windows-vm/run-chrome-ext.bat copied into the guest, then:
+# filtering/windows-vm/run-chrome-ext.bat copied into the guest, then:
 ssh -N -L 9223:127.0.0.1:9222 admin@<guest-ip> &          # CDP tunnel
-CDP_PORT=9223 python3 poc/windows-vm/cdp_load_ext.py 'C:\Users\admin\bloodclone-extension'
+CDP_PORT=9223 python3 filtering/windows-vm/cdp_load_ext.py 'C:\Users\admin\bloodclone-extension'
 #   (Chrome 159 ignores --load-extension; loadUnpacked needs
 #    --enable-unsafe-extension-debugging, already in the .bat)
 SPIKE_EMAIL_FILE=<secret-file> SPIKE_PASS_FILE=<secret-file> \
-  CDP_PORT=9223 python3 poc/windows-vm/cdp_login_host.py --fill
-CDP_PORT=9223 python3 poc/windows-vm/cdp_nav_host.py video  # probe: t/muted/overlay
+  CDP_PORT=9223 python3 filtering/windows-vm/cdp_login_host.py --fill
+CDP_PORT=9223 python3 filtering/windows-vm/cdp_nav_host.py video  # probe: t/muted/overlay
 ```
 
 For Disney+/Hulu in the guest instead of Peacock: set
@@ -228,10 +229,10 @@ vncdotool -p <vnc-password> -s 127.0.0.1::<vnc-port> capture /tmp/shot.png
 vncdotool -p <vnc-password> -s 127.0.0.1::<vnc-port> key return   # etc.
 ```
 
-### C. Gateway scaffold (`poc/gateway/`)
+### C. Gateway scaffold (`filtering/gateway/`)
 
 ```sh
-cd poc/gateway/blood-core && blood check && blood test   # Blood toolchain pin in package.blood; run `blood guide` first
+cd filtering/gateway/blood-core && blood check && blood test   # Blood toolchain pin in package.blood; run `blood guide` first
 cd ../proxy && BLOODCLONE_MODE=observe mitmdump -s addon.py --listen-port 8080  # Phase-0 data collection
 cd ../webclient && python3 serve.py   # status page on 127.0.0.1:8000
 ```
@@ -271,16 +272,16 @@ mitmproxy's job, never Blood's).
    same session, or accept muted viewing. Latency budget matters here.
    - *Update 2026-12-28:* the noVNC remote-desktop restream was tried and
    **rejected** — the phone needs a playable stream, not remote control.
-   Replacement: Blood-language RFB capture (`poc/broadcast/blood-stream/`) feeding
+   Replacement: Blood-language RFB capture (`filtering/broadcast/blood-stream/`) feeding
    ffmpeg → rolling HLS (2s segments, last 3 kept) served on the Mac's
    Tailscale IP, played by a plain `<video>` in iPhone Safari
-   (`poc/broadcast/stream.sh` + `player.html`). **Verified live
+   (`filtering/broadcast/stream.sh` + `player.html`). **Verified live
    2026-12-28:** Blood capture (DES auth, pseudo-encoding announcement
    required by tart, incremental refresh) → advancing playlist over HTTP
    on the Tailscale IP; `blood check`/`blood test` green (15 tests). A
    Python prototype of the same pipeline is retained as fallback. Note
    tart picks a fresh VNC port + password per run — pass both to
-   `stream.sh` (see `poc/broadcast/blood-stream/README.md`). Broadcast is
+   `stream.sh` (see `filtering/broadcast/blood-stream/README.md`). Broadcast is
    live-only — segments roll-delete, nothing recorded. Audio update:
    guest-side solved by switching the bridge VM to QEMU/UTM (Intel HDA
    inbox driver; tart's virtio-sound path wedges Chrome unmuted via the

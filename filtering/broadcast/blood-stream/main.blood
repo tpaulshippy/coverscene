@@ -1,0 +1,625 @@
+// blood-stream: tart guest display (VNC) -> rawvideo -> ffmpeg -> HLS.
+//
+// The Python filtering/broadcast/stream_capture.py is the behavioral
+// reference and retained fallback; this is the same pipeline in Blood:
+// RFB client (security type 2, VNC DES auth) -> persistent framebuffer
+// -> BGRA->RGB24 -> ffmpeg stdin pipe (libx264, rolling 2s HLS).
+//
+// GUARDRAIL: live broadcast only -- ffmpeg keeps the last 3 segments
+// (delete_segments) and nothing is archived. The VNC password is read
+// from --password-file at runtime and never printed.
+
+namespace blood_stream
+
+pub struct Config {
+    host: str,
+    port: u64,
+    password_file: str,
+    hls_dir: str,
+    fps: u64,
+    max_frames: u64,
+    // macOS avfoundation audio device name (e.g. "Background Music");
+    // empty = video-only stream (the default).
+    audio_device: str,
+    // Optional crop rectangle (guest-display coords) from a JSON file
+    // written by crop_rect.py; crop_w == 0 means no crop (full frame).
+    crop_file: str,
+    crop_x: u64,
+    crop_y: u64,
+    crop_w: u64,
+    crop_h: u64,
+}
+
+priv fn parse_u64_manual(text: str) -> Option<u64> {
+    if text.is_empty() {
+        return Option.None
+    }
+    let value: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        let c: u8 = text.byte(i)
+        if c < 48u8 || c > 57u8 {
+            return Option.None
+        }
+        let digit: u64 = c.to_u64() - 48u64
+        if value > 1844674407370955161u64 {
+            return Option.None
+        }
+        value = value * 10u64 + digit
+        i = i + 1u64
+    }
+    Option.Some(value)
+}
+
+pub fn parse_args(args: Vec<str>) -> Option<Config> {
+    let host: str = "127.0.0.1".clone()
+    let port: u64 = 57679u64
+    let password_file: str = "".clone()
+    let hls_dir: str = "".clone()
+    let fps: u64 = 10u64
+    let max_frames: u64 = 0u64
+    let audio_device: str = "".clone()
+    let crop_file: str = "".clone()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i].clone()
+        if arg == "--vnc-host" || arg == "--vnc-port" || arg == "--password-file" || arg == "--hls-dir" || arg == "--fps" || arg == "--max-frames" || arg == "--audio-device" || arg == "--crop-file" {
+            if i + 1u64 >= args.len() {
+                return Option.None
+            }
+            let value: str = args[i + 1u64].clone()
+            if arg == "--vnc-host" {
+                host = value
+            } else if arg == "--vnc-port" {
+                port = parse_u64_manual(value) ?? 0u64
+                if port == 0u64 || port > 65535u64 {
+                    return Option.None
+                }
+            } else if arg == "--password-file" {
+                password_file = value
+            } else if arg == "--hls-dir" {
+                hls_dir = value
+            } else if arg == "--fps" {
+                fps = parse_u64_manual(value) ?? 0u64
+                if fps == 0u64 || fps > 240u64 {
+                    return Option.None
+                }
+            } else if arg == "--max-frames" {
+                max_frames = parse_u64_manual(value) ?? 0u64
+            } else if arg == "--audio-device" {
+                audio_device = value
+            } else {
+                crop_file = value
+            }
+            i = i + 1u64
+        } else if arg.starts_with("--") {
+            return Option.None
+        }
+        i = i + 1u64
+    }
+    if password_file.is_empty() || hls_dir.is_empty() {
+        return Option.None
+    }
+    Option.Some(Config { host, port, password_file, hls_dir, fps, max_frames, audio_device, crop_file, crop_x: 0u64, crop_y: 0u64, crop_w: 0u64, crop_h: 0u64 })
+}
+
+/// Extract the password from a tart log line `vnc://:PASSWORD@host`.
+/// Pure string work (no logging of the extracted value, ever).
+pub fn extract_password(text: str) -> Option<str> {
+    let at: u64 = try { text.find("vnc://:")? } catch { std.NotFound { .. } => 18446744073709551615u64 }
+    if at == 18446744073709551615u64 {
+        return Option.None
+    }
+    let start: u64 = at + 7u64
+    let end: u64 = try { text.find_from("@", start)? } catch { std.NotFound { .. } => 18446744073709551615u64 }
+    if end == 18446744073709551615u64 || end <= start {
+        return Option.None
+    }
+    Option.Some(text[start..end].clone())
+}
+
+priv fn recv_exact(fd: std.os.Fd, mut buf: std.bytes.Bytes, n: u64) -> () needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    buf.clear()
+    while buf.len() < n {
+        let want: u64 = n - buf.len()
+        let got: u64 = std.sys.Net.recv_upto(fd, mut buf, want)?
+        if got == 0u64 {
+            // Diagnostic code 1 = EOF from the server mid-message.
+            fail std.Malformed { at: 1u64 }
+        }
+    }
+}
+
+priv fn send_all(fd: std.os.Fd, bytes: [u8]) -> () needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, bytes)?
+}
+
+/// RFB handshake up to (and including) SetPixelFormat/SetEncodings.
+/// Returns (width, height) from ServerInit.
+priv fn handshake(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut scratch: std.bytes.Bytes, password: [u8]) -> (u64, u64) needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    recv_exact(fd, mut rx, 12u64)?
+    let greeting: [u8] = rx.view_of()
+    if greeting[0u64] != 82u8 || greeting[1u64] != 70u8 || greeting[2u64] != 66u8 {
+        std.sys.Stdio.eprintln("capture: unexpected RFB greeting")
+        fail std.Malformed { at: 0u64 }
+    }
+    let version: Vec<u8> = [82u8, 70u8, 66u8, 32u8, 48u8, 48u8, 51u8, 46u8, 48u8, 48u8, 56u8, 10u8]
+    send_all(fd, version.view_of())?
+    recv_exact(fd, mut rx, 1u64)?
+    let count: u64 = rx.view_of()[0u64].to_u64()
+    if count == 0u64 {
+        recv_exact(fd, mut rx, 4u64)?
+        let reason_len: u64 = u32_be_at(rx.view_of(), 0u64)
+        recv_exact(fd, mut scratch, reason_len)?
+        std.sys.Stdio.eprintln("capture: server refused connection")
+        fail std.Malformed { at: 0u64 }
+    }
+    recv_exact(fd, mut rx, count)?
+    let offers_type2: bool = false
+    let i: u64 = 0u64
+    while i < count {
+        if rx.view_of()[i] == 2u8 {
+            offers_type2 = true
+        }
+        i = i + 1u64
+    }
+    if !offers_type2 {
+        std.sys.Stdio.eprintln("capture: server does not offer VNC auth (type 2)")
+        fail std.Malformed { at: 0u64 }
+    }
+    send_all(fd, [2u8])?
+    recv_exact(fd, mut rx, 16u64)?
+    let response: Vec<u8> = vnc_response(password, rx.view_of())
+    send_all(fd, response.view_of())?
+    recv_exact(fd, mut rx, 4u64)?
+    if u32_be_at(rx.view_of(), 0u64) != 0u64 {
+        std.sys.Stdio.eprintln("capture: VNC authentication failed")
+        fail std.Malformed { at: 0u64 }
+    }
+    send_all(fd, [1u8])?
+    recv_exact(fd, mut rx, 24u64)?
+    let info: ServerInitInfo = match parse_server_init(rx.view_of()) {
+        Option.Some(v) => v,
+        Option.None => ServerInitInfo { width: 0u64, height: 0u64, name_len: 0u64 },
+    }
+    if info.width == 0u64 || info.height == 0u64 {
+        std.sys.Stdio.eprintln("capture: bad ServerInit dimensions")
+        fail std.Malformed { at: 0u64 }
+    }
+    recv_exact(fd, mut scratch, info.name_len)?
+    let pf: Vec<u8> = build_set_pixel_format()
+    send_all(fd, pf.view_of())?
+    let enc: Vec<u8> = build_set_encodings()
+    send_all(fd, enc.view_of())?
+    (info.width, info.height)
+}
+
+/// Request one update and read it into the framebuffer (skipping
+/// SetColourMapEntries / Bell / ServerCutText). Returns true when a
+/// FramebufferUpdate was consumed, false when the server sent nothing
+/// within `wait_ns` and the caller should keep the last frame flowing
+/// (tart stalls full-refresh replies while the guest screen is static;
+/// the Python reference keeps its last frame for the same reason).
+/// First frame: full (non-incremental) request, blocking read. Later
+/// frames: incremental request, non-blocking poll for the first byte
+/// up to the deadline, then blocking exact reads for the payload.
+priv fn capture_one_frame(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut fb: Vec<u8>, mut scratch: std.bytes.Bytes, width: u64, height: u64, have_frame: bool, wait_ns: u64) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let request: Vec<u8> = build_update_request(have_frame, 0u64, 0u64, width, height)
+    send_all(fd, request.view_of())?
+    let msg: u8 = 0u8
+    if have_frame {
+        std.sys.Net.set_nonblocking(fd, true)?
+        let deadline: u64 = std.sys.Clock.now() + wait_ns
+        let got_byte: bool = false
+        while !got_byte {
+            rx.clear()
+            let would_block: bool = false
+            let n_got: u64 = 0u64
+            try {
+                n_got = std.sys.Net.recv_upto(fd, mut rx, 1u64)?
+            } catch {
+                std.sys.IoError { kind, .. } => { would_block = kind == std.sys.IoKind.WouldBlock },
+            }
+            if rx.len() == 1u64 {
+                got_byte = true
+            } else if would_block {
+                if std.sys.Clock.now() >= deadline {
+                    std.sys.Net.set_nonblocking(fd, false)?
+                    return false
+                }
+                std.sys.Clock.sleep(std.time.nanos(5000000u64))
+            } else if n_got == 0u64 {
+                std.sys.Net.set_nonblocking(fd, false)?
+                fail std.Malformed { at: 1u64 }
+            } else {
+                std.sys.Net.set_nonblocking(fd, false)?
+                fail std.Malformed { at: 5u64 }
+            }
+        }
+        msg = rx.view_of()[0u64]
+        std.sys.Net.set_nonblocking(fd, false)?
+    } else {
+        recv_exact(fd, mut rx, 1u64)?
+        msg = rx.view_of()[0u64]
+    }
+    let done: bool = false
+    while !done {
+        if msg == 0u8 {
+            recv_exact(fd, mut rx, 3u64)?
+            let nrects: u64 = u16_be_at(rx.view_of(), 1u64)
+            let r: u64 = 0u64
+            while r < nrects {
+                recv_exact(fd, mut rx, 12u64)?
+                let parsed: Option<RectHeader> = parse_rect_header(rx.view_of())
+                if parsed.is_none() {
+                    fail std.Malformed { at: 0u64 }
+                }
+                let rect: RectHeader = parsed.unwrap_or(RectHeader { x: 0u64, y: 0u64, w: 0u64, h: 0u64, encoding: 0i64 })
+                if rect.encoding == 0i64 {
+                    let data_len: u64 = rect.w * rect.h * 4u64
+                    recv_exact(fd, mut scratch, data_len)?
+                    blit_rect(mut fb, width, rect, scratch.view_of())
+                } else if rect.encoding == 1i64 {
+                    // CopyRect: 4-byte source position, copy within fb.
+                    recv_exact(fd, mut scratch, 4u64)?
+                    let src_x: u64 = u16_be_at(scratch.view_of(), 0u64)
+                    let src_y: u64 = u16_be_at(scratch.view_of(), 2u64)
+                    blit_copy_rect(mut fb, width, rect, src_x, src_y)
+                } else if rect.encoding == -223i64 {
+                    // DesktopSize pseudo-encoding: no payload; the new
+                    // size travels in w/h. Our ffmpeg input is fixed-size.
+                    if rect.w != width || rect.h != height {
+                        std.sys.Stdio.eprintln("capture: desktop resized to ${rect.w}x${rect.h} (aborting; restart stream)")
+                        fail std.Malformed { at: 0u64 }
+                    }
+                } else if rect.encoding == -224i64 {
+                    // LastRect pseudo-encoding: no payload, end marker.
+                } else if rect.encoding == -239i64 {
+                    // Cursor pseudo-encoding: pixels + mask, discard
+                    // (broadcast shows the framebuffer, not the cursor).
+                    let mask_row: u64 = (rect.w + 7u64) / 8u64
+                    let cursor_len: u64 = rect.w * rect.h * 4u64 + mask_row * rect.h
+                    recv_exact(fd, mut scratch, cursor_len)?
+                } else {
+                    std.sys.Stdio.eprintln("capture: unsupported rectangle encoding ${rect.encoding} for ${rect.w}x${rect.h} at ${rect.x},${rect.y} (aborting; restart stream)")
+                    fail std.Malformed { at: 0u64 }
+                }
+                r = r + 1u64
+            }
+            done = true
+        } else if msg == 1u8 {
+            // SetColourMapEntries: pad(1) + first(u16be) + count(u16be)
+            // + count * (r,g,b as u16be). True-colour clients ignore
+            // the contents; consume and discard. (Tart sends one.)
+            recv_exact(fd, mut rx, 5u64)?
+            let n_entries: u64 = u16_be_at(rx.view_of(), 3u64)
+            recv_exact(fd, mut scratch, n_entries * 6u64)?
+        } else if msg == 2u8 {
+            // Bell: no payload.
+        } else if msg == 3u8 {
+            // ServerCutText: pad(1) + length(u32be) + text.
+            recv_exact(fd, mut rx, 5u64)?
+            let text_len: u64 = u32_be_at(rx.view_of(), 1u64)
+            recv_exact(fd, mut scratch, text_len)?
+        } else {
+            std.sys.Stdio.eprintln("capture: unknown server message type ${msg.to_u64()} (aborting)")
+            fail std.Malformed { at: 0u64 }
+        }
+        if !done {
+            recv_exact(fd, mut rx, 1u64)?
+            msg = rx.view_of()[0u64]
+        }
+    }
+    true
+}
+
+@derive(std.Json)
+pub struct CropRect {
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+}
+
+/// Parse crop JSON {"x","y","w","h"} (guest-display coords from
+/// crop_rect.py). Dimensions floor to even (yuv420p needs even w/h).
+/// Returns None on any malformed/out-of-range input.
+pub fn parse_crop(text: str) -> Option<(u64, u64, u64, u64)> {
+    let bad: bool = false
+    let rect: CropRect = try { std.json.decode(text)? } catch {
+        std.json.Bad { .. } => { bad = true; CropRect { x: 0u64, y: 0u64, w: 0u64, h: 0u64 } },
+    }
+    if bad {
+        return Option.None
+    }
+    let w: u64 = rect.w - rect.w % 2u64
+    let h: u64 = rect.h - rect.h % 2u64
+    if w < 2u64 || h < 2u64 {
+        return Option.None
+    }
+    Option.Some((rect.x, rect.y, w, h))
+}
+
+priv fn ffmpeg_args(cfg: Config, width: u64, height: u64) -> Vec<str> {
+    let args: Vec<str> = Vec.new<str>()
+    args.push("-hide_banner".clone())
+    args.push("-loglevel".clone())
+    args.push("warning".clone())
+    args.push("-f".clone())
+    args.push("rawvideo".clone())
+    args.push("-pix_fmt".clone())
+    args.push("rgb24".clone())
+    args.push("-s".clone())
+    args.push("${width}x${height}".clone())
+    args.push("-r".clone())
+    args.push("${cfg.fps}".clone())
+    args.push("-i".clone())
+    args.push("-".clone())
+    if cfg.audio_device.is_empty() {
+        args.push("-an".clone())
+    } else {
+        // Optional host audio (tart pass-through captured via a virtual
+        // device such as Background Music) muxed into the same segments.
+        args.push("-f".clone())
+        args.push("avfoundation".clone())
+        args.push("-i".clone())
+        args.push(cfg.audio_device.clone())
+        args.push("-map".clone())
+        args.push("0:v".clone())
+        args.push("-map".clone())
+        args.push("1:a".clone())
+        args.push("-c:a".clone())
+        args.push("aac".clone())
+        args.push("-b:a".clone())
+        args.push("96k".clone())
+        args.push("-ac".clone())
+        args.push("2".clone())
+        args.push("-ar".clone())
+        args.push("48000".clone())
+    }
+    if cfg.crop_w > 0u64 && cfg.crop_h > 0u64 {
+        args.push("-vf".clone())
+        args.push("crop=${cfg.crop_w}:${cfg.crop_h}:${cfg.crop_x}:${cfg.crop_y}".clone())
+    }
+    args.push("-c:v".clone())
+    args.push("libx264".clone())
+    args.push("-preset".clone())
+    args.push("ultrafast".clone())
+    args.push("-tune".clone())
+    args.push("zerolatency".clone())
+    args.push("-pix_fmt".clone())
+    args.push("yuv420p".clone())
+    args.push("-profile:v".clone())
+    args.push("high".clone())
+    args.push("-g".clone())
+    args.push("${cfg.fps * 2u64}".clone())
+    args.push("-keyint_min".clone())
+    args.push("${cfg.fps * 2u64}".clone())
+    args.push("-sc_threshold".clone())
+    args.push("0".clone())
+    args.push("-b:v".clone())
+    args.push("1500k".clone())
+    args.push("-maxrate".clone())
+    args.push("1500k".clone())
+    args.push("-bufsize".clone())
+    args.push("3000k".clone())
+    args.push("-f".clone())
+    args.push("hls".clone())
+    args.push("-hls_time".clone())
+    args.push("2".clone())
+    args.push("-hls_list_size".clone())
+    args.push("3".clone())
+    args.push("-hls_flags".clone())
+    args.push("delete_segments+append_list".clone())
+    args.push("-hls_segment_filename".clone())
+    args.push(std.path.join(cfg.hls_dir, "seg%05d.ts"))
+    args.push(std.path.join(cfg.hls_dir, "index.m3u8"))
+    args
+}
+
+/// Post-connect flow: handshake, spawn ffmpeg, paced frame loop.
+/// Borrows `fd`; the caller closes it. Returns a process exit code.
+priv fn stream_with_fd(fd: std.os.Fd, mut cfg: Config, password: [u8]) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+    let dims: (u64, u64) = (0u64, 0u64)
+    let hs_failed: bool = false
+    try {
+        let got: (u64, u64) = handshake(fd, mut rx, mut scratch, password)?
+        dims = got
+    } catch {
+        std.sys.IoError { .. } => { hs_failed = true },
+        std.Malformed { .. } => { hs_failed = true },
+    }
+    if hs_failed || dims.0 == 0u64 || dims.1 == 0u64 {
+        return 1u8
+    }
+    let width: u64 = dims.0
+    let height: u64 = dims.1
+    std.sys.Stdio.eprintln("capture: ${width}x${height} @ ${cfg.fps}fps -> ${cfg.hls_dir}/index.m3u8")
+    let dir_failed: bool = false
+    try {
+        std.sys.Fs.make_dir_all(cfg.hls_dir)?
+    } catch {
+        std.sys.IoError { .. } => { dir_failed = true },
+    }
+    if dir_failed {
+        std.sys.Stdio.eprintln("capture: cannot create hls dir")
+        return 1u8
+    }
+    if !cfg.crop_file.is_empty() {
+        try {
+            let crop_text: str = std.sys.Fs.read_text(cfg.crop_file)?
+            let crop: (u64, u64, u64, u64) = parse_crop(crop_text) ?? (0u64, 0u64, 0u64, 0u64)
+            cfg.crop_x = crop.0
+            cfg.crop_y = crop.1
+            cfg.crop_w = crop.2
+            cfg.crop_h = crop.3
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("capture: crop file unreadable, streaming full frame") },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("capture: crop file invalid, streaming full frame") },
+        }
+    }
+    let mut_cmd: std.sys.Command = std.sys.command("ffmpeg")
+    mut_cmd.args = ffmpeg_args(cfg, width, height)
+    mut_cmd.stdout = std.sys.Stream.Inherit
+    mut_cmd.stderr = std.sys.Stream.Inherit
+    let spawn_outcome: Result<std.sys.PipeChild, std.sys.IoError> = try std.sys.spawn_stdin(mut_cmd)
+    let spawned: Option<std.sys.PipeChild> = match spawn_outcome {
+        std.Result.Ok { value } => Option.Some(value),
+        std.Result.Err { .. } => Option.None,
+    }
+    let child: std.sys.PipeChild = match spawned {
+        Option.Some(v) => v,
+        Option.None => { std.sys.Stdio.eprintln("capture: ffmpeg spawn failed"); return 1u8 },
+    }
+    let fb: Vec<u8> = Vec.filled(width * height * 4u64, 0u8)
+    let interval_ns: u64 = 1000000000u64 / cfg.fps
+    let next_tick: u64 = std.sys.Clock.now()
+    let sent: u64 = 0u64
+    let failed: bool = false
+    let have_frame: bool = false
+    while !failed && (cfg.max_frames == 0u64 || sent < cfg.max_frames) {
+        next_tick = next_tick + interval_ns
+        let ok: bool = try {
+            let updated: bool = capture_one_frame(fd, mut rx, mut fb, mut scratch, width, height, have_frame, interval_ns)?
+            let rgb: Vec<u8> = bgra_to_rgb24(fb.view_of())
+            std.sys.PipeChild.write_all(mut child, rgb.view_of())?
+            let _ = updated
+            true
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("capture: frame failed (io); stopping after ${sent} frames"); false },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("capture: frame failed (protocol ${at}); stopping after ${sent} frames"); false },
+        }
+        if ok {
+            sent = sent + 1u64
+            have_frame = true
+            let now: u64 = std.sys.Clock.now()
+            if next_tick > now {
+                std.sys.Clock.sleep(std.time.nanos(next_tick - now))
+            } else {
+                next_tick = now
+            }
+        } else {
+            failed = true
+        }
+    }
+    if failed {
+        std.sys.PipeChild.abort(move child)
+        std.sys.Stdio.eprintln("capture stopped after ${sent} frames")
+        return 1u8
+    }
+    let close_failed: bool = false
+    try {
+        let _out: std.sys.Output = std.sys.PipeChild.close(move child)?
+        let _ = _out
+    } catch {
+        std.sys.IoError { .. } => { close_failed = true },
+    }
+    std.sys.Stdio.eprintln("capture stopped after ${sent} frames")
+    if close_failed { 1u8 } else { 0u8 }
+}
+
+priv fn run_capture(mut cfg: Config) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let log_text: str = try { std.sys.Fs.read_text(cfg.password_file)? } catch {
+        std.sys.IoError { .. } => "".clone(),
+        std.Malformed { .. } => "".clone(),
+    }
+    if log_text.is_empty() {
+        std.sys.Stdio.eprintln("capture: cannot read password file")
+        return 1u8
+    }
+    let password: Option<str> = extract_password(log_text)
+    if password.is_none() {
+        std.sys.Stdio.eprintln("capture: no vnc password found in password file")
+        return 1u8
+    }
+    let pw: str = password.unwrap_or("".clone())
+    let pw_bytes: Vec<u8> = std.bytes.of_str(pw)
+    let parsed_ip: Option<u32> = parse_ipv4_addr(cfg.host)
+    if parsed_ip.is_none() {
+        std.sys.Stdio.eprintln("capture: invalid --vnc-host (dotted IPv4 expected)")
+        return 1u8
+    }
+    let ip_u32: u32 = parsed_ip.unwrap_or(0u32)
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: ip_u32 }, port: cfg.port.to_u16() }
+    let timeout: std.os.Timespec = std.os.Timespec { sec: 10i64, nsec: 0i64 }
+    let connect_outcome: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(addr, Option.Some(timeout))
+    let connected: Option<std.os.Fd> = match connect_outcome {
+        std.Result.Ok { value } => Option.Some(value),
+        std.Result.Err { .. } => Option.None,
+    }
+    let fd: std.os.Fd = match connected {
+        Option.Some(v) => v,
+        Option.None => { std.sys.Stdio.eprintln("capture: cannot connect to VNC server"); return 1u8 },
+    }
+    let code: u8 = stream_with_fd(fd, mut cfg, pw_bytes.view_of())
+    std.sys.Net.close_quiet(move fd)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let cfg: Config = match parse_args(std.os.args()) {
+            Option.Some(v) => v,
+            Option.None => {
+                std.sys.Stdio.eprintln("usage: blood-stream --password-file FILE --hls-dir DIR [--vnc-port 57679] [--vnc-host 127.0.0.1] [--fps 10] [--max-frames 0] [--audio-device NAME] [--crop-file FILE]")
+                return 1u8
+            },
+        }
+        run_capture(mut cfg)
+    }
+}
+
+test "extract password from fake log line" {
+    let text: str = "noise vnc://:sekrit@127.0.0.1:57679 more"
+    let pw: str = extract_password(text) ?? "".clone()
+    assert pw == "sekrit"
+    assert extract_password("no password here").is_none()
+}
+
+test "parse_args defaults and required fields" {
+    let argv: Vec<str> = ["blood-stream".clone(), "--password-file".clone(), "log".clone(), "--hls-dir".clone(), "out".clone()]
+    let cfg: Config = parse_args(argv) ?? Config { host: "x".clone(), port: 0u64, password_file: "".clone(), hls_dir: "".clone(), fps: 0u64, max_frames: 0u64, audio_device: "".clone(), crop_file: "".clone(), crop_x: 0u64, crop_y: 0u64, crop_w: 0u64, crop_h: 0u64 }
+    assert cfg.port == 57679u64
+    assert cfg.fps == 10u64
+    assert cfg.max_frames == 0u64
+    assert cfg.host == "127.0.0.1"
+    assert parse_args(Vec.new<str>()).is_none()
+    let bad_port: Vec<str> = ["--password-file".clone(), "log".clone(), "--hls-dir".clone(), "out".clone(), "--vnc-port".clone(), "99999".clone()]
+    assert parse_args(bad_port).is_none()
+}
+
+test "ffmpeg args mirror python reference" {
+    let cfg: Config = Config { host: "127.0.0.1".clone(), port: 57679u64, password_file: "log".clone(), hls_dir: "hls-out".clone(), fps: 10u64, max_frames: 0u64, audio_device: "".clone(), crop_file: "".clone(), crop_x: 0u64, crop_y: 0u64, crop_w: 0u64, crop_h: 0u64 }
+    let args: Vec<str> = ffmpeg_args(cfg, 1024u64, 768u64)
+    assert args[8u64] == "1024x768"
+    assert args[10u64] == "10"
+    assert args.contains("-an")
+    assert args.contains("delete_segments+append_list")
+    assert args.contains("hls-out/index.m3u8")
+    assert args.contains("hls-out/seg%05d.ts")
+}
+
+test "ffmpeg args with audio device mux aac" {
+    let cfg: Config = Config { host: "127.0.0.1".clone(), port: 57679u64, password_file: "log".clone(), hls_dir: "hls-out".clone(), fps: 10u64, max_frames: 0u64, audio_device: "Background Music".clone(), crop_file: "".clone(), crop_x: 0u64, crop_y: 0u64, crop_w: 0u64, crop_h: 0u64 }
+    let args: Vec<str> = ffmpeg_args(cfg, 1024u64, 768u64)
+    assert args.contains("avfoundation")
+    assert args.contains("Background Music")
+    assert args.contains("aac")
+    assert args.contains("1:a")
+    assert !args.contains("-an")
+}
+
+test "parse_crop floors to even and rejects junk" {
+    let c: (u64, u64, u64, u64) = parse_crop("{\"x\":18,\"y\":97,\"w\":988,\"h\":605}") ?? (0u64, 0u64, 0u64, 0u64)
+    assert c == (18u64, 97u64, 988u64, 604u64)
+    assert parse_crop("not json").is_none()
+    assert parse_crop("{\"x\":0,\"y\":0,\"w\":1,\"h\":9}").is_none()
+}
+
+test "ffmpeg args with crop inserts crop filter" {
+    let cfg: Config = Config { host: "127.0.0.1".clone(), port: 57679u64, password_file: "log".clone(), hls_dir: "hls-out".clone(), fps: 10u64, max_frames: 0u64, audio_device: "".clone(), crop_file: "crop.json".clone(), crop_x: 18u64, crop_y: 97u64, crop_w: 988u64, crop_h: 604u64 }
+    let args: Vec<str> = ffmpeg_args(cfg, 1024u64, 768u64)
+    assert args.contains("crop=988:604:18:97")
+}
