@@ -122,7 +122,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cdp_nav_host import CDP, page_ws  # noqa: E402
 from detect import NudeNetClassifier  # noqa: E402
 from safety_classifier import SafetyClassifier  # noqa: E402
-from rules import build_intervals  # noqa: E402
+from rules import DEFAULT_CATEGORY_BARS, KNOWN_CATEGORIES, build_intervals  # noqa: E402
 
 # Pick the LARGEST visible <video>, not the first: the Disney+ player
 # keeps a hidden 0x0 preload <video> first in the DOM (verified live
@@ -573,6 +573,31 @@ def _normalize_description_holder(holder):
     }
 
 
+def _normalize_frame_holder(holder) -> dict | None:
+    """Normalize a safe-frame holder dict to the payload frame shape,
+    or None when unusable (not a dict, verdict not ``"safe"``, or a
+    missing/non-data/oversized ``data_uri``)."""
+    if not isinstance(holder, dict):
+        return None
+    if holder.get("verdict") != "safe":
+        return None
+    uri = holder.get("data_uri")
+    if (not isinstance(uri, str) or not uri.startswith("data:image/")
+            or len(uri) > 2_000_000):
+        return None
+    updated = holder.get("updated_at")
+    categories = holder.get("categories")
+    confidence = holder.get("confidence")
+    return {
+        "verdict": "safe",
+        "data_uri": uri,
+        "at_t": _finite_number(holder.get("at_t")),
+        "updated_at": updated if isinstance(updated, str) else None,
+        "categories": dict(categories) if isinstance(categories, dict) else None,
+        "confidence": confidence if _finite_number(confidence) is not None else None,
+    }
+
+
 def _merge_description(record_desc, holder) -> Optional[dict]:
     """Holder wins when its at_t >= the record-derived at_t (the spec
     merge rule); otherwise the record-derived sticky description."""
@@ -591,6 +616,134 @@ def _merge_description(record_desc, holder) -> Optional[dict]:
     return holder_desc
 
 
+def is_clean_vlm_verdict(vlm_result) -> bool:
+    """True iff a VLM result is a confirmed-clean verdict.
+
+    Requires a dict with no truthy ``error``, a nonzero finite
+    ``confidence``, and a ``categories`` dict carrying at least one
+    known category whose every present known-category severity is a
+    finite (non-bool) number in [0, 3] (unknown categories ignored),
+    with no severity at/above its ``DEFAULT_CATEGORY_BARS`` bar or
+    near-bar (``sev == bar - 1`` and ``sev >= 1``) -- mirroring the
+    rules category-tier clean path.
+    """
+    if not isinstance(vlm_result, dict):
+        return False
+    if vlm_result.get("error"):
+        return False
+    confidence = _finite_number(vlm_result.get("confidence"))
+    if confidence is None or confidence == 0:
+        return False
+    categories = vlm_result.get("categories")
+    if not isinstance(categories, dict):
+        return False
+    present = {cat: categories[cat] for cat in KNOWN_CATEGORIES
+               if cat in categories}
+    if not present:
+        return False
+    for cat, raw in present.items():
+        sev = _finite_number(raw)
+        if sev is None or not (0.0 <= sev <= 3.0):
+            return False
+        bar = _finite_number(DEFAULT_CATEGORY_BARS.get(cat))
+        if bar is None:
+            return False
+        if sev >= bar:
+            return False
+        if sev == bar - 1 and sev >= 1:
+            return False
+    return True
+
+
+def jpeg_data_uri(image, width=480, quality=65) -> str | None:
+    """Best-effort JPEG data URI for a PIL-like image, or None.
+
+    Duck-types the image (``convert``/``resize``/``thumbnail``),
+    converts to RGB when needed, thumbnails to fit
+    ``width`` x ``width`` preserving aspect, and JPEG-encodes into a
+    ``data:image/jpeg;base64,...`` URI. Never raises: any failure
+    (bogus/minimal image object, encoding error, ...) returns None.
+    """
+    try:
+        if not image:
+            return None
+        img = image
+        copy_fn = getattr(img, "copy", None)
+        if callable(copy_fn):
+            copied = copy_fn()
+            if copied is not None:
+                img = copied
+        mode = getattr(img, "mode", None)
+        if mode is not None and mode != "RGB":
+            img = img.convert("RGB")
+        target_w = int(width)
+        if target_w <= 0:
+            return None
+        thumbnail = getattr(img, "thumbnail", None)
+        if callable(thumbnail):
+            thumbnail((target_w, target_w))
+        else:
+            size = getattr(img, "size", None)
+            if size:
+                cur_w, cur_h = int(size[0]), int(size[1])
+                if cur_w > target_w:
+                    new_h = max(1, round(cur_h * target_w / cur_w))
+                    resized = img.resize((target_w, new_h))
+                    if resized is not None:
+                        img = resized
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality)
+        encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+        if not encoded:
+            return None
+        return "data:image/jpeg;base64," + encoded
+    except Exception:
+        return None
+
+
+class SafeFrameHolder:
+    """Sticky latest confirmed-safe frame holder (thread-safe).
+
+    ``publish`` stores a small JPEG data URI only on a clean VLM
+    verdict (see :func:`is_clean_vlm_verdict`); encoding failures are
+    swallowed (returns False, stores nothing) so the monitor frame is
+    purely best-effort display state and can never break sampling.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._holder = None
+
+    @property
+    def holder(self):
+        with self._lock:
+            return dict(self._holder) if self._holder is not None else None
+
+    def publish(self, image, vlm_result, at_t) -> bool:
+        """Store ``image`` as the safe frame iff the verdict is clean."""
+        if not is_clean_vlm_verdict(vlm_result):
+            return False
+        try:
+            uri = jpeg_data_uri(image)
+        except Exception:
+            return False
+        if not uri:
+            return False
+        categories = vlm_result.get("categories")
+        confidence = vlm_result.get("confidence")
+        frame = {
+            "verdict": "safe",
+            "data_uri": uri,
+            "at_t": _finite_number(at_t),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "categories": dict(categories) if isinstance(categories, dict) else None,
+            "confidence": confidence if _finite_number(confidence) is not None else None,
+        }
+        with self._lock:
+            self._holder = frame
+        return True
+
+
 class VLMDescriptionHolder:
     """Sticky latest-VLM-description holder + async audit dispatch.
 
@@ -605,11 +758,12 @@ class VLMDescriptionHolder:
     Thread (kept for deterministic joins in tests).
     """
 
-    def __init__(self):
+    def __init__(self, frame_holder=None):
         self._lock = threading.Lock()
         self._holder = None
         self._in_flight = False
         self.thread = None
+        self._frame_holder = frame_holder
 
     @property
     def holder(self):
@@ -653,6 +807,11 @@ class VLMDescriptionHolder:
                 result = verifier.classify(image)
             except Exception:
                 result = None
+            if self._frame_holder is not None:
+                try:
+                    self._frame_holder.publish(image, result, at_t)
+                except Exception:
+                    pass
             on_result(result, at_t)
         finally:
             with self._lock:
@@ -662,7 +821,7 @@ class VLMDescriptionHolder:
 def _current_from_record(record) -> dict:
     """``current`` block for the scan-state payload from one record."""
     empty = {"classifier": None, "top_hit": None, "shot": None,
-             "vlm": None, "description": None}
+             "vlm": None, "description": None, "frame": None}
     if not isinstance(record, dict):
         return dict(empty)
     hits = record.get("hits")
@@ -690,6 +849,7 @@ def _current_from_record(record) -> dict:
         "shot": shot if isinstance(shot, bool) else None,
         "vlm": vlm_out,
         "description": _description_from_record(record),
+        "frame": None,
     }
 
 
@@ -826,6 +986,7 @@ def build_scan_state_payload(
     position=None,
     current=None,
     description_holder=None,
+    frame_holder=None,
     error=None,
 ) -> dict:
     """Pure scan-state payload builder (see the section header above).
@@ -842,7 +1003,9 @@ def build_scan_state_payload(
     description: derived from the last record carrying one, overridden
     by ``description_holder`` when the holder's at_t is fresher-or-equal
     (async audit results live only in the holder -- audit-only records
-    keep ``vlm=None``).
+    keep ``vlm=None``). ``current.frame`` is the latest confirmed-safe
+    frame from ``frame_holder`` (a clean-VLM-verdict JPEG data URI),
+    normalized via ``_normalize_frame_holder`` or None.
     """
     records = list(records or [])
     if slug is None and scan_state_path:
@@ -863,6 +1026,7 @@ def build_scan_state_payload(
         current_out = _current_from_record(None)
     current_out["description"] = _merge_description(
         _sticky_description_from_records(records), description_holder)
+    current_out["frame"] = _normalize_frame_holder(frame_holder)
     elapsed = _finite_number(elapsed_s)
     found, flagged = _found_and_flagged_from_records(
         records, asset_id or slug)
@@ -984,7 +1148,8 @@ async def run(args) -> int:
     # lock; increments are single dict-store ops under the lock).
     vlm_counters = {"calls": 0, "errors": 0}
     vlm_lock = threading.Lock()
-    desc_holder = VLMDescriptionHolder()
+    safe_frame_holder = SafeFrameHolder()
+    desc_holder = VLMDescriptionHolder(frame_holder=safe_frame_holder)
 
     def write_state(state):
         if not scan_state_path:
@@ -1016,6 +1181,7 @@ async def run(args) -> int:
                 },
                 position=position,
                 description_holder=desc_holder.holder,
+                frame_holder=safe_frame_holder.holder,
             )
             write_scan_state(scan_state_path, payload)
         except Exception as exc:  # best-effort: never break the scan
@@ -1100,6 +1266,10 @@ async def run(args) -> int:
                 return None, shot_flag
             vlm_result = verifier.classify(image)
             vlm_result = _note_vlm_result(vlm_result, float(t))
+            try:
+                safe_frame_holder.publish(image, vlm_result, float(t))
+            except Exception:
+                pass
             last_audit_t = float(t)
             return vlm_result, shot_flag
         if audit_hit:

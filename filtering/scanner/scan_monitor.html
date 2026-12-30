@@ -7,9 +7,11 @@
 <style>
   /* Desktop operator page: dark theme matched to the player's bar
      idiom (#222d surfaces, #555 borders, white text, system-ui).
-     Text and chips only -- there is deliberately no playback media
-     element on this page; scanning happens in the guest browser and
-     filtered playback happens in the player. */
+     There is no live video/stream element on this page: the only
+     image is a still thumbnail of the latest VLM-cleared safe shot,
+     shown in the "Now scanning" block after the VLM round-trip
+     (a delayed view, not a live feed). Scanning happens in the
+     guest browser and filtered playback happens in the player. */
   html, body { margin: 0; background: #101013; color: #fff;
                font: 15px system-ui, sans-serif; }
   .wrap { max-width: 880px; margin: 0 auto; padding: 20px 16px 40px; }
@@ -64,7 +66,7 @@
   .kv .v { min-width: 0; overflow-wrap: anywhere; }
   #scanError { color: #ff9d97; }
   /* "Now scanning" live description: the most prominent text on the
-     page -- this is what the operator watches while a scan runs. */
+     page -- this is what the operator follows while a scan runs. */
   .now-block { background: #16161a; border: 1px solid #555;
                border-left: 4px solid #fc0; border-radius: 12px;
                padding: 14px 16px; margin-bottom: 14px; }
@@ -77,6 +79,34 @@
   .now-meta { margin-top: 8px; color: #b9b9c2; font-size: 13.5px;
               font-variant-numeric: tabular-nums; }
   .now-chips { margin-top: 10px; }
+  /* Delayed safe-shot still: no live video -- only the latest
+     VLM-cleared safe frame, held in a reserved 16:9 box so the
+     first frame lands without shifting the block. The chip's text
+     ("Safe · delayed view") carries the meaning; its green border
+     is reinforcement only. */
+  .safe-frame { margin: 10px 0 0; }
+  .safe-frame-box { position: relative; width: 100%; max-width: 600px;
+                    margin: 0 auto; aspect-ratio: 16 / 9;
+                    border: 1px solid #555; border-radius: 12px;
+                    overflow: hidden; background: #101013; }
+  .safe-frame-img { position: absolute; inset: 0; width: 100%;
+                    height: 100%; object-fit: cover; display: block; }
+  .safe-frame-placeholder { position: absolute; inset: 0;
+                    display: flex; align-items: center;
+                    justify-content: center; text-align: center;
+                    padding: 16px; color: #b9b9c2; font-size: 14px;
+                    line-height: 1.45; background: #101013;
+                    background-image: repeating-linear-gradient(45deg,
+                      rgba(255,255,255,.025) 0 10px, transparent 10px 20px); }
+  .safe-frame-chip { position: absolute; top: 10px; left: 10px;
+                    padding: 3px 10px; border-radius: 999px;
+                    border: 1px solid #34c759;
+                    background: rgba(16,16,19,.78); color: #fff;
+                    font-size: 12.5px; font-weight: 700;
+                    letter-spacing: .02em; white-space: nowrap; }
+  .safe-frame-meta { max-width: 600px; margin: 8px auto 0;
+                    min-height: 1.4em; color: #b9b9c2;
+                    font-size: 13.5px; font-variant-numeric: tabular-nums; }
   .progress { height: 10px; border-radius: 999px; border: 1px solid #555;
               background: #16161a; overflow: hidden; margin: 10px 0 8px; }
   #posFill { height: 100%; width: 0%; background: #fc0; }
@@ -155,9 +185,10 @@
       <span id="serveModeText">8080 serving: …</span>
       <button id="servePlayerBtn" type="button" title="Switch :8080 to the player page">⇄ Player</button>
     </div>
-    <p class="sub">Operator view for title scans: start a scan, then watch
-      its phase, counts and findings here. Scanning runs in the guest
-      browser; filtered playback belongs to the player page.</p>
+    <p class="sub">Operator view for title scans: this page follows the
+      running scan automatically — its phase, counts and findings update
+      here. Scanning runs in the guest browser; filtered playback
+      belongs to the player page.</p>
   </header>
 
   <section class="panel" aria-labelledby="initHead">
@@ -193,17 +224,18 @@
     <h2 id="statusHead">Status</h2>
     <div class="now-block">
       <div class="now-title">Now scanning</div>
+      <figure class="safe-frame">
+        <div class="safe-frame-box">
+          <img id="safeFrameImg" class="safe-frame-img hidden"
+               alt="Latest VLM-cleared safe frame">
+          <div id="safeFramePlaceholder" class="safe-frame-placeholder">Waiting for the first VLM-safe shot…</div>
+          <span id="safeFrameChip" class="safe-frame-chip hidden">Safe · delayed view</span>
+        </div>
+        <figcaption id="safeFrameMeta" class="safe-frame-meta"></figcaption>
+      </figure>
       <div id="nowDesc" class="now-fallback">No VLM description yet — latest frame: — @ —</div>
       <div id="nowMeta" class="now-meta"></div>
       <div id="nowChips" class="chips now-chips"></div>
-    </div>
-    <div class="form-row">
-      <div class="field grow">
-        <label for="watchSlugInput">Watch slug</label>
-        <input id="watchSlugInput" type="text" autocomplete="off"
-               placeholder="Slug to monitor">
-      </div>
-      <button id="watchBtn" type="button">Watch</button>
     </div>
     <div class="kv"><span class="k">Slug</span>
       <span class="v" id="currentSlug">—</span></div>
@@ -257,8 +289,6 @@
   var lookupBtn = document.getElementById('lookupBtn');
   var startBtn = document.getElementById('startBtn');
   var initMsg = document.getElementById('initMsg');
-  var watchSlugInput = document.getElementById('watchSlugInput');
-  var watchBtn = document.getElementById('watchBtn');
   var currentSlugEl = document.getElementById('currentSlug');
   var scanPhaseEl = document.getElementById('scanPhase');
   var scanErrorRow = document.getElementById('scanErrorRow');
@@ -284,10 +314,20 @@
   var nowDescEl = document.getElementById('nowDesc');
   var nowMetaEl = document.getElementById('nowMeta');
   var nowChipsEl = document.getElementById('nowChips');
+  var safeFrameImgEl = document.getElementById('safeFrameImg');
+  var safeFramePlaceholderEl = document.getElementById('safeFramePlaceholder');
+  var safeFrameChipEl = document.getElementById('safeFrameChip');
+  var safeFrameMetaEl = document.getElementById('safeFrameMeta');
 
   var catalogueEpisodes = [];
   var scanInFlight = false;
+  var activeInFlight = false;
   var stateInFlight = false;
+  // Delayed safe-shot still: identity of the frame currently shown
+  // (anti-flicker across 2s polls) and the slug the last poll was
+  // for (a slug change clears the previous slug's frame).
+  var shownFrameKey = '';
+  var lastSeenSlug = null;
 
   function querySlug() {
     var m = location.search.match(/[?&]slug=([^&]*)/);
@@ -295,13 +335,21 @@
     try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); }
     catch (e) { return m[1]; }
   }
-  // Slug being monitored: an explicit Watch/start choice first, then
-  // the ?slug= page parameter, then whatever is in the slug input.
-  var watchedSlug = querySlug();
+  // Slug being monitored: the ?slug= page parameter on load, a scan
+  // started from this page, or the running scan found automatically
+  // via /scan-active. The start-form slug input is deliberately not a
+  // source here — it only names a scan being started.
+  var monitoredSlug = querySlug();
   function currentSlug() {
-    return watchedSlug || slugInput.value.trim() || '';
+    return monitoredSlug || '';
   }
-  if (watchedSlug) watchSlugInput.value = watchedSlug;
+  function setMonitoredSlug(slug) {
+    slug = slug ? String(slug).trim() : '';
+    var changed = slug !== monitoredSlug;
+    monitoredSlug = slug;
+    if (changed) { clearSafeFrame(); lastSeenSlug = slug; }
+    currentSlugEl.textContent = slug || '—';
+  }
 
   function setControlStatus(online) {
     controlStatusEl.textContent = online
@@ -462,12 +510,6 @@
     var ep = catalogueEpisodes[Number(episodeSelect.value)];
     return ep || null;
   }
-  function watchSlug(slug) {
-    watchedSlug = slug;
-    if (slug) watchSlugInput.value = slug;
-    currentSlugEl.textContent = slug || '—';
-    pollScanState();
-  }
   function doStartScan() {
     var slug = slugInput.value.trim();
     var title = titleInput.value.trim();
@@ -489,13 +531,15 @@
         if (r.status === 202) {
           setInitMsg('Scan started for slug “' + slug + '” (202). Monitoring it below.', false);
           setControlStatus(true);
-          watchSlug(slug);
+          setMonitoredSlug(slug);
+          pollScanState();
           return null;
         }
         if (r.status === 409) {
           setInitMsg('Already scanning slug “' + slug + '” (409) — monitoring it below.', false);
           setControlStatus(true);
-          watchSlug(slug);
+          setMonitoredSlug(slug);
+          pollScanState();
           return null;
         }
         return responseErrorText(r).then(function (t) {
@@ -511,18 +555,6 @@
   startBtn.addEventListener('click', doStartScan);
   titleInput.addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') doLookup();
-  });
-  watchBtn.addEventListener('click', function () {
-    var slug = watchSlugInput.value.trim();
-    if (!slug) {
-      scanPhaseEl.textContent = 'Enter a slug to watch.';
-      watchSlugInput.focus();
-      return;
-    }
-    watchSlug(slug);
-  });
-  watchSlugInput.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter') watchBtn.click();
   });
   // Manual switch back to the player on :8080: record the override,
   // then reload (which lands on the player when this page was served
@@ -720,7 +752,9 @@
   }
   // "Now scanning": the sticky latest VLM description (current.
   // description) is the headline; before the first VLM run, fall back
-  // to the latest frame's top hit + classifier score.
+  // to the latest frame's top hit + classifier score. Above the text
+  // sits the delayed safe-shot still (current.frame, published only
+  // after a VLM safe verdict).
   function displayScalar(v) {
     if (v === undefined || v === null || v === '') return '';
     if (typeof v === 'object') {
@@ -754,7 +788,42 @@
     function pad(x) { return (x < 10 ? '0' : '') + x; }
     return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
   }
+  // Delayed safe-shot still: current.frame is published only after a
+  // VLM clean verdict, so its presence means the shot is confirmed
+  // safe. It is sticky -- a later payload without a frame (e.g. the
+  // final done state) must not blank it; it clears only on the reset
+  // paths (resetNowScanning / slug change / 404 clear).
+  function clearSafeFrame() {
+    shownFrameKey = '';
+    safeFrameImgEl.removeAttribute('src');
+    safeFrameImgEl.alt = 'Latest VLM-cleared safe frame';
+    safeFrameImgEl.classList.add('hidden');
+    safeFramePlaceholderEl.classList.remove('hidden');
+    safeFrameChipEl.classList.add('hidden');
+    safeFrameMetaEl.textContent = '';
+  }
+  function renderSafeFrame(cur) {
+    var frame = (cur && cur.frame && typeof cur.frame === 'object')
+      ? cur.frame : null;
+    if (!frame || frame.verdict !== 'safe') return;
+    var uri = frame.data_uri;
+    if (typeof uri !== 'string' ||
+        uri.indexOf('data:image/jpeg;base64,') !== 0) return;
+    var key = String(frame.at_t) + '|' + String(frame.updated_at) +
+      '|' + uri;
+    if (key === shownFrameKey) return;
+    shownFrameKey = key;
+    safeFrameImgEl.src = uri;
+    safeFrameImgEl.alt = 'Latest VLM-cleared safe frame (shot @ ' +
+      fmtClock(frame.at_t) + ')';
+    safeFrameImgEl.classList.remove('hidden');
+    safeFramePlaceholderEl.classList.add('hidden');
+    safeFrameChipEl.classList.remove('hidden');
+    safeFrameMetaEl.textContent = 'shot @ ' + fmtClock(frame.at_t) +
+      ' · VLM updated ' + formatHMS(frame.updated_at);
+  }
   function resetNowScanning() {
+    clearSafeFrame();
     nowDescEl.textContent = 'No VLM description yet — latest frame: — @ —';
     nowDescEl.className = 'now-fallback';
     nowMetaEl.textContent = '';
@@ -768,6 +837,7 @@
     var descText = descObj
       ? firstValue(descObj, ['text', 'description'])
       : (cur && typeof cur.description === 'string' ? cur.description : undefined);
+    renderSafeFrame(cur);
     nowChipsEl.textContent = '';
     if (descText !== undefined && descText !== null && String(descText) !== '') {
       nowDescEl.textContent = String(descText);
@@ -834,13 +904,49 @@
       renderFlagged(data.found || data.findings || [], true);
     }
   }
+  // Auto-discovery: while nothing is being monitored, ask the control
+  // server for the newest running scan and follow it if there is one.
+  // Once a slug is monitored this never runs (see pollScanState), so a
+  // finished scan stays on screen rather than switching mid-view.
+  function pollActiveScan() {
+    if (activeInFlight || scanInFlight) return;
+    activeInFlight = true;
+    fetch(CONTROL + '/scan-active')
+      .then(function (r) {
+        if (!r.ok) throw new Error('scan-active ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data || data.ok === false) throw new Error('control offline');
+        var slug = (typeof data.slug === 'string') ? data.slug.trim() : '';
+        // Clear the flag before polling the discovered slug, so the
+        // recursive pollScanState() is not blocked by our own guard.
+        activeInFlight = false;
+        setControlStatus(true);
+        // !currentSlug(): a scan started (or a deep link) while this
+        // fetch was in flight wins over the discovered slug — but
+        // still poll it now, since its own poll was blocked by our
+        // in-flight guard.
+        if (slug) {
+          if (!currentSlug()) setMonitoredSlug(slug);
+          pollScanState();
+        }
+        // No active slug: pollScanState's no-slug branch has already
+        // shown the "no scan running" text and reset "Now scanning".
+      })
+      .catch(function () { setControlStatus(false); })
+      .then(function () { activeInFlight = false; },
+            function () { activeInFlight = false; });
+  }
   function pollScanState() {
-    if (scanInFlight) return;
     var slug = currentSlug();
+    if (slug !== lastSeenSlug) { clearSafeFrame(); lastSeenSlug = slug; }
     currentSlugEl.textContent = slug || '—';
+    if (scanInFlight || activeInFlight) return;
     if (!slug) {
-      scanPhaseEl.textContent = 'No slug yet — look up a title, start a scan, or Watch a slug.';
+      scanPhaseEl.textContent = 'No scan running — start one above and it will appear here automatically.';
       resetNowScanning();
+      pollActiveScan();
       return;
     }
     scanInFlight = true;
@@ -859,6 +965,7 @@
       })
       .then(function (data) {
         if (!data) return;
+        if (currentSlug() !== slug) return;
         renderScanState(data);
         setControlStatus(true);
       })

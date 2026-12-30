@@ -27,6 +27,8 @@ that drives the guest <video> element over the CDP tunnel:
   POST /play-asset?asset=<uuid> (play a library asset by UUID)
   GET  /scan             (scanner monitor page, text/html)
   GET  /scan-state?slug= (a scan run's scan-state JSON, plus ok:true)
+  GET  /scan-active        (active scans, newest first; slug/phase/
+                           updated_at mirror the newest)
   GET  /catalogue?title= (JustWatch catalogue episodes for a title)
   POST /scan?slug=&title=&season=&episode=&url=&service=&profile=
                          (spawn scanner/scan_title.sh; 409 if that
@@ -521,6 +523,51 @@ def _any_scan_active():
         return False
     return any(_scan_data_is_active(_read_scan_state(path), path)
                for path in paths)
+
+
+def _active_scans():
+    """Active scans as [{slug, phase, updated_at, service, asset_id}],
+    newest first by scan-state file mtime. Slug is derived from the
+    filename (strip ".scan-state.json") -- authoritative because
+    /scan-state?slug= looks up by filename -- and only files whose
+    derived slug fullmatches _SLUG_RE are included. Fields come from
+    the parsed JSON when str-or-None, else None. Never raises:
+    unreadable entries are skipped."""
+    try:
+        paths = list(_scan_runs_dir().glob("*.scan-state.json"))
+    except Exception:
+        return []
+    rows = []
+    for path in paths:
+        try:
+            name = path.name
+            if not name.endswith(".scan-state.json"):
+                continue
+            slug = name[:-len(".scan-state.json")]
+            if not _SLUG_RE.fullmatch(slug):
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except Exception:
+                continue
+            data = _read_scan_state(path)
+            if not _scan_data_is_active(data, path):
+                continue
+
+            def _str_or_none(value):
+                return value if isinstance(value, str) else None
+
+            rows.append((mtime, {
+                "slug": slug,
+                "phase": _str_or_none(data.get("phase")),
+                "updated_at": _str_or_none(data.get("updated_at")),
+                "service": _str_or_none(data.get("service")),
+                "asset_id": _str_or_none(data.get("asset_id")),
+            }))
+        except Exception:
+            continue
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return [row[1] for row in rows]
 
 
 # --- Serve mode (:8080 index.html swap) -------------------------------
@@ -2627,6 +2674,19 @@ def _handle_scan_state(params):
     return 200, body
 
 
+def _handle_scan_active(params):
+    scans = _active_scans()
+    newest = scans[0] if scans else None
+    return 200, {
+        "ok": True,
+        "active": bool(scans),
+        "slug": newest["slug"] if newest else None,
+        "phase": newest["phase"] if newest else None,
+        "updated_at": newest["updated_at"] if newest else None,
+        "scans": scans,
+    }
+
+
 def _handle_catalogue(params):
     cleaned = _clean_show_title(_param(params, "title"))
     episodes = _catalogue_for_title(cleaned, allow_fetch=True)
@@ -2731,6 +2791,8 @@ def handle(action, params):
         return _handle_scan_start(params)
     if action == "scan-state":
         return _handle_scan_state(params)
+    if action == "scan-active":
+        return _handle_scan_active(params)
     if action == "catalogue":
         return _handle_catalogue(params)
     if action == "episode":

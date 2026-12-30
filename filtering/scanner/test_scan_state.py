@@ -5,6 +5,7 @@ Run from the repo root:
     python3 -m unittest discover -s filtering/scanner -p 'test_scan_state.py'
 """
 
+import base64
 import importlib
 import json
 import tempfile
@@ -99,7 +100,8 @@ class ScanStatePayloadTest(unittest.TestCase):
              "description": {"text": "bad scene", "at_t": 20.0,
                              "updated_at": None,
                              "categories": {"nudity": 2, "gore": 3},
-                             "confidence": 2}},
+                             "confidence": 2},
+             "frame": None},
         )
         self.assertEqual(
             payload["found"],
@@ -139,7 +141,7 @@ class ScanStatePayloadTest(unittest.TestCase):
         self.assertEqual(
             payload["current"],
             {"classifier": None, "top_hit": None, "shot": None,
-             "vlm": None, "description": None})
+             "vlm": None, "description": None, "frame": None})
         self.assertEqual(
             payload["counts"],
             {"samples": 0, "scored": 0, "gated": 0,
@@ -231,6 +233,111 @@ class ScanStatePayloadTest(unittest.TestCase):
         self.assertEqual(payload["counts"]["vlm_calls"], 1)
         self.assertEqual(payload["counts"]["vlm_errors"], 0)
 
+    def _valid_frame(self):
+        return {"verdict": "safe",
+                "data_uri": "data:image/jpeg;base64,abc123",
+                "at_t": 20.0,
+                "updated_at": "2026-01-01T00:00:02+00:00",
+                "categories": {"nudity": 0},
+                "confidence": 3}
+
+    def test_frame_holder_valid_roundtrip(self):
+        frame = self._valid_frame()
+        payload = self.ls.build_scan_state_payload(
+            self._records(), slug="s", frame_holder=frame,
+            started_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:01+00:00")
+        self.assertEqual(payload["current"]["frame"], frame)
+
+    def test_frame_holder_invalid_variants_yield_none(self):
+        valid = self._valid_frame()
+        variants = [
+            dict(valid, verdict="dirty"),
+            {k: v for k, v in valid.items() if k != "data_uri"},
+            dict(valid, data_uri="https://example.com/frame.jpg"),
+            dict(valid,
+                 data_uri="data:image/jpeg;base64," + "A" * 2_000_000),
+            "not-a-dict",
+            None,
+        ]
+        for variant in variants:
+            with self.subTest(variant=str(variant)[:60]):
+                payload = self.ls.build_scan_state_payload(
+                    self._records(), slug="s", frame_holder=variant,
+                    started_at="2026-01-01T00:00:00+00:00",
+                    updated_at="2026-01-01T00:00:01+00:00")
+                self.assertIsNone(payload["current"]["frame"])
+
+
+class CleanVlmVerdictAndSafeFrameTest(unittest.TestCase):
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def _vlm(self, categories, confidence=3, error=None):
+        return {"categories": categories, "confidence": confidence,
+                "error": error, "description": "scene"}
+
+    def test_is_clean_vlm_verdict_table(self):
+        cases = [
+            # (label, vlm_result, expected)
+            ("all-zero conf3", self._vlm(
+                {"nudity": 0, "violence": 0, "gore": 0}), True),
+            ("nudity1 near bar2", self._vlm({"nudity": 1}), False),
+            ("nudity2 at bar", self._vlm({"nudity": 2}), False),
+            ("gore1 near bar2", self._vlm({"gore": 1}), False),
+            ("violence1 below near bar3", self._vlm({"violence": 1}), True),
+            ("violence2 near bar3", self._vlm({"violence": 2}), False),
+            ("conf0", self._vlm({"nudity": 0}, confidence=0), False),
+            ("conf None", self._vlm({"nudity": 0}, confidence=None), False),
+            ("error present", self._vlm(
+                {"nudity": 0}, error="boom"), False),
+            ("categories None", self._vlm(None), False),
+            ("categories empty", self._vlm({}), False),
+            ("sev 99 out of range", self._vlm({"nudity": 99}), False),
+            ("sev bool", self._vlm({"nudity": True}), False),
+            ("unknown-only", self._vlm({"profanity": 3}), False),
+        ]
+        for label, result, expected in cases:
+            with self.subTest(label=label):
+                self.assertIs(
+                    self.ls.is_clean_vlm_verdict(result), expected)
+
+    def _pil_image(self, size=(32, 24)):
+        try:
+            from PIL import Image
+        except Exception as exc:
+            self.skipTest(f"PIL unavailable: {exc}")
+        return Image.new("RGB", size, (10, 20, 30))
+
+    def test_safe_frame_holder_publishes_clean_real_pil(self):
+        holder = self.ls.SafeFrameHolder()
+        result = self._vlm({"nudity": 0, "violence": 1})
+        self.assertTrue(holder.publish(self._pil_image(), result, 12.5))
+        frame = holder.holder
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["verdict"], "safe")
+        self.assertEqual(frame["at_t"], 12.5)
+        self.assertEqual(frame["categories"], {"nudity": 0, "violence": 1})
+        self.assertEqual(frame["confidence"], 3)
+        self.assertIsInstance(frame["updated_at"], str)
+        prefix = "data:image/jpeg;base64,"
+        self.assertTrue(frame["data_uri"].startswith(prefix))
+        decoded = base64.b64decode(
+            frame["data_uri"][len(prefix):], validate=True)
+        self.assertGreater(len(decoded), 0)
+
+    def test_safe_frame_holder_dirty_does_not_publish(self):
+        holder = self.ls.SafeFrameHolder()
+        result = self._vlm({"nudity": 2})
+        self.assertFalse(holder.publish(self._pil_image(), result, 12.5))
+        self.assertIsNone(holder.holder)
+
+    def test_safe_frame_holder_bogus_image_does_not_raise(self):
+        holder = self.ls.SafeFrameHolder()
+        result = self._vlm({"nudity": 0})
+        self.assertFalse(holder.publish(object(), result, 12.5))
+        self.assertIsNone(holder.holder)
+
 
 class AsyncAuditDispatchTest(unittest.TestCase):
     """VLMDescriptionHolder.dispatch: audit classify runs on a daemon
@@ -313,6 +420,38 @@ class AsyncAuditDispatchTest(unittest.TestCase):
         self.assertEqual(results, [1.0, 2.0])
         self.assertEqual(holder.holder["text"], "quick")
         self.assertEqual(holder.holder["at_t"], 2.0)
+
+
+    def test_dispatch_async_publishes_safe_frame(self):
+        try:
+            from PIL import Image
+        except Exception as exc:
+            self.skipTest(f"PIL unavailable: {exc}")
+        frame_holder = self.ls.SafeFrameHolder()
+        holder = self.ls.VLMDescriptionHolder(frame_holder=frame_holder)
+
+        class StubVerifier:
+            def classify(self, image):
+                return {"description": "calm audit scene",
+                        "categories": {"nudity": 0},
+                        "confidence": 3, "error": None}
+
+        def on_result(result, at_t):
+            holder.update(result, at_t)
+
+        image = Image.new("RGB", (16, 16), (0, 128, 0))
+        self.assertTrue(
+            holder.dispatch(StubVerifier(), image, 42.0, on_result))
+        thread = holder.thread
+        self.assertIsNotNone(thread)
+        thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+        frame = frame_holder.holder
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["verdict"], "safe")
+        self.assertEqual(frame["at_t"], 42.0)
+        self.assertTrue(frame["data_uri"].startswith(
+            "data:image/jpeg;base64,"))
 
 
 class ScanStateWriterTest(unittest.TestCase):

@@ -766,6 +766,86 @@ class ControlPerfTestBase(unittest.TestCase):
             finally:
                 cs._scan_runs_dir = orig_runs
 
+    def test_scan_active_discovery(self):
+        orig_runs = cs._scan_runs_dir
+        try:
+            # 1. No scan files -> inactive, nulls, empty scans.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertIsNone(r["body"]["slug"])
+                self.assertIsNone(r["body"]["phase"])
+                self.assertIsNone(r["body"]["updated_at"])
+                self.assertEqual(r["body"]["scans"], [])
+            # 2. One fresh localize file -> active, top level mirrors it.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                (Path(td) / "myshow.scan-state.json").write_text(json.dumps(
+                    {"phase": "localize",
+                     "updated_at": "2026-12-30T00:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertTrue(r["body"]["active"])
+                self.assertEqual(r["body"]["slug"], "myshow")
+                self.assertEqual(r["body"]["phase"], "localize")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T00:00:00Z")
+                self.assertEqual(r["body"]["scans"], [{
+                    "slug": "myshow", "phase": "localize",
+                    "updated_at": "2026-12-30T00:00:00Z",
+                    "service": "disney", "asset_id": UNKNOWN_UUID}])
+            # 3. Done (fresh), stale localize, and corrupt files ignored.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                (Path(td) / "doneshow.scan-state.json").write_text(
+                    json.dumps({"phase": "done",
+                                "updated_at": "2026-12-30T00:00:00Z"}))
+                stale = Path(td) / "staleshow.scan-state.json"
+                stale.write_text(json.dumps({"phase": "localize"}))
+                old = time.time() - 1000
+                os.utime(stale, (old, old))
+                (Path(td) / "badshow.scan-state.json").write_text("{nope")
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertIsNone(r["body"]["slug"])
+                self.assertIsNone(r["body"]["phase"])
+                self.assertIsNone(r["body"]["updated_at"])
+                self.assertEqual(r["body"]["scans"], [])
+            # 4. Two active files -> newest mtime first, top slug = newest.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                older = Path(td) / "oldershow.scan-state.json"
+                older.write_text(json.dumps(
+                    {"phase": "localize",
+                     "updated_at": "2026-12-30T00:00:00Z"}))
+                newer = Path(td) / "newershow.scan-state.json"
+                newer.write_text(json.dumps(
+                    {"phase": "running",
+                     "updated_at": "2026-12-30T00:10:00Z"}))
+                now = time.time()
+                os.utime(older, (now - 100, now - 100))
+                os.utime(newer, (now - 10, now - 10))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertTrue(r["body"]["active"])
+                self.assertEqual(r["body"]["slug"], "newershow")
+                self.assertEqual(r["body"]["phase"], "running")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T00:10:00Z")
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["scans"]],
+                    ["newershow", "oldershow"])
+        finally:
+            cs._scan_runs_dir = orig_runs
+
     def test_catalogue_endpoint(self):
         orig_for_title = cs._catalogue_for_title
         eps = [{"season": 1, "episode": 1, "title": "A",
