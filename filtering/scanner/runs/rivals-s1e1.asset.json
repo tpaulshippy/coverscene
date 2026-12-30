@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "asset_id": "c2548fd7-95c1-47bd-8cda-b4fe1bfa3803",
+  "intervals": [
+    {
+      "start": 686.009,
+      "end": 688.009
+    },
+    {
+      "start": 1312.738,
+      "end": 1314.738,
+      "category": "nudity"
+    },
+    {
+      "start": 2679.203,
+      "end": 2681.203,
+      "category": "sexual_activity"
+    },
+    {
+      "start": 3061.253,
+      "end": 3063.253,
+      "category": "nudity"
+    }
+  ],
+  "review": [
+    {
+      "start": 232.98,
+      "end": 234.98,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 373.327,
+      "end": 375.327,
+      "reason": "verifier_uncertain",
+      "category": "violence"
+    },
+    {
+      "start": 603.066,
+      "end": 605.066,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 632.271,
+      "end": 634.271,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 642.674,
+      "end": 644.674,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 1154.896,
+      "end": 1156.896,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 1324.205,
+      "end": 1326.205,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 1493.121,
+      "end": 1495.121,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 1659.028,
+      "end": 1661.028,
+      "reason": "verifier_uncertain",
+      "category": "sexual_activity"
+    },
+    {
+      "start": 1690.102,
+      "end": 1692.102,
+      "reason": "verifier_uncertain",
+      "category": "nudity"
+    },
+    {
+      "start": 1977.107,
+      "end": 1979.107,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2192.492,
+      "end": 2194.492,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2235.6,
+      "end": 2237.6,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2278.047,
+      "end": 2280.047,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2290.792,
+      "end": 2292.792,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2541.015,
+      "end": 2543.015,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2711.209,
+      "end": 2713.209,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2782.71,
+      "end": 2784.71,
+      "reason": "verifier_missing"
+    },
+    {
+      "start": 2796.722,
+      "end": 2798.722,
+      "reason": "verifier_uncertain",
+      "category": "sexual_activity"
+    },
+    {
+      "start": 2876.286,
+      "end": 2878.286,
+      "reason": "verifier_uncertain",
+      "category": "nudity"
+    },
+    {
+      "start": 2907.08,
+      "end": 2909.08,
+      "reason": "verifier_uncertain",
+      "category": "nudity"
+    },
+    {
+      "start": 2969.601,
+      "end": 2971.601,
+      "reason": "verifier_uncertain",
+      "category": "sexual_activity"
+    },
+    {
+      "start": 2985.093,
+      "end": 2987.093,
+      "reason": "verifier_uncertain",
+      "category": "sexual_activity"
+    },
+    {
+      "start": 3073.684,
+      "end": 3075.684,
+      "reason": "verifier_uncertain",
+      "category": "sexual_activity"
+    }
+  ],
+  "stats": {
+    "confirmed": 4,
+    "rejected": 1049,
+    "review": 24
+  }
+}
