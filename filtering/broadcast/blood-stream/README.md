@@ -15,7 +15,7 @@ tart guest display
             ├─ persistent BGRA framebuffer (rfb.blood blit/convert)
             └─ ffmpeg stdin pipe (std.sys.spawn_stdin / PipeChild)
                  └─ libx264 ultrafast zerolatency → rolling HLS
-                      (index.m3u8 + seg*.ts, 2s segments, list_size 3)
+                      (index.m3u8 + seg*.ts, 2s segments, list_size 8)
                            └─ static http.server (stream.sh)
                                 └─ iPhone Safari <video> (native HLS)
 ```

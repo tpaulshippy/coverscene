@@ -1022,10 +1022,12 @@ class TestScanStartEnv(unittest.TestCase):
         self._orig_runs_dir = cs._scan_runs_dir
         self._orig_active = cs._scan_is_active_for_slug
         self._orig_popen = cs.subprocess.Popen
+        self._orig_procs = dict(cs._SCAN_PROCS)
         self._orig_seconds = os.environ.get("SCAN_SECONDS")
         self._tmp = tempfile.TemporaryDirectory()
         self.runs_dir = Path(self._tmp.name)
         self.captured = {}
+        cs._SCAN_PROCS.clear()
         cs._scan_runs_dir = lambda: self.runs_dir
         cs._scan_is_active_for_slug = lambda slug: False
 
@@ -1039,6 +1041,8 @@ class TestScanStartEnv(unittest.TestCase):
         cs._scan_runs_dir = self._orig_runs_dir
         cs._scan_is_active_for_slug = self._orig_active
         cs.subprocess.Popen = self._orig_popen
+        cs._SCAN_PROCS.clear()
+        cs._SCAN_PROCS.update(self._orig_procs)
         if self._orig_seconds is None:
             os.environ.pop("SCAN_SECONDS", None)
         else:
@@ -1125,6 +1129,47 @@ class TestScanRegistryAndSpawn(unittest.TestCase):
         self.proc.exit_code = 0
         self.assertIsNone(cs._scan_proc("show-x"))
         self.assertNotIn("show-x", cs._SCAN_PROCS)
+
+    def test_scan_start_rejected_when_registry_live_despite_no_state(self):
+        # Regression: the state-file check alone misses a just-spawned
+        # scan (no state file written yet), so a second /scan for the
+        # same slug must be rejected from the live registry instead
+        # of spawning a competing scanner.
+        status, _ = cs._handle_scan_start(
+            {"slug": ["show-x"], "url": [EP1]})
+        self.assertEqual(status, 202)
+        status, body = cs._handle_scan_start(
+            {"slug": ["show-x"], "url": [EP1]})
+        self.assertEqual(status, 409)
+        self.assertFalse(body["ok"])
+        self.assertEqual(len(self.captured), 1)
+
+    def test_scan_launch_metadata_restored_after_registry_loss(self):
+        # Regression: a control-server execv restart loses the
+        # in-memory registry while the scan process survives; the
+        # persisted launch metadata must restore its entry (incl.
+        # Peacock URL/profile, underivable from the state file),
+        # and prune once the pid is gone.
+        orig_alive = cs._pid_alive
+        cs._pid_alive = lambda pid: pid == 424242
+        try:
+            cs._spawn_scan("show-restore", PEACOCK_URL, "peacock", "prof1")
+            sidecar = self.runs_dir / "show-restore.scan-launch.json"
+            self.assertTrue(sidecar.exists())
+            cs._SCAN_PROCS.clear()  # simulate the execv registry loss
+            entry = cs._scan_proc("show-restore")
+            self.assertIsNotNone(entry)
+            self.assertEqual(entry["url"], PEACOCK_URL)
+            self.assertEqual(entry["service"], "peacock")
+            self.assertEqual(entry["profile"], "prof1")
+            self.assertEqual(entry["proc"].pid, 424242)
+            self.assertIsNone(entry["proc"].poll())
+            cs._pid_alive = lambda pid: False
+            self.assertIsNone(cs._scan_proc("show-restore"))
+            self.assertNotIn("show-restore", cs._SCAN_PROCS)
+            self.assertFalse(sidecar.exists())
+        finally:
+            cs._pid_alive = orig_alive
 
     def test_spawn_scan_argv_session_no_env_profile(self):
         proc = cs._spawn_scan("show-y", EP1, "disney", "prof1")

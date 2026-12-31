@@ -42,7 +42,9 @@ rm -f "$SERVE_DIR/hls"/*.ts "$SERVE_DIR/hls/index.m3u8"
 python3 "$HERE/serve_nocache.py" --bind "$TS_IP" --directory "$SERVE_DIR" --port "$HTTP_PORT" >/dev/null 2>&1 &
 SERVER_PID=$!
 GUARD_PID=""
+TUNNEL_PID=""
 cleanup() {
+  [ -n "$TUNNEL_PID" ] && kill "$TUNNEL_PID" 2>/dev/null || true
   [ -n "$GUARD_PID" ] && kill "$GUARD_PID" 2>/dev/null || true
   kill "$SERVER_PID" 2>/dev/null || true
   rm -f "$SERVE_DIR/hls"/*.ts "$SERVE_DIR/hls/index.m3u8"
@@ -63,9 +65,32 @@ CROP_FILE="$SERVE_DIR/crop.json"
 rm -f "$CROP_FILE"
 # CDP goes over the SSH tunnel on 9224 (ssh -N -L 9224:127.0.0.1:9222 to the
 # guest, as scan_title.sh sets up) -- the QEMU hostfwd on 9223 wedges and
-# accepts connections it never answers. CDP_PORT env overrides.
+# accepts connections it never answers. CDP_PORT env overrides the port.
+# A standalone broadcast must not assume a scan already started the
+# tunnel: create and verify it here (same guest SSH endpoint/key as
+# scan_title.sh; VM_SSH_KEY overrides the key path). A pre-existing
+# tunnel is left running on our exit; one we start is killed by the
+# cleanup trap. This is best-effort -- the VNC stream itself does not
+# need CDP, and crop/tab-guard fall back when it is unavailable.
+CDP_PORT="${CDP_PORT:-9224}"
+cdp_up() { curl -s -m 3 "http://127.0.0.1:$CDP_PORT/json/list" >/dev/null 2>&1; }
+if ! cdp_up; then
+  SSH_KEY="${VM_SSH_KEY:-$HOME/.t3/vm-spike-ssh/id_ed25519}"
+  if [ -f "$SSH_KEY" ]; then
+    ssh -N -L "$CDP_PORT":127.0.0.1:9222 -o IdentitiesOnly=yes \
+      -o ServerAliveInterval=15 -i "$SSH_KEY" -p 2222 admin@127.0.0.1 \
+      >/dev/null 2>&1 &
+    TUNNEL_PID=$!
+    sleep 3
+  else
+    echo "cdp: no SSH key at $SSH_KEY (VM_SSH_KEY=... to override); cannot start the $CDP_PORT tunnel" >&2
+  fi
+fi
+if ! cdp_up; then
+  echo "cdp: tunnel on $CDP_PORT not up; crop/tab-guard unavailable, streaming full frame" >&2
+fi
 if [ "${CROP:-1}" != "0" ]; then
-  if CDP_PORT="${CDP_PORT:-9224}" python3 "$HERE/crop_rect.py" --out "$CROP_FILE" 2>/dev/null; then
+  if CDP_PORT="$CDP_PORT" python3 "$HERE/crop_rect.py" --out "$CROP_FILE" 2>/dev/null; then
     echo "crop: $(cat "$CROP_FILE")"
   else
     echo "crop: rect unavailable, streaming full frame" >&2
@@ -79,7 +104,7 @@ fi
 # Skipped if one is already running (e.g. started by scan_title.sh);
 # a pre-existing guard is left running on our exit, not killed.
 if [ "${TAB_GUARD:-1}" != "0" ] && ! pgrep -f "tab_guard.py" >/dev/null 2>&1; then
-  CDP_PORT="${CDP_PORT:-9224}" python3 "$HERE/../windows-vm/tab_guard.py" \
+  CDP_PORT="$CDP_PORT" python3 "$HERE/../windows-vm/tab_guard.py" \
     --vnc-port "$VNC_PORT" --vnc-password-file "$TART_LOG" &
   GUARD_PID=$!
 fi

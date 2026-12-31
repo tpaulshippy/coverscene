@@ -192,7 +192,7 @@
      fullscreen (real Fullscreen API where supported, fixed
      pseudo-fullscreen on iPhone, where element fullscreen is absent). -->
 <div id="stage">
-  <video id="v" autoplay muted playsinline preload="auto" style="opacity:0"></video>
+  <video id="v" muted playsinline preload="auto" style="opacity:0"></video>
   <div id="topbar" class="chrome">
    <div class="toprow">
     <span class="title" id="showTitle">Syft Watching</span>
@@ -445,8 +445,10 @@
     v.play().catch(function () { /* tap video if autoplay is refused */ });
   }
   // Autoplay starts muted (Safari sound-autoplay policy); the first
-  // tap anywhere on the page is a user gesture, so unmute then.
-  document.addEventListener('pointerdown', function () { v.muted = false; }, { passive: true });
+  // tap anywhere on the page is a user gesture, so unmute then -- but
+  // never while blocked: a tap during verification/control-offline
+  // must not expose unverified audio from the hidden stream.
+  document.addEventListener('pointerdown', function () { if (!wasBlocked) v.muted = false; }, { passive: true });
   v.addEventListener('playing', function () { setConnState('connected'); if (!wasBlocked) v.style.opacity = ''; refreshState(); if (!userChromeHidden) showChrome(); });
   v.addEventListener('error', function () {
     setConnState('disconnected');

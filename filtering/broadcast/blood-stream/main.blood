@@ -501,17 +501,22 @@ priv fn stream_with_fd(fd: std.os.Fd, mut cfg: Config, password: [u8]) -> u8 nee
         next_tick = next_tick + interval_ns
         // The capture wait is the REST of this tick's budget, not a
         // fresh interval, and ticks stay anchored to the start time
-        // (never reset to now). ffmpeg timestamps piped rawvideo by
-        // frame count at cfg.fps (the wallclock option is ignored by
+        // (reset only when already late, below). ffmpeg timestamps
+        // piped rawvideo by frame count at cfg.fps (the wallclock option is ignored by
         // the rawvideo demuxer), so delivery must average exactly
         // cfg.fps: with a fresh-interval wait + reset, a static guest
         // screen drifts to ~9.3fps and the wall-clock audio input
         // races ahead, making the muxer drop audio in ~0.5s bursts.
         let now0: u64 = std.sys.Clock.now()
-        let wait_ns: u64 = 0u64
-        if next_tick > now0 {
-            wait_ns = next_tick - now0
+        if next_tick <= now0 {
+            // Late (a previous frame overran its tick): drop the
+            // missed ticks and rebase instead of bursting back-to-
+            // back requests/frames to catch up -- ffmpeg timestamps
+            // by frame count, so catch-up bursts would run the
+            // stream fast against the wall-clock audio.
+            next_tick = now0 + interval_ns
         }
+        let wait_ns: u64 = next_tick - now0
         let ok: bool = try {
             let updated: bool = capture_one_frame(fd, mut rx, mut fb, mut scratch, width, height, have_frame, wait_ns)?
             let rgb: Vec<u8> = bgra_to_rgb24(fb.view_of())
@@ -529,10 +534,9 @@ priv fn stream_with_fd(fd: std.os.Fd, mut cfg: Config, password: [u8]) -> u8 nee
             if next_tick > now {
                 std.sys.Clock.sleep(std.time.nanos(next_tick - now))
             }
-            // Behind schedule: do nothing -- the increment at the top
-            // of the next iteration keeps the anchor (phase preserved
-            // without double-advancing), and wait_ns there shrinks
-            // to whatever budget remains.
+            // Behind schedule: do nothing here -- the rebase at the
+            // top of the next iteration drops the missed ticks
+            // (next_tick = now + interval) instead of bursting.
         } else {
             failed = true
         }

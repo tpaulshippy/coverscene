@@ -462,8 +462,15 @@ _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 # Scans spawned by this server: slug -> {"proc", "url", "service",
 # "profile"}. Entries are pruned lazily (see _scan_proc) once the
 # spawned process exits; scans launched outside the server have no
-# entry (stop sweeps them from ps instead).
+# entry (stop sweeps them from ps instead). Launch metadata is also
+# persisted per slug (<slug>.scan-launch.json) so an entry can be
+# restored after an execv control restart (see _restore_scan_proc).
 _SCAN_PROCS = {}
+# Serializes scan check-and-spawn (and restart's stop-and-spawn) so
+# concurrent /scan requests cannot both pass the active checks and
+# launch competing scanners for one slug. RLock: handlers hold it
+# across _spawn_scan/_stop_scan_processes calls.
+_SCAN_SPAWN_LOCK = threading.RLock()
 # Bind/port this server was started with (stored by main()); used by
 # POST /control-restart to execv back onto the same address.
 _CONTROL_BIND = "127.0.0.1"
@@ -621,16 +628,84 @@ def _discoverable_scans():
     return _collect_scans(fresh_only=False)
 
 
+class _RestoredScanProc:
+    """poll-by-pid stand-in for a scan process spawned before a
+    control-server execv restart: the child (its own session leader)
+    survives the execv, but its Popen object does not. poll() returns
+    None while the pid is alive, else 0 -- the Popen contract that
+    _scan_proc and _stop_scan_processes rely on."""
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        return None if _pid_alive(self.pid) else 0
+
+
+def _scan_launch_path(slug):
+    return _scan_runs_dir() / f"{slug}.scan-launch.json"
+
+
+def _persist_scan_launch(slug, pid, url, service, profile):
+    """Persist a spawned scan's launch metadata next to its scan
+    state, so POST /control-restart's execv (which loses the
+    in-memory _SCAN_PROCS registry while the scan process itself
+    survives) can restore the entry -- a Peacock scan's URL/profile
+    cannot be re-derived from its state file. Best-effort: a write
+    failure must never fail the spawn that just succeeded."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return
+    try:
+        _scan_runs_dir().mkdir(parents=True, exist_ok=True)
+        _scan_launch_path(slug).write_text(json.dumps({
+            "pid": pid, "url": url, "service": service,
+            "profile": profile or ""}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _clear_scan_launch(slug):
+    try:
+        _scan_launch_path(slug).unlink()
+    except Exception:
+        pass
+
+
+def _restore_scan_proc(slug):
+    """Rebuild a registry entry from the persisted launch metadata
+    when the pid is still alive (see _persist_scan_launch); a dead
+    or unverifiable pid clears the stale sidecar. Returns the entry
+    or None."""
+    data = _read_scan_state(_scan_launch_path(slug))
+    if not isinstance(data, dict):
+        return None
+    pid = data.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 \
+            or not _pid_alive(pid):
+        _clear_scan_launch(slug)
+        return None
+    entry = {"proc": _RestoredScanProc(pid),
+             "url": str(data.get("url") or ""),
+             "service": str(data.get("service") or ""),
+             "profile": str(data.get("profile") or "")}
+    _SCAN_PROCS[slug] = entry
+    return entry
+
+
 def _scan_proc(slug):
     """Live registry entry for slug, or None. Consulting the registry
     prunes an entry whose process has exited (poll() is not None);
-    a proc without a poll method (test doubles) is treated as live."""
+    a proc without a poll method (test doubles) is treated as live.
+    A registry miss falls back to the persisted launch metadata, so
+    a scan spawned before an execv restart is restored (and then
+    pruned the same way once its pid dies)."""
     entry = _SCAN_PROCS.get(slug)
     if entry is None:
-        return None
+        return _restore_scan_proc(slug)
     proc = entry.get("proc") if isinstance(entry, dict) else None
     if proc is None:
         _SCAN_PROCS.pop(slug, None)
+        _clear_scan_launch(slug)
         return None
     try:
         exited = proc.poll() is not None
@@ -640,6 +715,7 @@ def _scan_proc(slug):
         return entry
     if exited:
         _SCAN_PROCS.pop(slug, None)
+        _clear_scan_launch(slug)
         return None
     return entry
 
@@ -662,6 +738,8 @@ def _spawn_scan(slug, url, service, profile):
                                 start_new_session=True)
     _SCAN_PROCS[slug] = {"proc": proc, "url": url, "service": service,
                          "profile": profile or ""}
+    _persist_scan_launch(slug, getattr(proc, "pid", None), url, service,
+                         profile)
     return proc
 
 
@@ -754,6 +832,7 @@ def _stop_scan_processes(slug):
     if entry is not None:
         proc = entry.get("proc") if isinstance(entry, dict) else None
         _SCAN_PROCS.pop(slug, None)
+        _clear_scan_launch(slug)
         pid = getattr(proc, "pid", None) if proc is not None else None
         if isinstance(pid, int) and not isinstance(pid, bool) \
                 and pid > 1:
@@ -3040,13 +3119,21 @@ def _handle_scan_start(params):
         slug = _derive_slug(cleaned_title)
     if not _SLUG_RE.fullmatch(slug):
         return 400, {"ok": False, "error": "invalid slug"}
-    if _scan_is_active_for_slug(slug):
-        return 409, {"ok": False, "error": "scan already active for slug"}
     log_path = _scan_runs_dir() / f"{slug}-scan.log"
-    try:
-        _spawn_scan(slug, url, service, profile)
-    except Exception as exc:
-        return 502, {"ok": False, "error": repr(exc)}
+    # Atomic check-and-spawn: the scan-state file alone is not
+    # enough -- a just-spawned scan has not written it yet (and the
+    # state may be stale/missing), so also consult the live process
+    # registry, and hold the lock across both checks and the spawn
+    # so concurrent /scan requests cannot race past them.
+    with _SCAN_SPAWN_LOCK:
+        if _scan_is_active_for_slug(slug) \
+                or _scan_proc(slug) is not None:
+            return 409, {"ok": False,
+                         "error": "scan already active for slug"}
+        try:
+            _spawn_scan(slug, url, service, profile)
+        except Exception as exc:
+            return 502, {"ok": False, "error": repr(exc)}
     return 202, {"ok": True, "slug": slug, "url": url,
                  "service": service, "log": str(log_path)}
 
@@ -3066,35 +3153,42 @@ def _handle_scan_restart(params):
     slug = str(_param(params, "slug") or "").strip()
     if not _SLUG_RE.fullmatch(slug):
         return 400, {"ok": False, "error": "invalid slug"}
-    # Relaunch args are determined BEFORE stopping: the registry
-    # entry is dropped by _stop_scan_processes.
-    entry = _scan_proc(slug)
-    if entry is not None:
-        url = str(entry.get("url") or "")
-        service = str(entry.get("service") or "")
-        profile = str(entry.get("profile") or "")
-    else:
-        state = _read_scan_state(_scan_state_path(slug))
-        asset_id = state.get("asset_id") if isinstance(state, dict) \
-            else None
-        if isinstance(state, dict) \
-                and state.get("service") in ("disneyplus", "disney") \
-                and isinstance(asset_id, str) and asset_id:
-            url = f"https://www.disneyplus.com/play/{asset_id}"
-            service = "disney"
-            profile = ""
+    # Hold the spawn lock across determine-args/stop/spawn so a
+    # concurrent /scan cannot slip in between the stop (which drops
+    # the registry entry) and the respawn. Relaunch args are
+    # determined BEFORE stopping: the registry entry is dropped by
+    # _stop_scan_processes. (The entry may be one restored from the
+    # persisted launch metadata after an execv restart -- see
+    # _restore_scan_proc -- which is what makes a Peacock scan
+    # restartable across a control restart at all.)
+    with _SCAN_SPAWN_LOCK:
+        entry = _scan_proc(slug)
+        if entry is not None:
+            url = str(entry.get("url") or "")
+            service = str(entry.get("service") or "")
+            profile = str(entry.get("profile") or "")
         else:
-            return 409, {"ok": False,
-                         "error": "cannot restart: scan was not started "
-                                  "by the control server and its URL "
-                                  "cannot be derived (use Stop, then "
-                                  "Start scan)"}
-    _stop_scan_processes(slug)
-    time.sleep(1)
-    try:
-        _spawn_scan(slug, url, service, profile)
-    except Exception as exc:
-        return 502, {"ok": False, "error": repr(exc)}
+            state = _read_scan_state(_scan_state_path(slug))
+            asset_id = state.get("asset_id") if isinstance(state, dict) \
+                else None
+            if isinstance(state, dict) \
+                    and state.get("service") in ("disneyplus", "disney") \
+                    and isinstance(asset_id, str) and asset_id:
+                url = f"https://www.disneyplus.com/play/{asset_id}"
+                service = "disney"
+                profile = ""
+            else:
+                return 409, {"ok": False,
+                             "error": "cannot restart: scan was not started "
+                                      "by the control server and its URL "
+                                      "cannot be derived (use Stop, then "
+                                      "Start scan)"}
+        _stop_scan_processes(slug)
+        time.sleep(1)
+        try:
+            _spawn_scan(slug, url, service, profile)
+        except Exception as exc:
+            return 502, {"ok": False, "error": repr(exc)}
     return 202, {"ok": True, "slug": slug, "url": url,
                  "service": service}
 

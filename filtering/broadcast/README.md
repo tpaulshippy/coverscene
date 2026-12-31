@@ -35,8 +35,14 @@ sh filtering/broadcast/stream.sh [vnc-port] [tart-log]
 #    -> prints http://<tailscale-ip>:8080/  (phone player page + HLS)
 # 3. Playback remote (play/pause/seek/episode/rate) on :8081:
 CDP_PORT=9224 python3 filtering/broadcast/control_server.py --bind <tailscale-ip>
-# (CDP rides the SSH tunnel on 9224 -- `ssh -N -L 9224:127.0.0.1:9222`
-# to the guest, as `scan_title.sh` sets up; the QEMU hostfwd on 9223 wedges.)
+# (CDP rides the SSH tunnel on 9224, as `scan_title.sh` sets up; the
+# QEMU hostfwd on 9223 wedges. For a standalone broadcast with no scan
+# running, start the tunnel first -- guest SSH endpoint + key mirror
+# scan_title.sh (`VM_SSH_KEY` overrides the key path):
+#   ssh -N -L 9224:127.0.0.1:9222 -o IdentitiesOnly=yes \
+#     -o ServerAliveInterval=15 \
+#     -i "${VM_SSH_KEY:-$HOME/.t3/vm-spike-ssh/id_ed25519}" \
+#     -p 2222 admin@127.0.0.1 &)
 ```
 
 `stream.sh` also starts `../windows-vm/tab_guard.py` (unless
