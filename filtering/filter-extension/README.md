@@ -176,8 +176,9 @@ per-player calibration as players change.
   is open, real filtering effects are suspended so the maker can
   see the scene being marked — but a segment in the **current
   editor model** (unsaved edits and newly marked segments included)
-  matching the playhead still shows a translucent **gray indicator
-  overlay** labeled with its would-be action and time range
+  matching the playhead still shows an opaque **gray indicator
+  overlay** (content blocked, label legible) labeled with its
+  would-be action and time range
   (e.g. `SKIP · 0:23:25 → 0:23:44`), and the corresponding editor
   row is highlighted. Close the panel to preview the real effect.
 - Text tracks are hidden during any active action and restored

@@ -878,7 +878,7 @@
         updateCreatorRowHighlight(null);
         return;
       }
-      overlay.style.background = 'rgba(115,118,125,.55)'; // translucent gray: scene faintly visible, no backdrop-filter
+      overlay.style.background = 'rgb(115,118,125)'; // opaque gray: content blocked while editing, label chip stays readable
       overlay.style.display = 'block';
       positionOverlay();
       if (key !== indicatorKey) {
