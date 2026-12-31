@@ -4,7 +4,7 @@ Usage::
 
     python3 run_pipeline.py frames.jsonl --asset <uuid> --out asset.json \
         [--service peacock --title "Oppenheimer" --year 2023 \
-         --filter-json out.syft.json --filter-skp out.skp --filter-mcf out.mcf] \
+         --filter-json out.json --filter-skp out.skp --filter-mcf out.mcf] \
         [--js-fragment out.js]
 
 Primary deliverable is the interchange filter file(s) of

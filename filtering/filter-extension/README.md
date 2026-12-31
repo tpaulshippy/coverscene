@@ -23,7 +23,7 @@ Desktop Chrome (macOS/Windows/Linux):
 1. Open `chrome://extensions`, enable **Developer mode**.
 2. **Load unpacked** → select this folder (`filtering/filter-extension/`).
 3. Right-click the extension icon → **Options** → import a filter
-   file (`.syft.json`, `.skp`, or `.mcf`). Files carrying a playback
+   file (`.json`, `.skp`, or `.mcf`). Files carrying a playback
    asset ID apply to that title immediately.
 
 After editing any file here, reload the extension (↻ on
@@ -31,8 +31,8 @@ After editing any file here, reload the extension (↻ on
 
 ## Filter files
 
-Canonical format is Syft JSON = Clean Movie Night's native
-`cleanstream-filter` JSON plus Syft `identifiers`
+Canonical format is cleanstream-filter JSON (`.json` files) = Clean
+Movie Night's native format plus Syft `identifiers`
 (`{"peacock": "<playback-uuid>"}` etc.). The importer also accepts
 VideoSkip `.skp` (Clean Movie Night's Exchange format) and
 MovieContentFilter `.mcf`. Full spec: `../filter-file/SPEC.md`;
@@ -52,11 +52,11 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
   movie URL to apply one.
 - Imported files persist in `chrome.storage.local`
   (`intervalsByAsset` for playback, `importedFilters` library) and
-  can be re-exported as `.syft.json`/`.skp`/`.mcf` from Options.
+  can be re-exported as `.json`/`.skp`/`.mcf` from Options.
 - `intervals.js` ships a small bundled set as fallback/seed. It is
   GENERATED from the canonical files in `../filter-file/filters/`
   (see `../filter-file/SPEC.md`) — do not hand-edit it; edit the
-  canonical `.syft.json` and rerun
+  canonical `.json` and rerun
   `python3 filtering/filter-file/generate_bundled.py` (which also
   regenerates `../broadcast/library.json` and
   `../filter-file/examples/`). Per asset, a stored array replaces
@@ -102,7 +102,7 @@ marking; closing the panel resumes filtering immediately.
   stored list wins over bundled intervals). New marks are tagged
   `source: "syft-manual"`.
 - **Export** from the panel downloads the current edits (saved or
-  not) as `.syft.json` / `.skp` / `.mcf` — also the path when the
+  not) as `.json` / `.skp` / `.mcf` — also the path when the
   page has no detectable asset ID, where in-place Save is disabled.
 
 Notes: playback honors the per-segment `action` picked here (see
@@ -221,7 +221,7 @@ node --test filtering/filter-extension/test_core.js filtering/filter-extension/t
 ```
 
 `test_bundled.js` guards the bundled set against the canonical
-filters (`../filter-file/filters/*.syft.json`): it fails if
+filters (`../filter-file/filters/*.json`): it fails if
 `intervals.js` drops out of the manifest's content scripts, if a
 bundled entry is malformed, if the canonical asset set, the bundled
 keys and the promotion registry (`../broadcast/library.json`)

@@ -86,7 +86,7 @@ A small bundled set of filters applies automatically, including:
 Import filter files from the **Options** page (right-click the
 extension icon → **Options**). Three formats are accepted:
 
-- **`.syft.json`** — the canonical format: Clean Movie Night's native
+- **`.json`** — the canonical format: Clean Movie Night's native
   `cleanstream-filter` JSON plus service `identifiers`. Files are
   shared with the Clean Movie Night / VideoSkip ecosystem.
 - **`.skp`** — VideoSkip Exchange format.
@@ -101,7 +101,7 @@ UUID seen during playback, not a details-page ID: a Disney+ details
 series page ID is show-level while each episode plays at its own UUID.
 
 Imported files persist in `chrome.storage.local` and can be
-re-exported as `.syft.json`, `.skp`, or `.mcf` from Options. The full
+re-exported as `.json`, `.skp`, or `.mcf` from Options. The full
 format spec, converters (including the extension-side
 `filterfile.js`), and examples live in
 [`filtering/filter-file/`](filtering/filter-file/SPEC.md).
@@ -120,7 +120,7 @@ segment); closing the panel resumes filtering immediately.
   to a segment's start or delete it (with undo).
 - **Save** applies the filter to this title right away. Saving zero
   segments means "checked, no cuts" for that title.
-- **Export** downloads the current edits as `.syft.json`, `.skp`, or
+- **Export** downloads the current edits as `.json`, `.skp`, or
   `.mcf` — also the path when the page has no detectable asset ID.
 
 Marks capture mapped content time (ad pods already accounted for),

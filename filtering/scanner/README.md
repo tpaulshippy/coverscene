@@ -140,10 +140,10 @@ EOF
 python3 run_pipeline.py /tmp/frames.jsonl \
   --asset 602fd345-3ad6-33fd-a70d-a0e059b8d38a \
   --service peacock --title "Oppenheimer" --year 2023 \
-  --out /tmp/asset.json --filter-json /tmp/oppenheimer.syft.json \
+  --out /tmp/asset.json --filter-json /tmp/oppenheimer.json \
   --filter-skp /tmp/oppenheimer.skp --js-fragment /tmp/fragment.js
 cat /tmp/asset.json            # intervals [9,11] and [19,21]; review: verifier_uncertain, classifier_error
-cat /tmp/oppenheimer.syft.json # cleanstream-filter JSON w/ peacock identifier (CMN-compatible)
+cat /tmp/oppenheimer.json # cleanstream-filter JSON w/ peacock identifier (CMN-compatible)
 cat /tmp/oppenheimer.skp       # VideoSkip exchange export of the same segments
 cat /tmp/fragment.js           # legacy: "602fd345-…": [ { "start": 9.0, "end": 11.0 }, … ]
 ```

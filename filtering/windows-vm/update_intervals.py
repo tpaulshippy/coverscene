@@ -8,10 +8,10 @@ map to extension storage updates blackouts immediately, in the running
 guest Chrome, and persists across restarts for this profile.
 
 Usage: push either a filter file (the normal path --
-``filtering/filter-file/filterfile.py`` parses .syft.json/.skp/.mcf) or, for
+``filtering/filter-file/filterfile.py`` parses .json/.skp/.mcf) or, for
 the legacy bundled workflow, intervals.js:
 
-    python3 filtering/windows-vm/update_intervals.py --filter out.syft.json [--dry-run]
+    python3 filtering/windows-vm/update_intervals.py --filter out.json [--dry-run]
     python3 filtering/windows-vm/update_intervals.py [--intervals filtering/filter-extension/intervals.js]
 
 It parses intervals.js with node, finds the BloodClone extension's
@@ -300,7 +300,7 @@ def main():
                                 / "intervals.js"),
                     help="path to intervals.js (default: repo filter-extension/)")
     ap.add_argument("--filter", default=None,
-                    help="filter file (.syft.json/.skp/.mcf) to push instead of intervals.js")
+                    help="filter file (.json/.skp/.mcf) to push instead of intervals.js")
     ap.add_argument("--service", default=None,
                     help="service name when stamping --asset (peacock|disneyplus|hulu)")
     ap.add_argument("--asset", default=None,

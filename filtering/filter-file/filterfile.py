@@ -371,7 +371,7 @@ def serialize_skp(flt):
             continue
         note = re.sub(r"[()]", "", str(s.get("note") or ""))
         # Lossy interchange: tags ride along in the note text (the
-        # .syft.json form is lossless; .skp has no tags field).
+        # .json form is lossless; .skp has no tags field).
         suffix = _tags_suffix(s.get("tags"))
         if suffix:
             # With no base note, the outer "(...)" wrap below supplies the
@@ -535,7 +535,7 @@ def serialize_filter(flt, fmt):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Convert filter files between Syft JSON, .skp and .mcf.")
+    ap = argparse.ArgumentParser(description="Convert filter files between JSON, .skp and .mcf.")
     ap.add_argument("infile")
     ap.add_argument("--to", choices=["json", "skp", "mcf"], required=True)
     ap.add_argument("--out", default=None)

@@ -26,7 +26,7 @@ that wedges Chrome unmuted). Tart remains the muted fallback.
 | `cdp_load_ext.py` | `Extensions.loadUnpacked` — loads `../filter-extension/` into guest Chrome |
 | `cdp_probe_host.py` | DOM/state-only probe of the extension (never captures frames) |
 | `tab_guard.py` (+ test) | Keeps the player tab foreground in the guest window and closes spare blank tabs — shared by broadcast (phone sees foreground tab) and scanner (covered tab silently corrupts samples) |
-| `update_intervals.py` | Pushes intervals into the *live* guest extension's storage without restarting Chrome: `--filter <file>` (.syft.json/.skp/.mcf) or legacy `--intervals intervals.js` |
+| `update_intervals.py` | Pushes intervals into the *live* guest extension's storage without restarting Chrome: `--filter <file>` (.json/.skp/.mcf) or legacy `--intervals intervals.js` |
 | `evidence/` | Proof frames from the original spike (re-capture fresh when sharing) |
 
 ## Guest setup (once)
@@ -57,7 +57,7 @@ the guest.
 
 ```sh
 python3 filtering/windows-vm/test_tab_guard.py
-python3 filtering/windows-vm/update_intervals.py --filter filtering/filter-file/examples/oppenheimer-2023.syft.json --dry-run
+python3 filtering/windows-vm/update_intervals.py --filter filtering/filter-file/examples/oppenheimer-2023.json --dry-run
 ```
 
 ## Licensing note

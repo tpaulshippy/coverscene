@@ -352,18 +352,18 @@ class TestGeneratorValidation(unittest.TestCase):
         for bad in bad_variants:
             with self.subTest(bad=bad):
                 with self.assertRaises(SystemExit) as cm:
-                    self._load_with_files({"bad.syft.json": {
+                    self._load_with_files({"bad.json": {
                         "title": "Bad",
                         "identifiers": {
                             "peacock": "602fd345-3ad6-33fd-a70d-a0e059b8d38a"},
                         "segments": [good, bad],
                     }})
                 msg = str(cm.exception)
-                self.assertIn("bad.syft.json", msg)
+                self.assertIn("bad.json", msg)
                 self.assertIn("segment 1", msg)
 
     def test_valid_canonical_segments_load(self):
-        loaded = self._load_with_files({"good.syft.json": {
+        loaded = self._load_with_files({"good.json": {
             "title": "Good",
             "identifiers": {"peacock": "602fd345-3ad6-33fd-a70d-a0e059b8d38a"},
             "segments": [{"start": 1.0, "end": 2.0, "category": "sex"}],
@@ -376,23 +376,23 @@ class TestExamplesContract(unittest.TestCase):
     """examples/ are the shared fixtures the JS mirror is tested against."""
 
     def test_all_examples_parse_in_all_syntaxes(self):
-        jsons = sorted(EXAMPLES.glob("*.syft.json"))
+        jsons = sorted(EXAMPLES.glob("*.json"))
         self.assertTrue(jsons, "examples/ missing; run generate_bundled.py")
         for jf in jsons:
             flt = parse_filter_text(jf.read_text(encoding="utf-8"), jf.name)
             for ext in ("skp", "mcf"):
                 other = jf.with_suffix("").with_suffix(f".{ext}")
-                # *.syft.json -> stem split below handles the double suffix
-                other = EXAMPLES / (jf.name.replace(".syft.json", f".{ext}"))
+                # *.json -> stem split below handles the double suffix
+                other = EXAMPLES / (jf.name.replace(".json", f".{ext}"))
                 self.assertTrue(other.exists(), f"missing {other}")
                 back = parse_filter_text(other.read_text(encoding="utf-8"), other.name)
                 self.assertEqual(seg_triples(back, 2), seg_triples(flt, 2),
                                  f"{jf.name} vs {other.name}")
 
     def test_mcf_examples_carry_json_identifiers_and_actions(self):
-        for jf in sorted(EXAMPLES.glob("*.syft.json")):
+        for jf in sorted(EXAMPLES.glob("*.json")):
             flt = parse_filter_text(jf.read_text(encoding="utf-8"), jf.name)
-            mcf = EXAMPLES / jf.name.replace(".syft.json", ".mcf")
+            mcf = EXAMPLES / jf.name.replace(".json", ".mcf")
             back = parse_filter_text(mcf.read_text(encoding="utf-8"), mcf.name)
             self.assertEqual(back.get("identifiers") or {},
                              flt.get("identifiers") or {},

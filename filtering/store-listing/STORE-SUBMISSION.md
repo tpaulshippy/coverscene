@@ -49,7 +49,7 @@ CoverScene applies per-scene actions during playback on Peacock, Disney+, and Hu
 
 How it works
 - Each timestamped segment has its own action: blank (picture blacked out, audio continues — the default), blur, mute (audio only), skip (jump past the segment), or fast-forward.
-- A small set of titles ships with bundled timestamps (Die Hard, Oppenheimer, and 24 Season 1 Episodes 1–3). For anything else, import a community timestamp file (.syft.json, .skp, or .mcf) in Options, or mark your own segments while watching with creator mode (Ctrl/Cmd+Shift+M) and export them to share.
+- A small set of titles ships with bundled timestamps (Die Hard, Oppenheimer, and 24 Season 1 Episodes 1–3). For anything else, import a community timestamp file (.json, .skp, or .mcf) in Options, or mark your own segments while watching with creator mode (Ctrl/Cmd+Shift+M) and export them to share.
 - Files you import and segments you create are stored only in your browser on your device.
 
 Good to know
@@ -124,8 +124,8 @@ CoverScene has no account or sign-up. To exercise it without a streaming subscri
 
 1. Install the extension, then right-click its toolbar icon → Options.
 2. Under "Filter file", import this sample (public repo):
-   https://raw.githubusercontent.com/tpaulshippy/syft-watching/main/filtering/filter-file/examples/die-hard-1988.syft.json
-   (download it first, or import any local .syft.json/.skp/.mcf). The library should list it with its segment count, and it can be re-exported in all three formats.
+   https://raw.githubusercontent.com/tpaulshippy/syft-watching/main/filtering/filter-file/examples/die-hard-1988.json
+   (download it first, or import any local .json/.skp/.mcf). The library should list it with its segment count, and it can be re-exported in all three formats.
 3. Optional, with a Peacock, Disney+, or Hulu subscription: open a title with bundled timestamps (Die Hard, Oppenheimer, or 24 S1E1–E3) and play it — flagged scenes are blanked/blurred/muted/skipped per segment. Press Ctrl/Cmd+Shift+M during playback to open creator mode and mark a segment.
 4. To verify the mechanism with no filter file and any playback on a supported site, append ?bloodclone-test=1 to the playback URL: the picture blacks out for 20 seconds starting 8 seconds in, once per page load.
 5. Privacy check: the extension makes no network requests (see DevTools Network tab); imported filters persist in chrome.storage.local and can be removed from Options.

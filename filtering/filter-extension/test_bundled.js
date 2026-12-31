@@ -1,6 +1,6 @@
 // Bundled-intervals guard: intervals.js must ship with the extension and
 // stay in sync with the canonical filters
-// (filtering/filter-file/filters/*.syft.json, via
+// (filtering/filter-file/filters/*.json, via
 // filtering/filter-file/generate_bundled.py) and the promotion registry
 // (filtering/broadcast/library.json), which is generated from the same
 // canonical files.
@@ -93,7 +93,7 @@ test('promotion registry (broadcast/library.json) is fully bundled, cut counts m
   }
 });
 
-// --- Canonical guards: filters/*.syft.json are the single source of truth;
+// --- Canonical guards: filters/*.json are the single source of truth;
 // intervals.js and broadcast/library.json are generated from them by
 // ../filter-file/generate_bundled.py. These compare actual timestamps/fields,
 // not just cut counts.
@@ -102,7 +102,7 @@ const FILTERS_DIR = path.join(EXT_DIR, '..', 'filter-file', 'filters');
 
 function loadCanonical() {
   const files = fs.readdirSync(FILTERS_DIR)
-    .filter((f) => f.endsWith('.syft.json')).sort();
+    .filter((f) => f.endsWith('.json')).sort();
   assert.ok(files.length > 0, 'canonical filters/ must not be empty');
   return files.map((name) => {
     const raw = JSON.parse(fs.readFileSync(path.join(FILTERS_DIR, name), 'utf8'));

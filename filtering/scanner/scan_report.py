@@ -11,7 +11,7 @@ Outputs (never edits intervals.js):
   <slug>-report.md        flagged-sample table (both clocks) + counts
   <slug>.asset.json       rules.build_intervals output (content time)
   <slug>.fragment.js      paste-ready "<uuid>": [...] entry (legacy)
-  <slug>.syft.json        interchange filter file (../filter-file/SPEC.md)
+  <slug>.json        interchange filter file (../filter-file/SPEC.md)
   <slug>.skp / <slug>.mcf same segments for CMN/VideoSkip + MCF tools
 
 Stdlib only. Frames never touch disk (records in, text out).
@@ -584,7 +584,7 @@ def main(argv=None) -> int:
         asset_out, service=service_key,
         title=args.title or args.slug.replace("-", " ").title(),
         year=args.year)
-    for ext, fmt in (("syft.json", "json"), ("skp", "skp"), ("mcf", "mcf")):
+    for ext, fmt in (("json", "json"), ("skp", "skp"), ("mcf", "mcf")):
         (out / f"{args.slug}.{ext}").write_text(
             filterfile.serialize_filter(flt, fmt), encoding="utf-8")
     report = build_report(args.slug, args.service, asset_id, args.offset,

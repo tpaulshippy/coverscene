@@ -3203,7 +3203,7 @@ def _handle_promote(params):
         return 400, {"ok": False, "error": "invalid slug"}
     runs_dir = _scan_runs_dir()
     if not (runs_dir / f"{slug}.asset.json").exists() \
-            or not (runs_dir / f"{slug}.syft.json").exists():
+            or not (runs_dir / f"{slug}.json").exists():
         return 404, {"ok": False,
                      "error": f"no scan artifacts for slug {slug}"}
     try:

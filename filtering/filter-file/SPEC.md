@@ -1,9 +1,11 @@
 # Filter file format — one timestamp format for all three products
 
 Status: adopted 2026-12-29 (three-product split). Canonical file:
-**Syft JSON**, which *is* the Clean Movie Night native filter format
-(`"format": "cleanstream-filter"`, v1) plus Syft-specific fields CMN
-preserves untouched. Converters to/from **VideoSkip `.skp`** and
+**cleanstream-filter JSON** (`.json` files; formerly "Syft JSON",
+`.syft.json` — the extension importer still accepts that legacy suffix,
+as JSON is content-sniffed), which *is* the Clean Movie Night native
+filter format (`"format": "cleanstream-filter"`, v1) plus Syft-specific
+fields CMN preserves untouched. Converters to/from **VideoSkip `.skp`** and
 **MovieContentFilter `.mcf`** live in `filterfile.py` (scanner/host)
 and `filterfile.js` (extension) — keep them in lockstep; both are
 tested against `examples/`.
@@ -21,14 +23,14 @@ extension, v0.3.3, `src/shared/parsers.js`):
 
 Its community-repo index keys files by `"<service>:<id>"` or
 `"name:<normalized-title>"`, and its pack offsets are per-service
-seconds. So a Syft file that uses the same JSON shape, category names
+seconds. So a filter file that uses the same JSON shape, category names
 (`sex`, `violence`, `language`, `substance`, `intense`, `other`),
 levels (1–3) and actions (`skip`, `mute`, `blank`, `blur`, `fast`)
 round-trips through CMN unchanged apart from our extra fields.
 `.mcf` support (MovieContentFilter / WebVTT) covers the wider
 ecosystem (Kodi addon, CleanStream); CMN itself does not parse it.
 
-## Canonical Syft JSON
+## Canonical JSON
 
 ```json
 {
@@ -119,7 +121,7 @@ category words: `sex`, `violence`, `profanity`, `substance`, `intense`,
 `other`. Trailing JSON line is the per-service offsets object. The
 optional leading screenshot-anchor block and trailing data-URI
 screenshot are parsed/skipped, never required. Identifiers/title do
-not survive `.skp` (title comes from the filename) — `.syft.json` is
+not survive `.skp` (title comes from the filename) — `.json` is
 the lossless form; `.skp` is for sharing with CMN/VideoSkip users.
 Segment `tags` have no `.skp` field either: as a documented lossy
 interchange they are appended to the note text as `(tags: a,b)`
@@ -152,11 +154,11 @@ NOTE lines (`NOTE PEACOCK <uuid>`), our identifiers — importers
 populate `identifiers` from those service NOTE lines, so an imported
 `.mcf` auto-applies to the matching playback asset. As with `.skp`,
 segment `tags` are appended to the cue note as `(tags: a,b)`
-(lossy; `.syft.json` is lossless).
+(lossy; `.json` is lossless).
 
 ## Who produces / consumes what
 
-| | Syft JSON | .skp | .mcf |
+| | JSON | .skp | .mcf |
 |---|---|---|---|
 | Scanner (product 3) emits | ✔ canonical | ✔ | ✔ |
 | Extension (product 1) imports | ✔ (options page) | ✔ | ✔ |
@@ -165,10 +167,10 @@ segment `tags` are appended to the cue note as `(tags: a,b)`
 
 ## Examples
 
-Canonical filters live in `filters/` — one committed `.syft.json` per
+Canonical filters live in `filters/` — one committed `.json` per
 asset (`24-s1e1`, `24-s1e2`, `24-s1e3`, `die-hard-1988`, `oppenheimer-2023`). They are
 the single source of truth: `generate_bundled.py` derives everything
-else from them — `examples/<stem>.{syft.json,.skp,.mcf}` triples
+else from them — `examples/<stem>.{json,skp,mcf}` triples
 (regression fixtures, tested against all three syntaxes),
 `../filter-extension/intervals.js` (bundled seed/fallback), and
 `../broadcast/library.json` (promotion registry seed). Edit a

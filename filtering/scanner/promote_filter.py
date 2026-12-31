@@ -25,7 +25,7 @@ vulgar_gesture -> other). For a union of tags the precedence here is
 sex > violence > language > substance > intense > other (no scanner
 tag maps to language; that bucket only covers alias tags).
 
-Writes ``<slug>.promoted.syft.json`` (template metadata preserved,
+Writes ``<slug>.promoted.json`` (template metadata preserved,
 segments replaced) and ``<slug>-promotion-report.md`` in the runs dir.
 With --apply, also pushes the promoted filter into the live guest
 extension storage and the broadcast library registry (via
@@ -563,7 +563,7 @@ def main(argv=None) -> int:
                          "<runs-dir>/<slug>.asset.json)")
     ap.add_argument("--template", default=None,
                     help="template syft filter (default: "
-                         "<runs-dir>/<slug>.syft.json)")
+                         "<runs-dir>/<slug>.json)")
     ap.add_argument("--refine-json", action="append", default=None,
                     metavar="PATH",
                     help="refine report JSON (repeatable; default: glob "
@@ -579,7 +579,7 @@ def main(argv=None) -> int:
     try:
         asset_path = Path(args.asset) if args.asset else runs / f"{slug}.asset.json"
         template_path = (Path(args.template) if args.template
-                         else runs / f"{slug}.syft.json")
+                         else runs / f"{slug}.json")
         asset = _load_json_dict(asset_path, "asset")
         template = _load_json_dict(template_path, "template")
         if args.refine_json:
@@ -597,7 +597,7 @@ def main(argv=None) -> int:
 
     promoted_flt, report = build_promoted_filter(asset, refine_reports,
                                                  template)
-    promoted_path = runs / f"{slug}.promoted.syft.json"
+    promoted_path = runs / f"{slug}.promoted.json"
     report_path = runs / f"{slug}-promotion-report.md"
     try:
         _write_json_atomic(promoted_path, promoted_flt)

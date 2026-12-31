@@ -27,8 +27,8 @@ function assertTriplesClose(actual, expected, msg) {
 }
 
 test('canonical JSON example parses with identifiers + intervalsByAsset', () => {
-  const text = fs.readFileSync(path.join(EXAMPLES, 'oppenheimer-2023.syft.json'), 'utf8');
-  const flt = FF.parseFilterText(text, 'oppenheimer-2023.syft.json');
+  const text = fs.readFileSync(path.join(EXAMPLES, 'oppenheimer-2023.json'), 'utf8');
+  const flt = FF.parseFilterText(text, 'oppenheimer-2023.json');
   assert.strictEqual(flt.format, 'cleanstream-filter');
   assert.strictEqual(flt.title, 'Oppenheimer');
   assert.strictEqual(flt.segments.length, 3);
@@ -37,10 +37,10 @@ test('canonical JSON example parses with identifiers + intervalsByAsset', () => 
 });
 
 test('every example parses identically in JSON, .skp and .mcf', () => {
-  const jsons = fs.readdirSync(EXAMPLES).filter((f) => f.endsWith('.syft.json'));
+  const jsons = fs.readdirSync(EXAMPLES).filter((f) => f.endsWith('.json'));
   assert.ok(jsons.length >= 1, 'examples missing; run filtering/filter-file/generate_bundled.py');
   for (const jf of jsons) {
-    const base = jf.replace(/\.syft\.json$/, '');
+    const base = jf.replace(/\.json$/, '');
     const fromJson = FF.parseFilterText(fs.readFileSync(path.join(EXAMPLES, jf), 'utf8'), jf);
     for (const ext of ['skp', 'mcf']) {
       const name = `${base}.${ext}`;
@@ -72,7 +72,7 @@ test('empty segment list stays empty (known asset, nothing confirmed)', () => {
     anchors: [],
     segments: [],
   });
-  const flt = FF.parseFilterText(text, 'inline.syft.json');
+  const flt = FF.parseFilterText(text, 'inline.json');
   assert.deepStrictEqual(flt.segments, []);
   assert.deepStrictEqual(FF.intervalsByAsset(flt)['11111111-2222-3333-4444-555555555555'], []);
 });
@@ -222,10 +222,10 @@ test('parseMcf: service NOTE identifiers, language audio mute, underscore scanne
 });
 
 test('every example .mcf carries the JSON identifiers and actions', () => {
-  const jsons = fs.readdirSync(EXAMPLES).filter((f) => f.endsWith('.syft.json'));
+  const jsons = fs.readdirSync(EXAMPLES).filter((f) => f.endsWith('.json'));
   assert.ok(jsons.length >= 1, 'examples missing; run filtering/filter-file/generate_bundled.py');
   for (const jf of jsons) {
-    const base = jf.replace(/\.syft\.json$/, '');
+    const base = jf.replace(/\.json$/, '');
     const fromJson = FF.parseFilterText(fs.readFileSync(path.join(EXAMPLES, jf), 'utf8'), jf);
     const back = FF.parseFilterText(fs.readFileSync(path.join(EXAMPLES, `${base}.mcf`), 'utf8'), `${base}.mcf`);
     assert.deepStrictEqual(back.identifiers || {}, fromJson.identifiers || {}, `${base}.mcf identifiers`);

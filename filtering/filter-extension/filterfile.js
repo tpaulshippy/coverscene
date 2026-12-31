@@ -229,7 +229,7 @@
       if (s.source === 'auto-profanity') return;
       var note = String(s.note || '').replace(/[()]/g, '');
       // Lossy interchange: tags ride along in the note text (the
-      // .syft.json form is lossless; .skp has no tags field).
+      // .json form is lossless; .skp has no tags field).
       var suffix = tagsSuffix(s.tags);
       if (suffix) {
         // With no base note, the outer "(...)" wrap below supplies the

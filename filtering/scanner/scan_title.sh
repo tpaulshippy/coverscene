@@ -315,7 +315,7 @@ fi
 
 log "done. Report: $RUNS/$SLUG-report.md"
 log "Asset JSON: $RUNS/$SLUG.asset.json · Fragment: $RUNS/$SLUG.fragment.js"
-log "Filter files: $RUNS/$SLUG.syft.json (+ .skp/.mcf) — import via the extension Options page"
+log "Filter files: $RUNS/$SLUG.json (+ .skp/.mcf) — import via the extension Options page"
 if [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ] \
     && [ "$REFINE_OK" = 1 ]; then
   log "Refine report: $RUNS/$SLUG-refine-report.md (auto-refine log: $RUNS/$SLUG-refine.log)"

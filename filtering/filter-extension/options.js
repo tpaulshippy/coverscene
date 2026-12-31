@@ -72,7 +72,7 @@
       }).join(' · ');
       meta.textContent = flt.segments.length + ' segment(s)' + (ids ? ' — ' + ids : ' — no asset ID (won’t auto-apply)');
       box.appendChild(meta);
-      [['json', '.syft.json'], ['skp', '.skp'], ['mcf', '.mcf']].forEach(function (pair) {
+      [['json', '.json'], ['skp', '.skp'], ['mcf', '.mcf']].forEach(function (pair) {
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.textContent = 'Export ' + pair[0];

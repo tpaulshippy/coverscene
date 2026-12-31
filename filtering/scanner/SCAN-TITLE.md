@@ -41,7 +41,7 @@ Stages the script runs (each is idempotent — already-up stages are skipped):
 5. **Report**: `scan_report.py` writes `runs/<slug>-report.md` (flagged
    samples with asset + content timestamps, severities, VLM descriptions),
    `runs/<slug>.asset.json` (rules output), a JS fragment (legacy), and
-   filter files (`<slug>.syft.json` + `.skp`/`.mcf`). **Nothing is
+   filter files (`<slug>.json` + `.skp`/`.mcf`). **Nothing is
    applied automatically** — promotion is importing the verified
    filter file (extension Options page, or
    `filtering/windows-vm/update_intervals.py --filter` for the live guest).

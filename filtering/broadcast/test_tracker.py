@@ -942,7 +942,7 @@ class TestLibrary(unittest.TestCase):
         self.assertEqual(data["schema"], 1)
         canonical_dir = (Path(__file__).resolve().parent.parent
                          / "filter-file" / "filters")
-        canonical_files = sorted(canonical_dir.glob("*.syft.json"))
+        canonical_files = sorted(canonical_dir.glob("*.json"))
         self.assertTrue(canonical_files,
                         f"no canonical filters in {canonical_dir}")
         canonical_ids = set()

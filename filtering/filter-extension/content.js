@@ -2002,7 +2002,7 @@
       var base = creatorCandidateBase(creatorBaseFilter);
       base.segments = creatorCleanSegments(check.segments);
       var normalized = FF.normalizeFilter(base, 'blank');
-      var ext = fmt === 'skp' ? '.skp' : fmt === 'mcf' ? '.mcf' : '.syft.json';
+      var ext = fmt === 'skp' ? '.skp' : fmt === 'mcf' ? '.mcf' : '.json';
       var mime = fmt === 'json' || !fmt ? 'application/json' : 'text/plain';
       var slug = creatorSlugify(normalized.title || base.title);
       if (normalized.season != null && normalized.episode != null) {
@@ -2177,7 +2177,7 @@
     var exportLabel = creatorEl('span', 'bloodclone-creator-export-label', 'Export current edits');
     foot.appendChild(exportLabel);
     var exportRow = creatorEl('div', 'bloodclone-creator-export-row');
-    [['json', '.syft.json', 'Export as Syft JSON'],
+    [['json', '.json', 'Export as JSON'],
       ['skp', '.skp', 'Export as VideoSkip skp'],
       ['mcf', '.mcf', 'Export as MovieContentFilter mcf']].forEach(function (spec) {
       var btn = creatorEl('button', 'bloodclone-creator-btn', spec[1]);

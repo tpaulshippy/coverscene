@@ -317,7 +317,7 @@ class CliTest(unittest.TestCase):
                             span(3000.0, 3010.0, "nudity", ["nudity"])])
         (runs / "myshow.asset.json").write_text(
             json.dumps(asset), encoding="utf-8")
-        (runs / "myshow.syft.json").write_text(
+        (runs / "myshow.json").write_text(
             json.dumps(make_template()), encoding="utf-8")
         (runs / "myshow-refine.json").write_text(json.dumps(refine_report(
             intervals=[span(1005.0, 1012.0, "kissing", ["kissing"])])),
@@ -359,9 +359,9 @@ class CliTest(unittest.TestCase):
             self.assertFalse(summary["pushed"])
             self.assertFalse(summary["registry"])
             self.assertTrue(summary["promoted_file"].endswith(
-                "myshow.promoted.syft.json"))
+                "myshow.promoted.json"))
             promoted = json.loads(
-                (runs / "myshow.promoted.syft.json").read_text(
+                (runs / "myshow.promoted.json").read_text(
                     encoding="utf-8"))
             self.assertEqual(len(promoted["segments"]), 1)
             self.assertEqual(promoted["title"], "My Show")
@@ -411,7 +411,7 @@ class CliTest(unittest.TestCase):
             (runs / "myshow.asset.json").write_text(json.dumps(
                 asset_with([span(1000.0, 1010.0, "kissing", ["kissing"])])),
                 encoding="utf-8")
-            (runs / "myshow.syft.json").write_text(
+            (runs / "myshow.json").write_text(
                 json.dumps(make_template()), encoding="utf-8")
             (runs / "myshow-refine.json").write_text(
                 json.dumps(refine_report()), encoding="utf-8")
@@ -444,9 +444,9 @@ class CliTest(unittest.TestCase):
             runs = Path(td)
             self._write_inputs(runs)
             template = json.loads(
-                (runs / "myshow.syft.json").read_text(encoding="utf-8"))
+                (runs / "myshow.json").read_text(encoding="utf-8"))
             template["identifiers"] = {}
-            (runs / "myshow.syft.json").write_text(
+            (runs / "myshow.json").write_text(
                 json.dumps(template), encoding="utf-8")
             calls = {"intervals": "unset"}
             fake = types.ModuleType("update_intervals")
@@ -484,14 +484,14 @@ class CliTest(unittest.TestCase):
             self.assertFalse(summary["ok"])
             self.assertIn("myshow.asset.json", summary["error"])
             self.assertFalse(
-                (runs / "myshow.promoted.syft.json").exists())
+                (runs / "myshow.promoted.json").exists())
 
     def test_main_missing_refine_json_exits_2(self):
         with TemporaryDirectory() as td:
             runs = Path(td)
             (runs / "myshow.asset.json").write_text(
                 json.dumps(asset_with([])), encoding="utf-8")
-            (runs / "myshow.syft.json").write_text(
+            (runs / "myshow.json").write_text(
                 json.dumps(make_template()), encoding="utf-8")
             rc, out, _err = self._run_main(
                 ["--slug", "myshow", "--runs-dir", str(runs)])

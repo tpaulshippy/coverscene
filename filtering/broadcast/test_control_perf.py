@@ -1264,7 +1264,7 @@ class ControlPerfTestBase(unittest.TestCase):
         summary = {"ok": True, "slug": "myshow", "cuts": 1,
                    "segments": [{"start": 1003.0, "end": 1014.0,
                                  "category": "sex", "tags": ["kissing"]}],
-                   "promoted_file": "myshow.promoted.syft.json",
+                   "promoted_file": "myshow.promoted.json",
                    "pushed": True, "registry": True}
 
         def fake_run_factory(returncode=0, stdout="", stderr=""):
@@ -1305,7 +1305,7 @@ class ControlPerfTestBase(unittest.TestCase):
                 self.assertEqual(partial["status"], 404)
                 self.assertEqual(calls, [])
 
-                (Path(td) / "myshow.syft.json").write_text("{}", encoding="utf-8")
+                (Path(td) / "myshow.json").write_text("{}", encoding="utf-8")
                 ok = self._request("/promote?slug=myshow", method="POST")
                 self.assertEqual(ok["status"], 200)
                 self.assertTrue(ok["body"]["ok"])
