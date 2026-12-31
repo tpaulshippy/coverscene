@@ -133,9 +133,8 @@ def browser_ws(port):
 
 
 def parse_vnc_password(text):
-    """VNC password from a tart/QEMU log line `vnc://:PW@host` (the
-    same extraction stream_capture.read_password does). None if absent.
-    The password itself is never logged."""
+    """VNC password from a tart/QEMU log line `vnc://:PW@host`.
+    None if absent. The password itself is never logged."""
     m = re.search(r"vnc://:([^@]*)@", text or "")
     return m.group(1) if m else None
 

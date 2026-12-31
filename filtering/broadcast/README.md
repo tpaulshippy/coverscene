@@ -4,8 +4,7 @@ Runs a Chrome playing a streaming service inside the shared Windows
 VM (`../windows-vm/`), captures the guest display, and restreams it
 as a rolling HLS feed your phone/TV browser can play natively
 (iPhone Safari `<video>` — a playable stream, not a remote desktop;
-a noVNC remote-control version was tried and rejected, `restream.sh`
-kept only as a lockout/control fallback).
+a noVNC remote-control version was tried and rejected).
 
 This product stands alone as "play anything from the guest Chrome
 on a phone". Filtering is **not** built in: broadcast shows whatever
@@ -14,9 +13,10 @@ the guest Chrome shows. Load the filter extension
 `../windows-vm/cdp_load_ext.py`) and the broadcast is filtered;
 without it, it's a plain restream.
 
-**Live broadcast only.** Segments roll-delete (last 3 kept), nothing
+**Live broadcast only.** Segments roll-delete (last 8 kept — a
+16-second rolling window so phone players don't race deletion), nothing
 is recorded or retained. Verification/cropping prefers CDP state
-probes over screenshots (see `../windows-vm/POC` notes).
+probes over screenshots (see `../windows-vm/README.md`).
 
 ## Run it
 
@@ -34,7 +34,15 @@ grant exists).
 sh filtering/broadcast/stream.sh [vnc-port] [tart-log]
 #    -> prints http://<tailscale-ip>:8080/  (phone player page + HLS)
 # 3. Playback remote (play/pause/seek/episode/rate) on :8081:
-CDP_PORT=9223 python3 filtering/broadcast/control_server.py --bind <tailscale-ip>
+CDP_PORT=9224 python3 filtering/broadcast/control_server.py --bind <tailscale-ip>
+# (CDP rides the SSH tunnel on 9224, as `scan_title.sh` sets up; the
+# QEMU hostfwd on 9223 wedges. For a standalone broadcast with no scan
+# running, start the tunnel first -- guest SSH endpoint + key mirror
+# scan_title.sh (`VM_SSH_KEY` overrides the key path):
+#   ssh -N -L 9224:127.0.0.1:9222 -o IdentitiesOnly=yes \
+#     -o ServerAliveInterval=15 \
+#     -i "${VM_SSH_KEY:-$HOME/.t3/vm-spike-ssh/id_ed25519}" \
+#     -p 2222 admin@127.0.0.1 &)
 ```
 
 `stream.sh` also starts `../windows-vm/tab_guard.py` (unless
@@ -48,21 +56,24 @@ fronted and closes spare blank tabs.
 |---|---|
 | `stream.sh` | Orchestrator: build Blood capture, serve player+HLS on the Tailscale IP, crop, tab guard, cleanup on exit |
 | `blood-stream/` | Blood-language RFB/VNC client → ffmpeg → rolling HLS (see its README); the capture engine |
-| `stream_capture.py` | Retained Python/vncdotool fallback implementing the same pipeline |
 | `player.html` | The phone page: `<video>` HLS playback + touch controls calling `control_server.py` |
 | `control_server.py` | CDP-backed playback remote (`/state`, `/play`, `/skip`, `/seek`, `/rate`, `/episode`…) on :8081; absolute-position clock. Also borrowed by the scanner for episode/clock positioning — documented dependency |
 | `serve_nocache.py` | Static server for player page + segments (no-cache HTML/playlists) |
 | `crop_rect.py` | Computes the broadcast crop = the rendered `<video>` rect in guest-display coordinates |
 | `test_tracker.py`, `test_control_perf.py` | control_server unit/integration tests |
-| `restream.sh` | DEPRECATED noVNC remote-desktop path (lockouts only) |
 
 ## Audio
 
 QEMU/UTM guest (Intel HDA inbox driver) is the audio-capable VM —
 tart's virtio-sound path wedges Chrome unmuted (see
-`../DECISION.md`). Host-side, `stream.sh --audio-device
-"Background Music"` (default; `AUDIO_DEVICE=` for video-only) muxes
-live AAC once the Microphone TCC grant exists.
+`../README.md`). Host-side setup, verified live 2026-12-30:
+set the macOS default output device to **Background Music** (the
+running QEMU follows the default-output switch; sound still passes
+through to the speakers), grant the launching app Microphone
+permission, then `stream.sh` muxes live AAC by default
+(`AUDIO_DEVICE=` for video-only; the capture opens the device as
+avfoundation `none:<name>`). `player.html` starts muted (Safari
+autoplay policy) and unmutes on the first tap.
 
 ## Tests
 

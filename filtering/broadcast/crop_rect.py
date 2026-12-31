@@ -14,7 +14,7 @@ If the guest window is moved/resized/maximized mid-stream the crop
 goes stale -- restart stream.sh after any such change. In fullscreen
 playback the crop is the full display.
 
-Usage: CDP_PORT=9223 python3 crop_rect.py --out crop.json
+Usage: CDP_PORT=9224 python3 crop_rect.py --out crop.json
 Exits non-zero (and writes nothing) when no video element is present.
 """
 
@@ -24,6 +24,9 @@ import json
 import sys
 from pathlib import Path
 
+# cdp_nav_host lives in the shared windows-vm/ tooling (filtering/windows-vm/),
+# mirroring control_server.py -- inserting only this dir breaks the import.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "windows-vm"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cdp_nav_host import CDP, page_ws  # noqa: E402
 

@@ -5,12 +5,16 @@ root, after adding filtering/filter-file to PYTHONPATH) or simply
 python3 filtering/filter-file/test_filterfile.py
 """
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from filterfile import (  # noqa: E402
+    ACTIONS,
     asset_to_filter,
     intervals_by_asset,
     normalize_filter,
@@ -67,8 +71,8 @@ class TestRoundTrips(unittest.TestCase):
     def test_intervals_by_asset(self):
         m = intervals_by_asset(self.flt)
         self.assertEqual(m["11111111-2222-3333-4444-555555555555"],
-                         [{"start": 2602.165, "end": 2618.257},
-                          {"start": 3204.446, "end": 3206.446}])
+                         [{"start": 2602.165, "end": 2618.257, "action": "blank"},
+                          {"start": 3204.446, "end": 3206.446, "action": "blank"}])
 
     def test_rejects_non_filter_json(self):
         with self.assertRaises(Exception):
@@ -208,11 +212,164 @@ class TestTags(unittest.TestCase):
             ],
         })
         m = intervals_by_asset(flt)
+        # normalize_filter stamps the default action ("blank") on every
+        # segment, so intervals carry it alongside any non-empty tags.
         self.assertEqual(
             m["602fd345-3ad6-33fd-a70d-a0e059b8d38a"],
-            [{"start": 10.0, "end": 12.0, "tags": ["nudity", "gore"]},
-             {"start": 20.0, "end": 22.0},
-             {"start": 30.0, "end": 32.0}])
+            [{"start": 10.0, "end": 12.0, "action": "blank",
+              "tags": ["nudity", "gore"]},
+             {"start": 20.0, "end": 22.0, "action": "blank"},
+             {"start": 30.0, "end": 32.0, "action": "blank"}])
+
+    def test_intervals_by_asset_includes_valid_action_only(self):
+        # Raw (un-normalized) filter, mirroring the JS intervalsByAsset
+        # test: valid actions ride along, missing/invalid keep the
+        # legacy {start, end} shape; tags behavior is unchanged.
+        m = intervals_by_asset({
+            "identifiers": {"peacock": "asset-1"},
+            "segments": [
+                {"start": 1.0, "end": 2.0, "action": "skip"},
+                {"start": 3.0, "end": 4.0, "action": "mute",
+                 "tags": ["nudity"]},
+                {"start": 5.0, "end": 6.0, "action": "blank", "tags": []},
+                {"start": 7.0, "end": 8.0},
+                {"start": 9.0, "end": 10.0, "action": "bogus"},
+                {"start": 11.0, "end": 12.0, "action": 42},
+                {"start": 13.0, "end": 14.0, "action": None},
+            ],
+        })
+        self.assertEqual(m["asset-1"], [
+            {"start": 1.0, "end": 2.0, "action": "skip"},
+            {"start": 3.0, "end": 4.0, "action": "mute", "tags": ["nudity"]},
+            {"start": 5.0, "end": 6.0, "action": "blank"},
+            {"start": 7.0, "end": 8.0},
+            {"start": 9.0, "end": 10.0},
+            {"start": 11.0, "end": 12.0},
+            {"start": 13.0, "end": 14.0},
+        ])
+        for i in (3, 4, 5, 6):
+            self.assertNotIn("action", m["asset-1"][i])
+        # Every valid ACTIONS entry is carried through.
+        for action in ACTIONS:
+            one = intervals_by_asset({
+                "identifiers": {"peacock": "asset-1"},
+                "segments": [{"start": 1.0, "end": 2.0, "action": action}],
+            })
+            self.assertEqual(one["asset-1"],
+                             [{"start": 1.0, "end": 2.0, "action": action}],
+                             action)
+
+
+class TestMcfActionsIdentifiersUnderscore(unittest.TestCase):
+    def test_skp_roundtrip_every_action(self):
+        expected = {"skip": "sex 2", "mute": "sex audio 2", "blank": "sex video 2",
+                    "blur": "sex blur 2", "fast": "sex fast 2"}
+        for action in ACTIONS:
+            flt = normalize_filter({
+                "title": "Example",
+                "segments": [{"start": 61.5, "end": 64.0, "category": "sex",
+                              "level": 2, "action": action, "note": "hit"}],
+            })
+            text = serialize_filter(flt, "skp")
+            self.assertIn(expected[action] + " (hit)", text, action)
+            back = parse_filter_text(text, "Example.skp")
+            self.assertEqual(seg_triples(back, 2), seg_triples(flt, 2), action)
+            self.assertEqual(back["segments"][0]["action"], action)
+        # Bare "substance" word (categorize() cannot map it) survives SKP.
+        flt = normalize_filter({
+            "title": "Example",
+            "segments": [{"start": 1.0, "end": 2.0, "category": "substance",
+                          "level": 2, "action": "mute"}],
+        })
+        back = parse_filter_text(serialize_filter(flt, "skp"), "Example.skp")
+        self.assertEqual(seg_triples(back, 2), seg_triples(flt, 2))
+        self.assertEqual(back["segments"][0]["action"], "mute")
+
+    def test_mcf_roundtrip_preserves_identifiers_and_every_action(self):
+        flt = normalize_filter({
+            "title": "Example",
+            "identifiers": {"disneyplus": "11111111-2222-3333-4444-555555555555"},
+            "segments": [
+                {"start": 1.0, "end": 2.0, "category": "sex", "level": 3,
+                 "action": "skip"},
+                {"start": 3.0, "end": 4.0, "category": "language", "level": 3,
+                 "action": "mute", "note": "profanity"},
+                {"start": 5.0, "end": 6.0, "category": "sex", "level": 2,
+                 "action": "blank", "note": "hit"},
+                {"start": 7.0, "end": 8.0, "category": "substance", "level": 2,
+                 "action": "blur"},
+                {"start": 9.0, "end": 10.0, "category": "violence", "level": 1,
+                 "action": "fast"},
+            ],
+        })
+        text = serialize_filter(flt, "mcf")
+        self.assertIn("NOTE DISNEYPLUS 11111111-2222-3333-4444-555555555555", text)
+        back = parse_filter_text(text, "x.mcf")
+        self.assertEqual(back.get("identifiers"), flt["identifiers"])
+        self.assertEqual([s["action"] for s in back["segments"]],
+                         [s["action"] for s in flt["segments"]])
+        self.assertEqual(seg_triples(back, 2), seg_triples(flt, 2))
+        self.assertEqual(list(intervals_by_asset(back)),
+                         ["11111111-2222-3333-4444-555555555555"])
+
+    def test_parse_mcf_service_note_language_audio_underscore_categories(self):
+        text = "\n".join([
+            "WEBVTT MovieContentFilter 1.1.0", "NOTE", "TITLE Example",
+            "YEAR 2000", "TYPE movie",
+            "NOTE DISNEYPLUS efc8250c-aeed-4ab7-a492-07064c826bc1", "",
+            "0:00:01.00 --> 0:00:02.00", "language audio 3", "",
+            "0:00:03.00 --> 0:00:04.00", "substance_use=high", "",
+            "0:00:05.00 --> 0:00:06.00", "medical_body_process=high", "",
+            "0:00:07.00 --> 0:00:08.00", "vulgar_gesture=medium", "",
+        ])
+        flt = parse_filter_text(text, "x.mcf")
+        self.assertEqual(flt.get("identifiers"),
+                         {"disneyplus": "efc8250c-aeed-4ab7-a492-07064c826bc1"})
+        self.assertEqual(
+            [(s["category"], s["level"], s["action"]) for s in flt["segments"]],
+            [("language", 3, "mute"), ("substance", 3, "blank"),
+             ("other", 3, "blank"), ("other", 2, "blank")])
+
+
+class TestGeneratorValidation(unittest.TestCase):
+    def _load_with_files(self, files):
+        import generate_bundled
+        with tempfile.TemporaryDirectory() as td:
+            for name, payload in files.items():
+                Path(td, name).write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch.object(generate_bundled, "FILTERS_DIR", Path(td)), \
+                    mock.patch.object(generate_bundled, "ASSET_COMMENTS", {}):
+                return generate_bundled._load_canonical()
+
+    def test_invalid_canonical_segment_aborts_with_filename_and_index(self):
+        good = {"start": 1.0, "end": 2.0, "category": "sex"}
+        bad_variants = [
+            {"start": 5.0, "end": 4.0, "category": "sex"},      # reversed
+            {"start": -1.0, "end": 2.0, "category": "sex"},     # negative
+            {"start": "nope", "end": 2.0, "category": "sex"},   # non-numeric
+            "not-an-object",
+        ]
+        for bad in bad_variants:
+            with self.subTest(bad=bad):
+                with self.assertRaises(SystemExit) as cm:
+                    self._load_with_files({"bad.syft.json": {
+                        "title": "Bad",
+                        "identifiers": {
+                            "peacock": "602fd345-3ad6-33fd-a70d-a0e059b8d38a"},
+                        "segments": [good, bad],
+                    }})
+                msg = str(cm.exception)
+                self.assertIn("bad.syft.json", msg)
+                self.assertIn("segment 1", msg)
+
+    def test_valid_canonical_segments_load(self):
+        loaded = self._load_with_files({"good.syft.json": {
+            "title": "Good",
+            "identifiers": {"peacock": "602fd345-3ad6-33fd-a70d-a0e059b8d38a"},
+            "segments": [{"start": 1.0, "end": 2.0, "category": "sex"}],
+        }})
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(len(loaded[0][1]["segments"]), 1)
 
 
 class TestExamplesContract(unittest.TestCase):
@@ -220,7 +377,7 @@ class TestExamplesContract(unittest.TestCase):
 
     def test_all_examples_parse_in_all_syntaxes(self):
         jsons = sorted(EXAMPLES.glob("*.syft.json"))
-        self.assertTrue(jsons, "examples/ missing; run make_examples.py")
+        self.assertTrue(jsons, "examples/ missing; run generate_bundled.py")
         for jf in jsons:
             flt = parse_filter_text(jf.read_text(encoding="utf-8"), jf.name)
             for ext in ("skp", "mcf"):
@@ -231,6 +388,18 @@ class TestExamplesContract(unittest.TestCase):
                 back = parse_filter_text(other.read_text(encoding="utf-8"), other.name)
                 self.assertEqual(seg_triples(back, 2), seg_triples(flt, 2),
                                  f"{jf.name} vs {other.name}")
+
+    def test_mcf_examples_carry_json_identifiers_and_actions(self):
+        for jf in sorted(EXAMPLES.glob("*.syft.json")):
+            flt = parse_filter_text(jf.read_text(encoding="utf-8"), jf.name)
+            mcf = EXAMPLES / jf.name.replace(".syft.json", ".mcf")
+            back = parse_filter_text(mcf.read_text(encoding="utf-8"), mcf.name)
+            self.assertEqual(back.get("identifiers") or {},
+                             flt.get("identifiers") or {},
+                             f"{mcf.name} identifiers")
+            self.assertEqual([s["action"] for s in back["segments"]],
+                             [s["action"] for s in flt["segments"]],
+                             f"{mcf.name} actions")
 
 
 if __name__ == "__main__":

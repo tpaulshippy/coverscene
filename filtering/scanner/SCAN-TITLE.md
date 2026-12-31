@@ -85,7 +85,7 @@ tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 1),
    (play-through positioning only); Peacock paused seeking skips ad pods,
    so step-mode and play-mode asset clocks diverge by cumulative ads.
 
-### Disney+ refinement (`refine_window.py`, proven on Rivals S1E1)
+### Disney+ refinement (`refine_window.py`, proven on a Disney+ series episode)
 
 `scan_title.sh` does not automate refinement. `filtering/scanner/refine_window.py`
 does the Disney+ play-through version: one continuous session, traverse at
@@ -94,22 +94,22 @@ windows at 0.5x with dense frames (`--interval 0.25`). Windows are PRES (present
 seconds — the AX clock is authoritative; mapped chunk-offset times from the
 localize pass do not transfer across sessions (chunk lengths vary per
 session; mapped lagged presentation by ~0s at Ep1 chunk7 but ~40-60s at
-chunks 2/4 on Rivals).
+chunks 2/4 in that session).
 
 ```sh
-python3 filtering/scanner/refine_window.py --slug rivals-s1e1 \
+python3 filtering/scanner/refine_window.py --slug <slug> \
   --asset-uuid <playback-uuid> \
   --browse-url 'https://www.disneyplus.com/browse/entity-<uuid>' \
   --episode-needle '<episode-row synopsis text>' \
-  --window tennis:1300:250 --window bed:3050:380
+  --window <name>:<pres-start>:<secs> --window <name2>:<pres-start>:<secs>
 # or --attach to reuse the current player session (no navigation)
 ```
 
-Learnings baked in (each cost a failed attempt on Rivals):
+Learnings baked in (each cost a failed attempt during that refinement):
 
 - **Position by AX remaining-time**, not the slider value: slider
   `aria-valuenow` was observed frozen at 1273 while video played to ~1575.
-  valuemax (3276 on Rivals S1E1) minus remaining-time, disambiguated by
+  valuemax (the slider's maximum presentation time) minus remaining-time, disambiguated by
   continuity; wake the mouse + `Accessibility.enable` before each poll.
 - **The sampling rate is driven via the control server**
   (`/rate?rate=<sample-rate>`, 0.5 by default): live_sample `--rate 1` is
@@ -134,7 +134,7 @@ Just reference this file — the details live here, not in the prompt:
 ```text
 Follow filtering/scanner/SCAN-TITLE.md exactly to scan a new title.
 
-Title: <e.g. "Oppenheimer" / "Rivals S1E2">
+Title: <e.g. "Oppenheimer" / "Some Series S1E2">
 Service: <Peacock | Disney+ | Hulu>
 Asset URL/UUID: <playback URL or UUID if known, else find it in the guest>
 Categories/bars (ten visual categories): nudity≥2, sexual_activity≥2,

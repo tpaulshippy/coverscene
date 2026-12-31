@@ -192,7 +192,7 @@
      fullscreen (real Fullscreen API where supported, fixed
      pseudo-fullscreen on iPhone, where element fullscreen is absent). -->
 <div id="stage">
-  <video id="v" autoplay muted playsinline preload="auto"></video>
+  <video id="v" muted playsinline preload="auto" style="opacity:0"></video>
   <div id="topbar" class="chrome">
    <div class="toprow">
     <span class="title" id="showTitle">Syft Watching</span>
@@ -210,11 +210,11 @@
       <span class="spacer"></span>
       <select id="speedsel" aria-label="Playback speed">
         <option value="0.5">0.5×</option>
-        <option value="1">1×</option>
+        <option value="1" selected>1×</option>
         <option value="1.5">1.5×</option>
         <option value="2">2×</option>
         <option value="3">3×</option>
-        <option value="4" selected>4×</option>
+        <option value="4">4×</option>
         <option value="8">8×</option>
       </select>
     </div>
@@ -227,7 +227,7 @@
     </div>
     <div id="libraryRows"></div>
   </div>
-  <div id="blockedOverlay" role="status"></div>
+  <div id="blockedOverlay" role="status" class="show">Checking title…</div>
   <div id="flash" class="left"></div>
   <div id="bottombar" class="chrome">
     <div id="seekrow">
@@ -279,12 +279,15 @@
   var libraryCloseBtn = document.getElementById('libraryClose');
   var serveScanBtn = document.getElementById('serveScanBtn');
   var blockedOverlay = document.getElementById('blockedOverlay');
-  // True while the blocking overlay owns the video (scanning or
-  // unfiltered title): the 'playing' listener must not restore
-  // opacity, or a reconnect/seek load() would flash the very frames
-  // the overlay exists to hide. Cleared only when a poll shows a
-  // playable (filtered/checked, not scanning) title again.
-  var wasBlocked = false;
+  // True while the blocking overlay owns the video (not yet verified,
+  // control offline, scanning, or unfiltered title): the 'playing'
+  // listener must not restore opacity, or a reconnect/seek load()
+  // would flash the very frames the overlay exists to hide. Starts
+  // true (fail closed: the markup overlay is shown and the video is
+  // opacity:0 inline until the first successful playable poll), and
+  // cleared only when a poll shows a playable (filtered/checked, not
+  // scanning) title again.
+  var wasBlocked = true;
   var seekbar = document.getElementById('seekbar');
   var jumptime = document.getElementById('jumptime');
   var jumpBtn = document.getElementById('jumpbtn');
@@ -434,8 +437,18 @@
   function load() {
     setConnState('connecting');
     v.src = 'hls/index.m3u8?t=' + Date.now();
+    // Fail closed: while blocked, load the stream but never play it
+    // (covers the init load, the stream-'error' reconnect retry, and
+    // seek reloads from act()). A later playable poll clears
+    // wasBlocked and calls load() again, which then plays.
+    if (wasBlocked) { v.style.opacity = '0'; return; }
     v.play().catch(function () { /* tap video if autoplay is refused */ });
   }
+  // Autoplay starts muted (Safari sound-autoplay policy); the first
+  // tap anywhere on the page is a user gesture, so unmute then -- but
+  // never while blocked: a tap during verification/control-offline
+  // must not expose unverified audio from the hidden stream.
+  document.addEventListener('pointerdown', function () { if (!wasBlocked) v.muted = false; }, { passive: true });
   v.addEventListener('playing', function () { setConnState('connected'); if (!wasBlocked) v.style.opacity = ''; refreshState(); if (!userChromeHidden) showChrome(); });
   v.addEventListener('error', function () {
     setConnState('disconnected');
@@ -456,13 +469,29 @@
       }
     } catch (e) { /* not buffered yet */ }
   }
-  // Filtered-only playback gate: a scanning or unfiltered title is
-  // never shown here -- blank the local video and say why; the
-  // Library picker (or the Disney+/Peacock app) is the way onward.
-  // Only ever called from the successful-poll path below (lastState
-  // already set), so the pre-poll placeholder state can never blank
-  // the player. The clock/status line keeps updating underneath --
-  // the overlay is separate and does not fight renderClock.
+  // Shared fail-closed block: show the overlay with text, pause, and
+  // hide the video. Used for a scanning/unfiltered title (via
+  // applyPlaybackBlock from a successful poll) and for control-offline
+  // polls (from the refreshState catch path below).
+  function blockPlayback(text) {
+    wasBlocked = true;
+    blockedOverlay.textContent = text;
+    blockedOverlay.classList.add('show');
+    try { v.pause(); } catch (e) { /* not playing yet */ }
+    v.style.opacity = '0';
+  }
+  // Filtered-only playback gate — fail closed: the player must never
+  // show video until a successful poll proves the title is playable
+  // (filter_status filtered/checked AND not scan_active), so a
+  // scanning or unfiltered title is never shown here -- blank the
+  // local video and say why; the Library picker (or the
+  // Disney+/Peacock app) is the way onward. This is deliberate: the
+  // page starts blocked (wasBlocked=true, overlay shown, video
+  // opacity:0 in the markup) and a failed poll blocks again via
+  // blockPlayback in the catch path, so unverified frames can never
+  // reach the screen. The clock/status line keeps updating
+  // underneath -- the overlay is separate and does not fight
+  // renderClock.
   function applyPlaybackBlock(st) {
     if (!st || !lastState) return;
     var text = '';
@@ -474,11 +503,7 @@
       text = 'Not in the filtered library. Pick a filtered title from the Library, or open the Disney+/Peacock app for unfiltered viewing.';
     }
     if (text) {
-      wasBlocked = true;
-      blockedOverlay.textContent = text;
-      blockedOverlay.classList.add('show');
-      try { v.pause(); } catch (e) { /* not playing yet */ }
-      v.style.opacity = '0';
+      blockPlayback(text);
     } else {
       blockedOverlay.classList.remove('show');
       if (wasBlocked) {
@@ -582,11 +607,19 @@
       if (dr != null && String(dr) !== speedSel.value) { speedSel.value = String(dr); }
       if (lastGuestPaused !== null && st.paused !== lastGuestPaused) {
         if (st.paused) { v.pause(); }
-        else { seekLiveEdge(); v.play().catch(function () {}); }
+        // Fail closed: never start local playback while blocked, even
+        // if the guest just unpaused. A later playable poll unblocks
+        // via applyPlaybackBlock -> load().
+        else if (!wasBlocked) { seekLiveEdge(); v.play().catch(function () {}); }
       }
       lastGuestPaused = st.paused;
     }).catch(function () {
       clockAnchor = null; // renderClock must not overwrite the offline msg
+      // Fail closed: without a successful poll the title cannot be
+      // verified playable, so block playback (the next successful
+      // playable poll unblocks via applyPlaybackBlock -> load()).
+      // Keep the status-line connectivity signal as before.
+      blockPlayback('Control offline — playback blocked until the title can be verified.');
       showMsg('stream ok · control offline');
     }).then(function () { stateInFlight = false; },
             function () { stateInFlight = false; });

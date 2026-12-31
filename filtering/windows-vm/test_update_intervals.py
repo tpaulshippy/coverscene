@@ -18,7 +18,7 @@ _spec.loader.exec_module(ui)
 PEACOCK_UUID = "602fd345-3ad6-33fd-a70d-a0e059b8d38a"
 PEACOCK_PLAYBACK = (
     f"https://www.peacocktv.com/watch/playback/vod/_/{PEACOCK_UUID}")
-DISNEY_UUID = "c2548fd7-95c1-47bd-8cda-b4fe1bfa3803"
+DISNEY_UUID = "33333333-3333-4333-8333-333333333333"
 
 
 class LibraryEntryTest(unittest.TestCase):
@@ -42,7 +42,7 @@ class LibraryEntryTest(unittest.TestCase):
         self.assertEqual(entry["url"], PEACOCK_PLAYBACK)
 
     def test_disney_missing_url_defaults_to_play(self):
-        flt = {"title": "Rivals", "segments": [{}]}
+        flt = {"title": "Some Show", "segments": [{}]}
         entry = ui.library_entry(flt, "disneyplus", DISNEY_UUID)
         self.assertEqual(
             entry["url"],

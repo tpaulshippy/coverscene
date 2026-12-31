@@ -1,0 +1,70 @@
+# Automated CoverScene extension releases.
+#
+# On any push touching the extension (or this workflow), cut a GitHub
+# release tagged filter-v<version> with:
+#   coverscene-<version>.zip  (folder coverscene-<version>/, manifest rewritten to <version>)
+#   coverscene.zip            (same file, stable name — the install page
+#                              links releases/latest/download/coverscene.zip)
+# Version resolution: start from manifest.json's version; while a release
+# tag filter-v<version> already exists, bump the patch component. The repo
+# manifest is never rewritten by the workflow.
+name: Release CoverScene extension
+
+on:
+  push:
+    branches: [filtered-streaming, main]
+    paths:
+      - "filtering/filter-extension/**"
+      - ".github/workflows/release-extension.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-extension
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          base=$(jq -r .version filtering/filter-extension/manifest.json)
+          ver="$base"
+          while gh release view "filter-v$ver" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; do
+            IFS=. read -r major minor patch <<< "$ver"
+            ver="$major.$minor.$((patch + 1))"
+          done
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "Release version: $ver (manifest $base)"
+
+      - name: Build extension zip
+        run: |
+          ver="${{ steps.ver.outputs.version }}"
+          rm -rf "stage/coverscene-$ver"
+          mkdir -p "stage/coverscene-$ver"
+          cp -R filtering/filter-extension/. "stage/coverscene-$ver/"
+          tmp=$(mktemp)
+          jq --arg v "$ver" '.version = $v' "stage/coverscene-$ver/manifest.json" > "$tmp"
+          mv "$tmp" "stage/coverscene-$ver/manifest.json"
+          (cd stage && zip -qr "../coverscene-$ver.zip" "coverscene-$ver")
+          cp "coverscene-$ver.zip" coverscene.zip
+          ls -la coverscene*.zip
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ver="${{ steps.ver.outputs.version }}"
+          gh release create "filter-v$ver" "coverscene-$ver.zip" coverscene.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "CoverScene v$ver" \
+            --target "$GITHUB_SHA" \
+            --notes "Automated CoverScene extension release built from $GITHUB_SHA. Download coverscene.zip (always the latest), unzip, and Load unpacked from chrome://extensions — see https://coverscene.app/install"

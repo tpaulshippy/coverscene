@@ -1,0 +1,50 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "24",
+  "segments": [
+    {
+      "start": 189.0,
+      "end": 210.88,
+      "category": "sex",
+      "level": 2,
+      "action": "blank",
+      "note": "",
+      "source": "syft-manual",
+      "tags": [
+        "nudity"
+      ]
+    },
+    {
+      "start": 219.23,
+      "end": 238.0,
+      "category": "sex",
+      "level": 2,
+      "action": "blank",
+      "note": "",
+      "source": "syft-manual",
+      "tags": [
+        "nudity"
+      ]
+    },
+    {
+      "start": 1197.89,
+      "end": 1212.54,
+      "category": "sex",
+      "level": 2,
+      "action": "blank",
+      "note": "",
+      "source": "syft-manual",
+      "tags": [
+        "nudity"
+      ]
+    }
+  ],
+  "offsets": {},
+  "anchors": [],
+  "season": 1,
+  "episode": 2,
+  "identifiers": {
+    "disneyplus": "e0dc0fb1-cdd5-460b-8ad5-6d93fea16d19"
+  }
+}

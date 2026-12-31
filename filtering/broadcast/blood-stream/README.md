@@ -1,10 +1,9 @@
 # blood-stream — guest display → HLS broadcast, in Blood
 
-A Blood implementation of the tart guest-display broadcast pipeline.
-The Python reference is `filtering/broadcast/stream_capture.py`
-(vncdotool); this package replaces the Python + vncdotool hop with a
-self-contained Blood program and is now what
-`filtering/broadcast/stream.sh` launches.
+A Blood implementation of the tart guest-display broadcast pipeline:
+a self-contained Blood program (no Python/vncdotool hop) that
+`filtering/broadcast/stream.sh` launches. (An earlier Python
+prototype was deleted in the 2026-12-30 cleanup; see git history.)
 
 ## Architecture
 
@@ -16,7 +15,7 @@ tart guest display
             ├─ persistent BGRA framebuffer (rfb.blood blit/convert)
             └─ ffmpeg stdin pipe (std.sys.spawn_stdin / PipeChild)
                  └─ libx264 ultrafast zerolatency → rolling HLS
-                      (index.m3u8 + seg*.ts, 2s segments, list_size 3)
+                      (index.m3u8 + seg*.ts, 2s segments, list_size 8)
                            └─ static http.server (stream.sh)
                                 └─ iPhone Safari <video> (native HLS)
 ```
@@ -26,13 +25,12 @@ full/non-incremental for the first frame, incremental after), uses
 **Raw pixels only**, and sets a 32bpp/depth-24 true-colour
 little-endian pixel format. Rectangles are blitted into a persistent
 framebuffer and the whole frame is converted BGRA→RGB24 and written
-to ffmpeg's stdin (`rawvideo rgb24 -s WxH -r fps`), encoded exactly
-like the Python reference: libx264 ultrafast + zerolatency,
+to ffmpeg's stdin (`rawvideo rgb24 -s WxH -r fps`), encoded with:
+libx264 ultrafast + zerolatency,
 yuv420p/high, GOP = 2·fps with `sc_threshold 0`, 1500k, HLS
-`hls_time 2`, `hls_list_size 3`, `delete_segments+append_list`.
+`hls_time 2`, `hls_list_size 8`, `delete_segments+append_list`.
 When tart stalls a refresh reply (static guest screen), the last
-frame is re-sent at the tick rate — the same keep-last-frame
-behavior as the Python thread.
+frame is re-sent at the tick rate (keep-last-frame behavior).
 
 Tart's experimental VNC server also emits pseudo-encoding rectangles
 (the tart log itself warns: *"It is unclear if we can support clients
@@ -93,24 +91,25 @@ blood build          # -> ./blood_stream
 cleanly after N frames (ffmpeg's stdin is closed so the playlist is
 finalized). Requires `ffmpeg` on PATH.
 
-## Fallback
-
-`filtering/broadcast/stream_capture.py` is retained, unmodified,
-as the Python/vncdotool fallback with the same CLI shape
-(`--vnc-port/--password-file/--hls-dir/--fps/--max-frames`). If the
-Blood toolchain or binary is unavailable, run it directly.
-
 ## Guardrails & limitations
 
 - **Live broadcast only, nothing recorded.** ffmpeg keeps only the
-  last 3 rolling segments (`delete_segments`) and `stream.sh` deletes
+  last 8 rolling segments (`delete_segments`) and `stream.sh` deletes
   the segment buffer on exit. Do not archive segments or playlists.
-- **No audio.** The guest has no sound device yet; the stream is
-  video-only (`-an`), muted by necessity.
+- **Audio (optional).** With the QEMU guest (Intel HDA), guest sound
+  reaches the host via CoreAudio. Set the host default output to the
+  Background Music virtual device (sound keeps playing through the
+  speakers via its pass-through), then pass `--audio-device
+  "Background Music"`: ffmpeg captures it via avfoundation
+  (`none:<name>` — a bare name fails to open) and muxes AAC into the
+  same segments. Without `--audio-device` the stream is video-only
+  (`-an`). Capture needs the Microphone TCC grant for the app running
+  `stream.sh`. The phone player starts muted (autoplay policy) and
+  unmutes on the first tap.
 - **Fixed geometry.** ffmpeg's rawvideo input is sized from ServerInit;
   a guest resolution change aborts the capture (restart the stream).
 - **Secret hygiene.** The VNC password lives only in the tart log and
   this process's memory; it is never logged, echoed, or written to the
   HLS directory.
 - FPS is a full-refresh rate limit (request pacing), not a vsync lock:
-  a slow server or encoder simply drops ticks, like the Python version.
+  a slow server or encoder simply drops ticks.

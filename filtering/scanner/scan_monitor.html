@@ -7,9 +7,11 @@
 <style>
   /* Desktop operator page: dark theme matched to the player's bar
      idiom (#222d surfaces, #555 borders, white text, system-ui).
-     Text and chips only -- there is deliberately no playback media
-     element on this page; scanning happens in the guest browser and
-     filtered playback happens in the player. */
+     There is no live video/stream element on this page: the only
+     image is a still thumbnail of the latest VLM-cleared safe shot,
+     shown in the "Now scanning" block after the VLM round-trip
+     (a delayed view, not a live feed). Scanning happens in the
+     guest browser and filtered playback happens in the player. */
   html, body { margin: 0; background: #101013; color: #fff;
                font: 15px system-ui, sans-serif; }
   .wrap { max-width: 880px; margin: 0 auto; padding: 20px 16px 40px; }
@@ -57,6 +59,15 @@
   #initMsg { min-height: 20px; font-size: 14px; color: #d7d7de;
              line-height: 1.45; }
   #initMsg.err { color: #ff9d97; }
+  /* Operator controls (bottom panel): routine kicks/restarts an
+     operator should not need an agent session for. */
+  .op-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  button.danger { border-color: #ff453a; color: #ff9d97;
+                  background: rgba(255, 69, 58, .12); }
+  button.danger:hover { background: rgba(255, 69, 58, .22); }
+  #opMsg { min-height: 20px; font-size: 14px; color: #d7d7de;
+           line-height: 1.45; margin-top: 12px; }
+  #opMsg.err { color: #ff9d97; }
   .kv { display: flex; gap: 10px; align-items: baseline; padding: 5px 0;
         font-size: 15px; }
   .kv .k { flex: 0 0 128px; color: #b9b9c2; font-size: 13px;
@@ -64,7 +75,7 @@
   .kv .v { min-width: 0; overflow-wrap: anywhere; }
   #scanError { color: #ff9d97; }
   /* "Now scanning" live description: the most prominent text on the
-     page -- this is what the operator watches while a scan runs. */
+     page -- this is what the operator follows while a scan runs. */
   .now-block { background: #16161a; border: 1px solid #555;
                border-left: 4px solid #fc0; border-radius: 12px;
                padding: 14px 16px; margin-bottom: 14px; }
@@ -77,6 +88,79 @@
   .now-meta { margin-top: 8px; color: #b9b9c2; font-size: 13.5px;
               font-variant-numeric: tabular-nums; }
   .now-chips { margin-top: 10px; }
+  /* Scan stage stepper: at-a-glance summary above "Now scanning".
+     State is never colour alone: completed = green dot with a check,
+     current = accent-filled dot with a ring + bold label, skipped =
+     dashed empty dot, upcoming = hollow dot. */
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px;
+             padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0);
+             white-space: nowrap; border: 0; }
+  .stepper-wrap { background: #16161a; border: 1px solid #555;
+                  border-radius: 12px; padding: 12px 10px 10px;
+                  margin-bottom: 14px; }
+  .stepper-title { font-size: 13px; font-weight: 700; letter-spacing: .08em;
+                   text-transform: uppercase; color: #b9b9c2;
+                   margin-bottom: 10px; }
+  .stepper { display: flex; list-style: none; margin: 0; padding: 0; }
+  .stepper.is-error { opacity: .45; }
+  .step { flex: 1 1 0; min-width: 0; position: relative; display: flex;
+          flex-direction: column; align-items: center; gap: 6px;
+          text-align: center; }
+  .step::before { content: ""; position: absolute; top: 11px; left: 0;
+                  right: 0; height: 2px; background: #555; }
+  .step:first-child::before { left: 50%; }
+  .step:last-child::before { right: 50%; }
+  .step-dot { position: relative; z-index: 1; width: 22px; height: 22px;
+              border-radius: 50%; border: 2px solid #555; background: #222d;
+              display: flex; align-items: center; justify-content: center;
+              box-sizing: border-box; color: #101013; font-size: 12px;
+              font-weight: 700; }
+  .step.is-done .step-dot { border-color: #34c759; background: #34c759; }
+  .step.is-done .step-dot::after { content: "✓"; }
+  .step.is-current .step-dot { border-color: #fc0; background: #fc0;
+              box-shadow: 0 0 0 3px rgba(252, 204, 0, .22); }
+  /* Done at phase=done is current + finished: green check, accent ring. */
+  .step.is-current.is-done .step-dot { border-color: #34c759;
+              box-shadow: 0 0 0 3px rgba(252, 204, 0, .35); }
+  .step.is-skipped .step-dot { border-style: dashed; background: transparent; }
+  .step.is-skipped .step-dot::after { content: "–"; color: #b9b9c2; }
+  .step-label { font-size: 12px; font-weight: 600; color: #b9b9c2;
+                line-height: 1.2; }
+  .step.is-done .step-label { color: #d7d7de; }
+  .step.is-current .step-label { color: #fff; font-weight: 700; }
+  .step.is-done::before { background: #34c759; }
+  .step.is-current::before { background: #fc0; }
+  .step.is-current.is-done::before { background: #34c759; }
+  .step.is-skipped + .step.is-done::before { background: #555; }
+  @media (max-width: 400px) { .step-label { font-size: 11px; } }
+  /* Delayed safe-shot still: no live video -- only the latest
+     VLM-cleared safe frame, held in a reserved 16:9 box so the
+     first frame lands without shifting the block. The chip's text
+     ("Safe · delayed view") carries the meaning; its green border
+     is reinforcement only. */
+  .safe-frame { margin: 10px 0 0; }
+  .safe-frame-box { position: relative; width: 100%; max-width: 600px;
+                    margin: 0 auto; aspect-ratio: 16 / 9;
+                    border: 1px solid #555; border-radius: 12px;
+                    overflow: hidden; background: #101013; }
+  .safe-frame-img { position: absolute; inset: 0; width: 100%;
+                    height: 100%; object-fit: cover; display: block; }
+  .safe-frame-placeholder { position: absolute; inset: 0;
+                    display: flex; align-items: center;
+                    justify-content: center; text-align: center;
+                    padding: 16px; color: #b9b9c2; font-size: 14px;
+                    line-height: 1.45; background: #101013;
+                    background-image: repeating-linear-gradient(45deg,
+                      rgba(255,255,255,.025) 0 10px, transparent 10px 20px); }
+  .safe-frame-chip { position: absolute; top: 10px; left: 10px;
+                    padding: 3px 10px; border-radius: 999px;
+                    border: 1px solid #34c759;
+                    background: rgba(16,16,19,.78); color: #fff;
+                    font-size: 12.5px; font-weight: 700;
+                    letter-spacing: .02em; white-space: nowrap; }
+  .safe-frame-meta { max-width: 600px; margin: 8px auto 0;
+                    min-height: 1.4em; color: #b9b9c2;
+                    font-size: 13.5px; font-variant-numeric: tabular-nums; }
   .progress { height: 10px; border-radius: 999px; border: 1px solid #555;
               background: #16161a; overflow: hidden; margin: 10px 0 8px; }
   #posFill { height: 100%; width: 0%; background: #fc0; }
@@ -155,9 +239,10 @@
       <span id="serveModeText">8080 serving: …</span>
       <button id="servePlayerBtn" type="button" title="Switch :8080 to the player page">⇄ Player</button>
     </div>
-    <p class="sub">Operator view for title scans: start a scan, then watch
-      its phase, counts and findings here. Scanning runs in the guest
-      browser; filtered playback belongs to the player page.</p>
+    <p class="sub">Operator view for title scans: this page follows the
+      running scan automatically — its phase, counts and findings update
+      here. Scanning runs in the guest browser; filtered playback
+      belongs to the player page.</p>
   </header>
 
   <section class="panel" aria-labelledby="initHead">
@@ -166,7 +251,7 @@
       <div class="field grow">
         <label for="titleInput">Title</label>
         <input id="titleInput" type="text" autocomplete="off"
-               placeholder="e.g. Rivals">
+               placeholder="e.g. Some Series">
       </div>
       <button id="lookupBtn" type="button">Look up</button>
     </div>
@@ -182,7 +267,7 @@
       <div class="field grow">
         <label for="slugInput">Slug (auto-derived — editable)</label>
         <input id="slugInput" type="text" autocomplete="off"
-               placeholder="rivals-s1e1">
+               placeholder="some-series-s1e1">
       </div>
       <button id="startBtn" class="primary" type="button">Start scan</button>
     </div>
@@ -191,19 +276,30 @@
 
   <section class="panel" aria-labelledby="statusHead">
     <h2 id="statusHead">Status</h2>
+    <div class="stepper-wrap">
+      <div class="stepper-title">Scan stage</div>
+      <ol class="stepper" id="scanStepper" aria-label="Scan stages">
+        <li class="step" data-stage="preflight"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Preflight</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="navigate"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Navigate</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="localize"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Localize</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="refine"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Refine</span><span class="step-note sr-only">upcoming</span></li>
+        <li class="step" data-stage="done"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Done</span><span class="step-note sr-only">upcoming</span></li>
+      </ol>
+    </div>
     <div class="now-block">
       <div class="now-title">Now scanning</div>
+      <figure class="safe-frame">
+        <div class="safe-frame-box">
+          <img id="safeFrameImg" class="safe-frame-img hidden"
+               alt="Latest VLM-cleared safe frame">
+          <div id="safeFramePlaceholder" class="safe-frame-placeholder">Waiting for the first VLM-safe shot…</div>
+          <span id="safeFrameChip" class="safe-frame-chip hidden">Safe · delayed view</span>
+        </div>
+        <figcaption id="safeFrameMeta" class="safe-frame-meta"></figcaption>
+      </figure>
       <div id="nowDesc" class="now-fallback">No VLM description yet — latest frame: — @ —</div>
       <div id="nowMeta" class="now-meta"></div>
       <div id="nowChips" class="chips now-chips"></div>
-    </div>
-    <div class="form-row">
-      <div class="field grow">
-        <label for="watchSlugInput">Watch slug</label>
-        <input id="watchSlugInput" type="text" autocomplete="off"
-               placeholder="Slug to monitor">
-      </div>
-      <button id="watchBtn" type="button">Watch</button>
     </div>
     <div class="kv"><span class="k">Slug</span>
       <span class="v" id="currentSlug">—</span></div>
@@ -248,6 +344,32 @@
     <div id="foundEmpty" class="empty">Nothing flagged yet.</div>
     <div id="foundList"></div>
   </section>
+
+  <section class="panel" aria-labelledby="opHead">
+    <h2 id="opHead">Operator controls</h2>
+    <p class="sub">Restart or kick things without an agent session.
+      Stop and Restart scan act on the monitored slug
+      (<span id="opSlug">—</span>). Seek uses presentation time.
+      Promote applies two-pass-verified cuts live.</p>
+    <div class="op-row">
+      <button id="opRefreshBtn" type="button">Refresh status</button>
+      <button id="opPauseBtn" type="button">Pause player</button>
+      <button id="opPlayBtn" type="button">Resume player</button>
+      <button id="opStopBtn" class="danger" type="button" disabled>Stop scan</button>
+      <button id="opRestartScanBtn" class="danger" type="button" disabled>Restart scan</button>
+      <button id="opPromoteBtn" class="danger" type="button" disabled title="Applies two-pass-verified cuts (localize confirmed, refine corroborated) to the player live. Unverified spans are excluded.">Promote verified intervals</button>
+      <button id="opRestartControlBtn" class="danger" type="button">Restart control server</button>
+    </div>
+    <div class="form-row" style="margin-bottom:0">
+      <div class="field grow">
+        <label for="opSeekInput">Seek (presentation time)</label>
+        <input id="opSeekInput" type="text" autocomplete="off"
+               placeholder="Seek to mm:ss or seconds">
+      </div>
+      <button id="opSeekBtn" type="button">Go</button>
+    </div>
+    <div id="opMsg" aria-live="polite"></div>
+  </section>
 </main>
 <script>
   var CONTROL = 'http://' + location.hostname + ':8081';
@@ -257,10 +379,9 @@
   var lookupBtn = document.getElementById('lookupBtn');
   var startBtn = document.getElementById('startBtn');
   var initMsg = document.getElementById('initMsg');
-  var watchSlugInput = document.getElementById('watchSlugInput');
-  var watchBtn = document.getElementById('watchBtn');
   var currentSlugEl = document.getElementById('currentSlug');
   var scanPhaseEl = document.getElementById('scanPhase');
+  var stepperEl = document.getElementById('scanStepper');
   var scanErrorRow = document.getElementById('scanErrorRow');
   var scanErrorEl = document.getElementById('scanError');
   var posTitleEl = document.getElementById('posTitle');
@@ -284,10 +405,45 @@
   var nowDescEl = document.getElementById('nowDesc');
   var nowMetaEl = document.getElementById('nowMeta');
   var nowChipsEl = document.getElementById('nowChips');
+  var safeFrameImgEl = document.getElementById('safeFrameImg');
+  var safeFramePlaceholderEl = document.getElementById('safeFramePlaceholder');
+  var safeFrameChipEl = document.getElementById('safeFrameChip');
+  var safeFrameMetaEl = document.getElementById('safeFrameMeta');
+  var opMsgEl = document.getElementById('opMsg');
+  var opSlugEl = document.getElementById('opSlug');
+  var opRefreshBtn = document.getElementById('opRefreshBtn');
+  var opPauseBtn = document.getElementById('opPauseBtn');
+  var opPlayBtn = document.getElementById('opPlayBtn');
+  var opStopBtn = document.getElementById('opStopBtn');
+  var opRestartScanBtn = document.getElementById('opRestartScanBtn');
+  var opPromoteBtn = document.getElementById('opPromoteBtn');
+  var opRestartControlBtn = document.getElementById('opRestartControlBtn');
+  var opSeekInput = document.getElementById('opSeekInput');
+  var opSeekBtn = document.getElementById('opSeekBtn');
 
   var catalogueEpisodes = [];
   var scanInFlight = false;
+  var activeInFlight = false;
   var stateInFlight = false;
+  // Delayed safe-shot still: identity of the frame currently shown
+  // (anti-flicker across 2s polls) and the slug the last poll was
+  // for (a slug change clears the previous slug's frame).
+  var shownFrameKey = '';
+  var lastSeenSlug = null;
+  // Sticky displayed duration: pres_max is only present on some
+  // polls (Disney+ remounts the player chrome), so without this the
+  // duration flips between the real value and --:--. Keyed by the
+  // monitored slug + cleaned title it was seen under, so a new
+  // episode/scan never inherits the previous one's duration.
+  var stickyDur = null;
+  var stickyKey = null;
+  // Presentation-offset anchor for display-only timestamp conversion:
+  // scan payloads carry chunk-local at_t values (Disney+ resets t per
+  // chunk), while /state abs_t is episode presentation time. The
+  // latest finite (abs_t - t) pair lets the "Now scanning" meta lines
+  // show episode time; payloads themselves stay chunk-local raw truth.
+  var lastAbsOffset = null;
+  var lastOffsetT = null;
 
   function querySlug() {
     var m = location.search.match(/[?&]slug=([^&]*)/);
@@ -295,13 +451,49 @@
     try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); }
     catch (e) { return m[1]; }
   }
-  // Slug being monitored: an explicit Watch/start choice first, then
-  // the ?slug= page parameter, then whatever is in the slug input.
-  var watchedSlug = querySlug();
-  function currentSlug() {
-    return watchedSlug || slugInput.value.trim() || '';
+  // Persisted monitored slug: setMonitoredSlug() stores it so a page
+  // reload resumes the last watched scan directly, even when
+  // /scan-active has nothing fresh to offer (e.g. a long refine
+  // traverse writing no state). Storage access can throw in some
+  // contexts -- fall back to memory-only (the monitoredSlug var).
+  function storedSlug() {
+    try { return String(localStorage.getItem('syftMonitorSlug') || '').trim(); }
+    catch (e) { return ''; }
   }
-  if (watchedSlug) watchSlugInput.value = watchedSlug;
+  function storeSlug(slug) {
+    try {
+      if (slug) localStorage.setItem('syftMonitorSlug', slug);
+      else localStorage.removeItem('syftMonitorSlug');
+    } catch (e) { /* memory-only: monitoredSlug var still holds it */ }
+  }
+  // Slug being monitored: the ?slug= page parameter on load (wins),
+  // else the slug persisted in localStorage on a previous visit, or
+  // a scan started/found automatically while this page is open. The
+  // start-form slug input is deliberately not a source here — it
+  // only names a scan being started.
+  var monitoredSlug = querySlug() || storedSlug();
+  storeSlug(monitoredSlug);
+  function currentSlug() {
+    return monitoredSlug || '';
+  }
+  function setMonitoredSlug(slug) {
+    slug = slug ? String(slug).trim() : '';
+    var changed = slug !== monitoredSlug;
+    monitoredSlug = slug;
+    storeSlug(slug);
+    if (changed) {
+      clearSafeFrame();
+      // The presentation-offset anchor belongs to the previous
+      // asset: carrying it over would shift this scan's displayed
+      // times by the old episode's offset until a fresh /state
+      // pair arrives.
+      lastAbsOffset = null;
+      lastOffsetT = null;
+      lastSeenSlug = slug;
+    }
+    currentSlugEl.textContent = slug || '—';
+    updateOpControls();
+  }
 
   function setControlStatus(online) {
     controlStatusEl.textContent = online
@@ -462,12 +654,6 @@
     var ep = catalogueEpisodes[Number(episodeSelect.value)];
     return ep || null;
   }
-  function watchSlug(slug) {
-    watchedSlug = slug;
-    if (slug) watchSlugInput.value = slug;
-    currentSlugEl.textContent = slug || '—';
-    pollScanState();
-  }
   function doStartScan() {
     var slug = slugInput.value.trim();
     var title = titleInput.value.trim();
@@ -489,13 +675,15 @@
         if (r.status === 202) {
           setInitMsg('Scan started for slug “' + slug + '” (202). Monitoring it below.', false);
           setControlStatus(true);
-          watchSlug(slug);
+          setMonitoredSlug(slug);
+          pollScanState();
           return null;
         }
         if (r.status === 409) {
           setInitMsg('Already scanning slug “' + slug + '” (409) — monitoring it below.', false);
           setControlStatus(true);
-          watchSlug(slug);
+          setMonitoredSlug(slug);
+          pollScanState();
           return null;
         }
         return responseErrorText(r).then(function (t) {
@@ -511,18 +699,6 @@
   startBtn.addEventListener('click', doStartScan);
   titleInput.addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') doLookup();
-  });
-  watchBtn.addEventListener('click', function () {
-    var slug = watchSlugInput.value.trim();
-    if (!slug) {
-      scanPhaseEl.textContent = 'Enter a slug to watch.';
-      watchSlugInput.focus();
-      return;
-    }
-    watchSlug(slug);
-  });
-  watchSlugInput.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter') watchBtn.click();
   });
   // Manual switch back to the player on :8080: record the override,
   // then reload (which lands on the player when this page was served
@@ -549,11 +725,48 @@
     } else {
       posCatalogueEl.textContent = '—';
     }
-    var pos, dur;
-    if (st.episode && st.abs_t != null && st.runtime_s) {
-      pos = st.abs_t; dur = st.runtime_s;
+    // Displayed clock prefers episode/presentation time over
+    // chunk-local time: abs_t (true episode position; frozen during
+    // genuine ad pods), then the player slider pres_now (stepwise,
+    // may lag), then chunk-local t as last resort. Duration prefers
+    // catalogue runtime_s, then slider pres_max, then chunk-local
+    // dur. Explicit Number checks (firstNumber's style, but skipping
+    // non-finite / non-positive candidates instead of stopping at
+    // the first present key) so a 0 runtime cannot shadow pres_max.
+    // All absent -> the sticky duration last seen for this
+    // slug+title (pres_max flickers as Disney+ remounts the player
+    // chrome), else null -> fmtClock renders "--:--".
+    var pos = null, dur = null;
+    var posKeys = ['abs_t', 'pres_now', 't'];
+    for (var pi = 0; pi < posKeys.length; pi++) {
+      var pv = st[posKeys[pi]];
+      if (pv !== undefined && pv !== null && pv !== '') {
+        var pn = Number(pv);
+        if (isFinite(pn)) { pos = pn; break; }
+      }
+    }
+    // Anchor for presentClock(): record the presentation offset
+    // whenever both clocks are present in this sample.
+    if (st.abs_t !== undefined && st.abs_t !== null && st.abs_t !== '' &&
+        st.t !== undefined && st.t !== null && st.t !== '' &&
+        isFinite(Number(st.abs_t)) && isFinite(Number(st.t))) {
+      lastAbsOffset = Number(st.abs_t) - Number(st.t);
+      lastOffsetT = Number(st.t);
+    }
+    var durKeys = ['runtime_s', 'pres_max', 'dur'];
+    for (var di = 0; di < durKeys.length; di++) {
+      var dv = st[durKeys[di]];
+      if (dv !== undefined && dv !== null && dv !== '') {
+        var dn = Number(dv);
+        if (isFinite(dn) && dn > 0) { dur = dn; break; }
+      }
+    }
+    var durKey = currentSlug() + '|' + cleaned;
+    if (stickyKey !== durKey) { stickyDur = null; stickyKey = durKey; }
+    if (dur !== null) {
+      stickyDur = dur;
     } else {
-      pos = st.t; dur = st.dur;
+      dur = stickyDur;
     }
     posTimesEl.textContent = fmtClock(pos) + ' / ' + fmtClock(dur);
     var pct = (isFinite(pos) && isFinite(dur) && dur > 0)
@@ -720,7 +933,9 @@
   }
   // "Now scanning": the sticky latest VLM description (current.
   // description) is the headline; before the first VLM run, fall back
-  // to the latest frame's top hit + classifier score.
+  // to the latest frame's top hit + classifier score. Above the text
+  // sits the delayed safe-shot still (current.frame, published only
+  // after a VLM safe verdict).
   function displayScalar(v) {
     if (v === undefined || v === null || v === '') return '';
     if (typeof v === 'object') {
@@ -754,7 +969,72 @@
     function pad(x) { return (x < 10 ? '0' : '') + x; }
     return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
   }
+  // Present a chunk-local payload timestamp (at_t from live_sample
+  // records) as episode presentation time for display only -- the
+  // payload value itself stays chunk-local. Conversion applies only
+  // when the timestamp plausibly belongs to the current chunk: an
+  // offset anchor exists and chunkT is no more than 60s ahead of the
+  // anchor's chunk-local t. A sticky description carried over from
+  // the previous chunk has at_t near that chunk's end, far ahead of
+  // the new chunk's small anchor t, so it stays raw rather than
+  // overshooting by a whole chunk; a same-chunk older description
+  // (chunkT behind the anchor) converts normally.
+  function presentClock(chunkT) {
+    if (chunkT === undefined || chunkT === null || chunkT === '') {
+      return fmtClock(chunkT);
+    }
+    var t = Number(chunkT);
+    if (lastAbsOffset !== null && isFinite(t) && t <= lastOffsetT + 60) {
+      return fmtClock(t + lastAbsOffset);
+    }
+    return fmtClock(chunkT);
+  }
+  // Delayed safe-shot still: current.frame is published only after a
+  // VLM clean verdict, so its presence means the shot is confirmed
+  // safe. It is sticky -- a later payload without a frame (e.g. the
+  // final done state) must not blank it; it clears only on the reset
+  // paths (resetNowScanning / slug change / 404 clear).
+  function clearSafeFrame() {
+    shownFrameKey = '';
+    safeFrameImgEl.removeAttribute('src');
+    safeFrameImgEl.alt = 'Latest VLM-cleared safe frame';
+    safeFrameImgEl.classList.add('hidden');
+    safeFramePlaceholderEl.classList.remove('hidden');
+    safeFrameChipEl.classList.add('hidden');
+    safeFrameMetaEl.textContent = '';
+  }
+  function renderSafeFrame(cur) {
+    var frame = (cur && cur.frame && typeof cur.frame === 'object')
+      ? cur.frame : null;
+    if (!frame || frame.verdict !== 'safe') return;
+    var uri = frame.data_uri;
+    if (typeof uri !== 'string' ||
+        uri.indexOf('data:image/jpeg;base64,') !== 0) return;
+    // The caption converts at_t via presentClock(), so the offset
+    // anchor is part of the cache key: a frame first rendered
+    // before any /state offset existed must re-render (caption
+    // only) once the anchor arrives, instead of keeping its
+    // chunk-local timestamp forever.
+    var key = String(frame.at_t) + '|' + String(frame.updated_at) +
+      '|' + uri + '|' + String(lastAbsOffset) + '|' + String(lastOffsetT);
+    if (key === shownFrameKey) return;
+    shownFrameKey = key;
+    // Caption-only re-renders (anchor changed, same frame) must not
+    // reassign the identical src and flicker the still.
+    if (safeFrameImgEl.getAttribute('src') !== uri) {
+      safeFrameImgEl.src = uri;
+    }
+    safeFrameImgEl.alt = 'Latest VLM-cleared safe frame (shot @ ' +
+      presentClock(frame.at_t) + ')';
+    safeFrameImgEl.classList.remove('hidden');
+    safeFramePlaceholderEl.classList.add('hidden');
+    safeFrameChipEl.classList.remove('hidden');
+    safeFrameMetaEl.textContent = 'shot @ ' + presentClock(frame.at_t) +
+      ' · VLM updated ' + formatHMS(frame.updated_at);
+  }
   function resetNowScanning() {
+    renderStepper(null);
+    clearSafeFrame();
     nowDescEl.textContent = 'No VLM description yet — latest frame: — @ —';
     nowDescEl.className = 'now-fallback';
     nowMetaEl.textContent = '';
@@ -768,12 +1048,13 @@
     var descText = descObj
       ? firstValue(descObj, ['text', 'description'])
       : (cur && typeof cur.description === 'string' ? cur.description : undefined);
+    renderSafeFrame(cur);
     nowChipsEl.textContent = '';
     if (descText !== undefined && descText !== null && String(descText) !== '') {
       nowDescEl.textContent = String(descText);
       nowDescEl.className = 'now-live';
       nowMetaEl.textContent = 'described frame at ' +
-        fmtClock(firstNumber(descObj, ['at_t', 'at', 't'])) +
+        presentClock(firstNumber(descObj, ['at_t', 'at', 't'])) +
         ' · updated ' + formatHMS(firstValue(descObj, ['updated_at', 'updatedAt']));
       var cats = descObj ? descObj.categories : null;
       if (cats && typeof cats === 'object') {
@@ -812,9 +1093,59 @@
     renderFlagged([], false);
     resetNowScanning();
   }
+  // Stage stepper summary of the raw phase (the Phase kv row below
+  // still shows the raw string). Mapping: stages before the current
+  // phase are completed, the phase itself is current (aria-current),
+  // later stages are upcoming. Two honest exceptions:
+  // - error: no current stage and no invented progress -- the whole
+  //   stepper dims and the Error row carries the message.
+  // - done: Refine is shown neutral/skipped, NOT completed, because
+  //   scan-state carries no refine-ran signal (refine may have run
+  //   or been skipped via AUTO_REFINE=0); claiming completion would
+  //   be false when it was skipped. Done itself is current+finished.
+  // Unknown/missing phase: every stage upcoming, no current.
+  function renderStepper(phase) {
+    if (!stepperEl) return;
+    var p = (phase === undefined || phase === null)
+      ? '' : String(phase).trim().toLowerCase();
+    var order = ['preflight', 'navigate', 'localize', 'refine', 'done'];
+    var idx = order.indexOf(p);
+    stepperEl.classList.toggle('is-error', p === 'error');
+    for (var i = 0; i < stepperEl.children.length; i++) {
+      var li = stepperEl.children[i];
+      var stage = li.getAttribute('data-stage');
+      var si = order.indexOf(stage);
+      var noteEl = li.querySelector('.step-note');
+      li.classList.remove('is-done');
+      li.classList.remove('is-current');
+      li.classList.remove('is-skipped');
+      li.removeAttribute('aria-current');
+      var note = 'upcoming';
+      if (p !== 'error' && idx >= 0 && si >= 0) {
+        if (p === 'done' && stage === 'refine') {
+          li.classList.add('is-skipped');
+          note = 'not reported, may have been skipped';
+        } else if (si < idx) {
+          li.classList.add('is-done');
+          note = 'completed';
+        } else if (si === idx) {
+          li.classList.add('is-current');
+          li.setAttribute('aria-current', 'step');
+          if (p === 'done') {
+            li.classList.add('is-done');
+            note = 'completed';
+          } else {
+            note = 'current stage';
+          }
+        }
+      }
+      if (noteEl) noteEl.textContent = note;
+    }
+  }
   function renderScanState(data) {
     var phase = firstValue(data, ['phase', 'status', 'state']);
     scanPhaseEl.textContent = phase !== undefined ? String(phase) : '—';
+    renderStepper(phase);
     var err = firstValue(data, ['error']);
     if (err !== undefined && err !== null && err !== '') {
       scanErrorEl.textContent = typeof err === 'string'
@@ -834,18 +1165,59 @@
       renderFlagged(data.found || data.findings || [], true);
     }
   }
+  // Auto-discovery: while nothing is being monitored, ask the control
+  // server for the newest running scan and follow it if there is one.
+  // Once a slug is monitored this never runs (see pollScanState), so a
+  // finished scan stays on screen rather than switching mid-view.
+  function pollActiveScan() {
+    if (activeInFlight || scanInFlight) return;
+    activeInFlight = true;
+    fetch(CONTROL + '/scan-active')
+      .then(function (r) {
+        if (!r.ok) throw new Error('scan-active ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data || data.ok === false) throw new Error('control offline');
+        var slug = (typeof data.slug === 'string') ? data.slug.trim() : '';
+        // Clear the flag before polling the discovered slug, so the
+        // recursive pollScanState() is not blocked by our own guard.
+        activeInFlight = false;
+        setControlStatus(true);
+        // !currentSlug(): a scan started (or a deep link) while this
+        // fetch was in flight wins over the discovered slug — but
+        // still poll it now, since its own poll was blocked by our
+        // in-flight guard.
+        if (slug) {
+          if (!currentSlug()) setMonitoredSlug(slug);
+          pollScanState();
+        }
+        // No active slug: pollScanState's no-slug branch has already
+        // shown the "no scan running" text and reset "Now scanning".
+      })
+      .catch(function () { setControlStatus(false); })
+      .then(function () { activeInFlight = false; },
+            function () { activeInFlight = false; });
+  }
   function pollScanState() {
-    if (scanInFlight) return;
     var slug = currentSlug();
+    if (slug !== lastSeenSlug) { renderStepper(null); clearSafeFrame(); lastSeenSlug = slug; }
     currentSlugEl.textContent = slug || '—';
+    updateOpControls();
+    if (scanInFlight || activeInFlight) return;
     if (!slug) {
-      scanPhaseEl.textContent = 'No slug yet — look up a title, start a scan, or Watch a slug.';
+      scanPhaseEl.textContent = 'No scan running — start one above and it will appear here automatically.';
       resetNowScanning();
+      pollActiveScan();
       return;
     }
     scanInFlight = true;
     fetch(CONTROL + '/scan-state?slug=' + encodeURIComponent(slug))
       .then(function (r) {
+        // Guard before ALL status handling (incl. the 404 branch):
+        // a delayed response for the previous slug must not clear
+        // the display after the operator switches slugs.
+        if (currentSlug() !== slug) return null;
         if (r.status === 404) {
           scanPhaseEl.textContent = 'No scan running for this slug yet.';
           scanErrorEl.textContent = '';
@@ -859,15 +1231,215 @@
       })
       .then(function (data) {
         if (!data) return;
+        if (currentSlug() !== slug) return;
         renderScanState(data);
         setControlStatus(true);
       })
-      .catch(function () { setControlStatus(false); })
+      .catch(function () {
+        if (currentSlug() !== slug) return;
+        setControlStatus(false);
+      })
       .then(function () { scanInFlight = false; },
             function () { scanInFlight = false; });
   }
 
+  // ---- Operator controls (bottom panel) -------------------------------
+  // Routine kicks/restarts that used to need an agent session. All
+  // actions POST to the control server (same origin pattern as the
+  // polls) and report into the shared #opMsg line.
+  function opStamp() { return formatHMS(Date.now()); }
+  function setOpMsg(text, isError) {
+    opMsgEl.textContent = text || '';
+    opMsgEl.className = isError ? 'err' : '';
+  }
+  // Promote runs server-side for ~10-30s; while in flight the button
+  // stays disabled even though updateOpControls() re-runs each poll.
+  var promoteInFlight = false;
+  function updateOpControls() {
+    var slug = currentSlug();
+    opStopBtn.disabled = !slug;
+    opRestartScanBtn.disabled = !slug;
+    opPromoteBtn.disabled = !slug || promoteInFlight;
+    opSlugEl.textContent = slug || '—';
+  }
+  function opPost(path) {
+    return fetch(CONTROL + path, { method: 'POST' }).then(function (r) {
+      var status = r.status;
+      return r.text().then(function (t) {
+        var data = null;
+        try { data = JSON.parse(t); } catch (e) { data = null; }
+        return { ok: r.ok, status: status, data: data, text: t };
+      });
+    });
+  }
+  function opErrText(res) {
+    if (res.data && (res.data.error || res.data.detail || res.data.message)) {
+      return ': ' + (res.data.error || res.data.detail || res.data.message);
+    }
+    var t = String(res.text || '').trim();
+    return t ? ': ' + t : '';
+  }
+  function opUnreachable() {
+    setOpMsg('Control unreachable — is it running?', true);
+  }
+  opRefreshBtn.addEventListener('click', function () {
+    pollScanState();
+    pollState();
+    setOpMsg('Refreshed ' + opStamp());
+  });
+  function doPausePlay(path, pendingLabel, doneLabel, failLabel) {
+    setOpMsg(pendingLabel);
+    opPost(path).then(function (res) {
+      if (res.ok) {
+        setOpMsg(doneLabel + ' · ' + opStamp());
+        pollState();
+      } else {
+        setOpMsg(failLabel + ' failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  }
+  opPauseBtn.addEventListener('click', function () {
+    doPausePlay('/pause', 'Pausing player…', 'Player paused', 'Pause player');
+  });
+  opPlayBtn.addEventListener('click', function () {
+    doPausePlay('/play', 'Resuming player…', 'Player resumed', 'Resume player');
+  });
+  // Seek target: plain integer = presentation seconds; mm:ss or
+  // h:mm:ss converted. Anything else is invalid (no request sent).
+  function parseSeekSecs(text) {
+    var s = String(text || '').trim();
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    var parts = s.split(':');
+    var nums = [];
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      if (!/^\d+$/.test(parts[i])) return null;
+      nums.push(parseInt(parts[i], 10));
+    }
+    if (parts.length === 2) {
+      if (nums[1] >= 60) return null;
+      return nums[0] * 60 + nums[1];
+    }
+    if (parts.length === 3) {
+      if (nums[1] >= 60 || nums[2] >= 60) return null;
+      return nums[0] * 3600 + nums[1] * 60 + nums[2];
+    }
+    return null;
+  }
+  function doSeek() {
+    var secs = parseSeekSecs(opSeekInput.value);
+    if (secs === null) {
+      setOpMsg('Seek needs seconds or mm:ss (presentation time) — e.g. 1253 or 20:53.', true);
+      return;
+    }
+    setOpMsg('Seeking to ' + fmtClock(secs) + '…');
+    opPost('/seek?pres=' + secs).then(function (res) {
+      if (res.ok) {
+        setOpMsg('Seeked to ' + fmtClock(secs) + ' · ' + opStamp());
+        pollState();
+      } else {
+        setOpMsg('Seek failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  }
+  opSeekBtn.addEventListener('click', doSeek);
+  opSeekInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') doSeek();
+  });
+  opStopBtn.addEventListener('click', function () {
+    var slug = currentSlug();
+    if (!slug) return;
+    if (!confirm('Stop the running scan for slug ' + slug + '?')) return;
+    setOpMsg('Stopping scan ' + slug + '…');
+    opPost('/scan-stop?slug=' + encodeURIComponent(slug)).then(function (res) {
+      if (res.ok) {
+        var n = (res.data && Array.isArray(res.data.stopped)) ? res.data.stopped.length : 0;
+        setOpMsg('Stopped scan ' + slug +
+          (n ? ' — stopped ' + n + (n === 1 ? ' process' : ' processes') : '') +
+          ' · ' + opStamp());
+        pollScanState();
+      } else {
+        setOpMsg('Stop scan failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  });
+  opRestartScanBtn.addEventListener('click', function () {
+    var slug = currentSlug();
+    if (!slug) return;
+    if (!confirm('Restart scan ' + slug + '? It relaunches the scan from the episode start. Previously recorded frames are kept (records append); current sampler progress is lost.')) return;
+    setOpMsg('Restarting scan ' + slug + '…');
+    opPost('/scan-restart?slug=' + encodeURIComponent(slug)).then(function (res) {
+      if (res.ok) {
+        setOpMsg('Restarting scan ' + slug + '…');
+        pollScanState();
+      } else {
+        setOpMsg('Restart scan failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(opUnreachable);
+  });
+  // Promote: build the filter from two-pass-verified intervals and
+  // apply it to the player live via the control server. Segment
+  // start/end in the response are presentation seconds, so they are
+  // formatted with fmtClock directly (no chunk conversion).
+  function promoteRanges(segs) {
+    var out = [];
+    var n = Math.min(segs.length, 4);
+    for (var i = 0; i < n; i++) {
+      var seg = segs[i];
+      if (seg && typeof seg === 'object') {
+        out.push(fmtClock(seg.start) + '–' + fmtClock(seg.end));
+      }
+    }
+    var extra = segs.length - out.length;
+    return out.join(', ') + (extra > 0 ? '… (+' + extra + ' more)' : '');
+  }
+  opPromoteBtn.addEventListener('click', function () {
+    var slug = currentSlug();
+    if (!slug || promoteInFlight) return;
+    if (!confirm('Promote two-pass-verified intervals for slug ' + slug + '? This applies blackouts to the player immediately (no commit needed). Unverified spans are excluded.')) return;
+    promoteInFlight = true;
+    opPromoteBtn.disabled = true;
+    setOpMsg('Promoting ' + slug + '… (takes ~30s)');
+    opPost('/promote?slug=' + encodeURIComponent(slug)).then(function (res) {
+      promoteInFlight = false;
+      updateOpControls();
+      if (res.ok) {
+        var data = res.data || {};
+        var segs = Array.isArray(data.segments) ? data.segments : [];
+        var cuts = isFinite(Number(data.cuts)) && data.cuts !== undefined && data.cuts !== null
+          ? Number(data.cuts) : segs.length;
+        var ranges = promoteRanges(segs);
+        setOpMsg('Promoted ' + cuts + (cuts === 1 ? ' cut' : ' cuts') +
+          ' for slug ' + slug +
+          (ranges ? ': ' + ranges : '') +
+          (data.pushed ? ' · pushed to player' : (data.pushed === false ? ' · not pushed to player' : '')) +
+          (data.registry ? ' · registered' : ''));
+        pollState();
+      } else {
+        setOpMsg('Promote failed (' + res.status + ')' + opErrText(res), true);
+      }
+    }).catch(function () {
+      promoteInFlight = false;
+      updateOpControls();
+      opUnreachable();
+    });
+  });
+  opRestartControlBtn.addEventListener('click', function () {
+    if (!confirm('Restart the control server? This page will briefly show offline, then reconnect.')) return;
+    setOpMsg('Control restarting… page will reconnect');
+    opPost('/control-restart').then(function (res) {
+      if (!res.ok) {
+        setOpMsg('Control restart failed (' + res.status + ')' + opErrText(res), true);
+      }
+      // ok: message already says restarting; polls resume on their own.
+    }).catch(function () {
+      // Expected: the server goes away mid-request. Not an error.
+      setOpMsg('Control restarting… page will reconnect');
+    });
+  });
+
   currentSlugEl.textContent = currentSlug() || '—';
+  updateOpControls();
   pollScanState();
   pollState();
   setInterval(pollScanState, 2000);

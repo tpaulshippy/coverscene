@@ -177,6 +177,34 @@ class CategoryReviewTest(unittest.TestCase):
         )
         self.assertEqual(detailed(r), ("rejected", None, None))
 
+    def test_suspect_classifier_clean_vlm_rejected_not_review(self):
+        # Regression (live run "24"): NudeNet suspect (MALE_GENITALIA /
+        # BUTTOCKS false positives on clothed people) + VLM all-zero
+        # categories at confidence 3 used to fall through to the scalar
+        # tier and land in review as verifier_missing, because category
+        # records carry no legacy scalar verifier score.
+        clean = {cat: 0 for cat in DEFAULT_BARS}
+        for classifier in (0.08, 0.44, 0.9):
+            with self.subTest(classifier=classifier):
+                r = cat_rec(classifier=classifier, categories=clean)
+                self.assertEqual(detailed(r), ("rejected", None, None))
+        # Low-but-nonzero confidence is still the model's best read.
+        r = cat_rec(classifier=0.44, categories=clean, confidence=1)
+        self.assertEqual(detailed(r), ("rejected", None, None))
+        # And a clean suspect frame produces no review interval at all.
+        out = rules.build_intervals(
+            [cat_rec(t=10.0, classifier=0.44, categories=clean)], ASSET)
+        self.assertEqual(out["intervals"], [])
+        self.assertEqual(out["review"], [])
+
+    def test_clean_vlm_missing_confidence_keeps_scalar_fallthrough(self):
+        # No confidence anywhere -> no "model could tell" signal -> the
+        # scalar tier still decides (here: verifier_missing review).
+        clean = {cat: 0 for cat in DEFAULT_BARS}
+        r = cat_rec(classifier=0.44, categories=clean, confidence=None)
+        self.assertEqual(
+            detailed(r), ("review", "verifier_missing", None))
+
     def test_confidence_zero_review_even_at_severity_3(self):
         r = cat_rec(categories={"nudity": 3}, confidence=0)
         self.assertEqual(
@@ -566,6 +594,119 @@ class ShouldVlmTest(unittest.TestCase):
                     expected,
                 )
 
+    def test_safety_trigger(self):
+        ls = _load_live_sample(self)
+        cases = [
+            # (score, diff, shot_diff, vlm_on, audit_hit, safety, expected)
+            (0.0, 0.0, 12.0, "suspect", False, 0.9, True),
+            (0.0, 0.0, 12.0, "suspect", False, 0.5, True),   # boundary
+            (0.0, 0.0, 12.0, "suspect", False, 0.49, False),
+            (0.0, 0.0, 12.0, "shot", False, 0.9, True),
+            (0.0, 0.0, 12.0, "suspect", False, None, False),
+            (0.0, 0.0, 12.0, "suspect", False, float("nan"), False),
+            (0.0, 0.0, 12.0, "suspect", False, float("inf"), False),
+            (0.0, 0.0, 12.0, "off", False, 0.9, False),
+            (0.0, 0.0, 12.0, "always", False, 0.0, True),
+        ]
+        for score, diff, shot_diff, on, audit, safety, expected in cases:
+            with self.subTest(score=score, on=on, safety=safety):
+                self.assertIs(
+                    ls.should_vlm(score, diff, shot_diff, on, audit,
+                                  safety_score=safety),
+                    expected,
+                )
+        # A custom safety threshold is honoured.
+        self.assertTrue(
+            ls.should_vlm(0.0, 0.0, 12.0, "suspect", False,
+                          safety_score=0.3, safety_threshold=0.3))
+        self.assertFalse(
+            ls.should_vlm(0.0, 0.0, 12.0, "suspect", False,
+                          safety_score=0.29, safety_threshold=0.3))
+
+    def test_normalize_safety_result_and_max(self):
+        ls = _load_live_sample(self)
+        plain = {"NSFW": 0.7, "NSFL": 0.1, "SFW": 0.2}
+        # Plain scores dict.
+        self.assertEqual(ls.normalize_safety_result(plain), (plain, None))
+        self.assertEqual(ls.safety_max_score(plain), 0.7)
+        # Classify-shaped (nested) result, rounded to 4dp.
+        nested = {"scores": {"NSFW": 0.123456, "NSFL": 0.0, "SFW": 0.876544},
+                  "error": None}
+        scores, error = ls.normalize_safety_result(nested)
+        self.assertEqual(
+            scores, {"NSFW": 0.1235, "NSFL": 0.0, "SFW": 0.8765})
+        self.assertIsNone(error)
+        self.assertEqual(ls.safety_max_score(scores), 0.1235)
+        # None.
+        self.assertEqual(ls.normalize_safety_result(None), (None, None))
+        self.assertIsNone(ls.safety_max_score(None))
+        # Classify-shaped error propagates.
+        self.assertEqual(
+            ls.normalize_safety_result({"scores": None, "error": "boom"}),
+            (None, "boom"),
+        )
+        # Invalid / missing values.
+        for bad in (
+            {"NSFW": "high", "NSFL": 0.1, "SFW": 0.2},
+            {"NSFW": 0.7, "NSFL": 0.1},                      # missing SFW
+            {"NSFW": float("nan"), "NSFL": 0.1, "SFW": 0.2},
+            {"NSFW": float("inf"), "NSFL": 0.1, "SFW": 0.2},
+            {"NSFW": True, "NSFL": 0.1, "SFW": 0.2},
+            {},
+            "nope",
+        ):
+            with self.subTest(bad=bad):
+                scores, error = ls.normalize_safety_result(bad)
+                self.assertIsNone(scores)
+                self.assertIsInstance(error, str)
+                self.assertTrue(error)
+        self.assertIsNone(ls.safety_max_score({}))
+        self.assertIsNone(
+            ls.safety_max_score({"NSFW": "x", "NSFL": 0.1, "SFW": 0.2}))
+        self.assertIsNone(
+            ls.safety_max_score({"NSFW": float("nan"), "NSFL": 0.1}))
+
+    def test_make_record_safety_shapes(self):
+        ls = _load_live_sample(self)
+        state = {"t": 10.0, "dur": 100.0}
+        result = {"score": 0.42, "hits": [{"label": "FACE"}]}
+        # Classify-shaped valid safety result.
+        record = ls._make_record(
+            state, 10.0, result, 1.0, None, False, "play",
+            safety={"scores": {"NSFW": 0.7, "NSFL": 0.1, "SFW": 0.2},
+                    "error": None},
+        )
+        self.assertEqual(
+            record["safety"], {"NSFW": 0.7, "NSFL": 0.1, "SFW": 0.2})
+        self.assertIsNone(record["safety_error"])
+        # Plain scores dict.
+        record = ls._make_record(
+            state, 10.0, result, 1.0, None, False, "play",
+            safety={"NSFW": 0.7, "NSFL": 0.1, "SFW": 0.2},
+        )
+        self.assertEqual(
+            record["safety"], {"NSFW": 0.7, "NSFL": 0.1, "SFW": 0.2})
+        self.assertIsNone(record["safety_error"])
+        # Classify-shaped error.
+        record = ls._make_record(
+            state, 10.0, result, 1.0, None, False, "play",
+            safety={"scores": None, "error": "boom"},
+        )
+        self.assertIsNone(record["safety"])
+        self.assertEqual(record["safety_error"], "boom")
+        # Explicit safety_error with no safety scores.
+        record = ls._make_record(
+            state, 10.0, result, 1.0, None, False, "play",
+            safety=None, safety_error="boom",
+        )
+        self.assertIsNone(record["safety"])
+        self.assertEqual(record["safety_error"], "boom")
+        # Default (no safety arg).
+        record = ls._make_record(
+            state, 10.0, result, 1.0, None, False, "play")
+        self.assertIsNone(record["safety"])
+        self.assertIsNone(record["safety_error"])
+
     def test_make_record_play_and_step_shapes(self):
         ls = _load_live_sample(self)
         state = {"t": 10.0, "dur": 100.0}
@@ -582,6 +723,9 @@ class ShouldVlmTest(unittest.TestCase):
         self.assertEqual(record["categories"], {"nudity": 2})
         self.assertEqual(record["mode"], "play")
         self.assertNotIn("step_target", record)
+        # Default (no safety arg): safety keys present and None.
+        self.assertIsNone(record["safety"])
+        self.assertIsNone(record["safety_error"])
 
         record = ls._make_record(
             state, 11.5, result, 3.0, None, False, "step", step_target=11.0

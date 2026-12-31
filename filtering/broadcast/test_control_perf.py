@@ -629,14 +629,14 @@ class ControlPerfTestBase(unittest.TestCase):
         orig_load = cs._load_library
         cs._load_library = lambda: {"schema": 1, "entries": [
             {"service": "disneyplus", "asset_id": EP2_UUID,
-             "title": "Rivals", "season": 1, "episode": 2,
+             "title": "Some Show", "season": 1, "episode": 2,
              "year": 2022, "cuts": 0,
              "url": f"https://www.disneyplus.com/play/{EP2_UUID}"},
             {"service": "peacock", "asset_id": PEACOCK_UUID,
              "title": "Oppenheimer", "season": None, "episode": None,
              "year": 2023, "cuts": 3, "url": PEACOCK_URL},
             {"service": "disneyplus", "asset_id": EP1_UUID,
-             "title": "Rivals", "season": 1, "episode": 1,
+             "title": "Some Show", "season": 1, "episode": 1,
              "year": 2022, "cuts": 1, "url": EP1},
         ]}
         try:
@@ -647,7 +647,7 @@ class ControlPerfTestBase(unittest.TestCase):
         self.assertTrue(r["body"]["ok"])
         entries = r["body"]["entries"]
         self.assertEqual([e["title"] for e in entries],
-                         ["Oppenheimer", "Rivals", "Rivals"])
+                         ["Oppenheimer", "Some Show", "Some Show"])
         self.assertEqual([e["episode"] for e in entries], [None, 1, 2])
         self.assertEqual([e["status"] for e in entries],
                          ["filtered", "filtered", "checked"])
@@ -685,7 +685,7 @@ class ControlPerfTestBase(unittest.TestCase):
 
         cs._goto_url_and_apply = fake_goto
         cs._load_library = lambda: {"schema": 1, "entries": [
-            {"asset_id": EP1_UUID, "title": "Rivals", "url": EP1},
+            {"asset_id": EP1_UUID, "title": "Some Show", "url": EP1},
             {"asset_id": PEACOCK_UUID, "title": "Oppenheimer",
              "url": PEACOCK_URL},
         ]}
@@ -765,6 +765,178 @@ class ControlPerfTestBase(unittest.TestCase):
                 self.assertEqual(corrupt["status"], 502)
             finally:
                 cs._scan_runs_dir = orig_runs
+
+    def test_scan_active_discovery(self):
+        orig_runs = cs._scan_runs_dir
+        try:
+            # 1. No scan files -> inactive, nulls, empty scans/discoverable.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertIsNone(r["body"]["slug"])
+                self.assertIsNone(r["body"]["phase"])
+                self.assertIsNone(r["body"]["updated_at"])
+                self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["discoverable"], [])
+            # 2. One fresh localize file -> active, top level mirrors it.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                (Path(td) / "myshow.scan-state.json").write_text(json.dumps(
+                    {"phase": "localize",
+                     "updated_at": "2026-12-30T00:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertTrue(r["body"]["active"])
+                self.assertEqual(r["body"]["slug"], "myshow")
+                self.assertEqual(r["body"]["phase"], "localize")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T00:00:00Z")
+                self.assertEqual(r["body"]["scans"], [{
+                    "slug": "myshow", "phase": "localize",
+                    "updated_at": "2026-12-30T00:00:00Z",
+                    "service": "disney", "asset_id": UNKNOWN_UUID}])
+                # Fresh scans are also discoverable (duplication is fine).
+                self.assertEqual(r["body"]["discoverable"],
+                                 r["body"]["scans"])
+            # 3. Done (fresh) and corrupt files ignored everywhere; a
+            # stale localize file is not active but IS discoverable, so
+            # the top-level slug/phase fall back to it.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                (Path(td) / "doneshow.scan-state.json").write_text(
+                    json.dumps({"phase": "done",
+                                "updated_at": "2026-12-30T00:00:00Z"}))
+                stale = Path(td) / "staleshow.scan-state.json"
+                stale.write_text(json.dumps({"phase": "localize"}))
+                old = time.time() - 1000
+                os.utime(stale, (old, old))
+                (Path(td) / "badshow.scan-state.json").write_text("{nope")
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertEqual(r["body"]["slug"], "staleshow")
+                self.assertEqual(r["body"]["phase"], "localize")
+                self.assertIsNone(r["body"]["updated_at"])
+                self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["discoverable"], [{
+                    "slug": "staleshow", "phase": "localize",
+                    "updated_at": None, "service": None,
+                    "asset_id": None}])
+            # 4. Two active files -> newest mtime first, top slug = newest.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                older = Path(td) / "oldershow.scan-state.json"
+                older.write_text(json.dumps(
+                    {"phase": "localize",
+                     "updated_at": "2026-12-30T00:00:00Z"}))
+                newer = Path(td) / "newershow.scan-state.json"
+                newer.write_text(json.dumps(
+                    {"phase": "running",
+                     "updated_at": "2026-12-30T00:10:00Z"}))
+                now = time.time()
+                os.utime(older, (now - 100, now - 100))
+                os.utime(newer, (now - 10, now - 10))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertTrue(r["body"]["active"])
+                self.assertEqual(r["body"]["slug"], "newershow")
+                self.assertEqual(r["body"]["phase"], "running")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T00:10:00Z")
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["scans"]],
+                    ["newershow", "oldershow"])
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["discoverable"]],
+                    ["newershow", "oldershow"])
+            # 5. Stale in-progress refine (mtime >900s via os.utime) ->
+            # inactive with empty scans, but top-level slug/phase/
+            # updated_at mirror it and discoverable contains it (the
+            # monitor-reload-after-a-killed/traverse-gap-run case).
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                stale = Path(td) / "refineshow.scan-state.json"
+                stale.write_text(json.dumps(
+                    {"phase": "refine",
+                     "updated_at": "2026-12-30T01:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                old = time.time() - 1000
+                os.utime(stale, (old, old))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["slug"], "refineshow")
+                self.assertEqual(r["body"]["phase"], "refine")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T01:00:00Z")
+                self.assertEqual(r["body"]["discoverable"], [{
+                    "slug": "refineshow", "phase": "refine",
+                    "updated_at": "2026-12-30T01:00:00Z",
+                    "service": "disney", "asset_id": UNKNOWN_UUID}])
+            # 6. Stale done-phase state alone -> slug None, discoverable [].
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                stale = Path(td) / "doneshow.scan-state.json"
+                stale.write_text(json.dumps(
+                    {"phase": "done",
+                     "updated_at": "2026-12-30T01:00:00Z"}))
+                old = time.time() - 1000
+                os.utime(stale, (old, old))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertFalse(r["body"]["active"])
+                self.assertIsNone(r["body"]["slug"])
+                self.assertIsNone(r["body"]["phase"])
+                self.assertIsNone(r["body"]["updated_at"])
+                self.assertEqual(r["body"]["scans"], [])
+                self.assertEqual(r["body"]["discoverable"], [])
+            # 7. Fresh preferred over stale: a fresh localize file plus
+            # a stale refine file -> top-level slug is the FRESH one
+            # (fresh list wins over the discoverable fallback). Note a
+            # stale file's mtime is by definition older than any fresh
+            # file's, so the fresh file carries the newer mtime here;
+            # freshness, not discoverable ordering, picks the slug.
+            with tempfile.TemporaryDirectory() as td:
+                cs._scan_runs_dir = lambda: Path(td)
+                fresh = Path(td) / "freshshow.scan-state.json"
+                fresh.write_text(json.dumps(
+                    {"phase": "localize",
+                     "updated_at": "2026-12-30T00:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                stale = Path(td) / "refineshow.scan-state.json"
+                stale.write_text(json.dumps(
+                    {"phase": "refine",
+                     "updated_at": "2026-12-30T02:00:00Z",
+                     "service": "disney", "asset_id": UNKNOWN_UUID}))
+                now = time.time()
+                os.utime(fresh, (now - 100, now - 100))
+                os.utime(stale, (now - 1000, now - 1000))
+                r = self._request("/scan-active")
+                self.assertEqual(r["status"], 200)
+                self.assertTrue(r["body"]["ok"])
+                self.assertTrue(r["body"]["active"])
+                self.assertEqual(r["body"]["slug"], "freshshow")
+                self.assertEqual(r["body"]["phase"], "localize")
+                self.assertEqual(r["body"]["updated_at"],
+                                 "2026-12-30T00:00:00Z")
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["scans"]],
+                    ["freshshow"])
+                self.assertEqual(
+                    [s["slug"] for s in r["body"]["discoverable"]],
+                    ["freshshow", "refineshow"])
+        finally:
+            cs._scan_runs_dir = orig_runs
 
     def test_catalogue_endpoint(self):
         orig_for_title = cs._catalogue_for_title
@@ -896,6 +1068,290 @@ class ControlPerfTestBase(unittest.TestCase):
             finally:
                 cs._scan_monitor_path = orig_path
 
+    def test_scan_stop_validation_notfound_and_stopped(self):
+        orig_stop = cs._stop_scan_processes
+        calls = []
+
+        def fake_stop(slug):
+            calls.append(slug)
+            return []
+        cs._stop_scan_processes = fake_stop
+        try:
+            bad = self._request("/scan-stop?slug=Bad%20Slug!",
+                                method="POST")
+            self.assertEqual(bad["status"], 400)
+            self.assertFalse(bad["body"]["ok"])
+            self.assertEqual(bad["body"]["error"], "invalid slug")
+            self.assertEqual(calls, [])
+            missing = self._request("/scan-stop", method="POST")
+            self.assertEqual(missing["status"], 400)
+            self.assertEqual(calls, [])
+
+            none_ran = self._request("/scan-stop?slug=stop-show",
+                                     method="POST")
+            self.assertEqual(none_ran["status"], 404)
+            self.assertFalse(none_ran["body"]["ok"])
+            self.assertEqual(
+                none_ran["body"]["error"],
+                "no running scan processes for slug")
+            self.assertEqual(calls, ["stop-show"])
+
+            cs._stop_scan_processes = lambda slug: [4242, 4243]
+            ok = self._request("/scan-stop?slug=stop-show",
+                               method="POST")
+            self.assertEqual(ok["status"], 200)
+            self.assertTrue(ok["body"]["ok"])
+            self.assertEqual(ok["body"]["slug"], "stop-show")
+            self.assertEqual(ok["body"]["stopped"], [4242, 4243])
+        finally:
+            cs._stop_scan_processes = orig_stop
+
+    def test_scan_restart_registry_entry_path(self):
+        orig_stop = cs._stop_scan_processes
+        orig_spawn = cs._spawn_scan
+        stopped_calls = []
+        spawn_calls = []
+
+        class FakeProc:
+            pid = 4242
+
+            def poll(self):
+                return None
+
+        def fake_stop(slug):
+            stopped_calls.append(slug)
+            cs._SCAN_PROCS.pop(slug, None)
+            return [4242]
+
+        def fake_spawn(slug, url, service, profile):
+            spawn_calls.append((slug, url, service, profile))
+            return object()
+        cs._SCAN_PROCS["restart-show"] = {
+            "proc": FakeProc(), "url": PEACOCK_URL,
+            "service": "peacock", "profile": "prof1"}
+        cs._stop_scan_processes = fake_stop
+        cs._spawn_scan = fake_spawn
+        try:
+            bad = self._request("/scan-restart?slug=Bad%20Slug!",
+                                method="POST")
+            self.assertEqual(bad["status"], 400)
+            self.assertEqual(stopped_calls, [])
+            self.assertEqual(spawn_calls, [])
+
+            r = self._request("/scan-restart?slug=restart-show",
+                              method="POST")
+            self.assertEqual(r["status"], 202)
+            self.assertTrue(r["body"]["ok"])
+            self.assertEqual(r["body"]["slug"], "restart-show")
+            self.assertEqual(r["body"]["url"], PEACOCK_URL)
+            self.assertEqual(r["body"]["service"], "peacock")
+            self.assertEqual(stopped_calls, ["restart-show"])
+            self.assertEqual(
+                spawn_calls,
+                [("restart-show", PEACOCK_URL, "peacock", "prof1")])
+        finally:
+            cs._stop_scan_processes = orig_stop
+            cs._spawn_scan = orig_spawn
+            cs._SCAN_PROCS.pop("restart-show", None)
+
+    def test_scan_restart_disney_state_derived_path(self):
+        orig_runs = cs._scan_runs_dir
+        orig_stop = cs._stop_scan_processes
+        orig_spawn = cs._spawn_scan
+        stopped_calls = []
+        spawn_calls = []
+
+        def fake_stop(slug):
+            stopped_calls.append(slug)
+            return []
+
+        def fake_spawn(slug, url, service, profile):
+            spawn_calls.append((slug, url, service, profile))
+            return object()
+        cs._stop_scan_processes = fake_stop
+        cs._spawn_scan = fake_spawn
+        cs._SCAN_PROCS.pop("restart-disney", None)
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            try:
+                (Path(td) / "restart-disney.scan-state.json").write_text(
+                    json.dumps({"service": "disneyplus",
+                                "asset_id": EP1_UUID,
+                                "phase": "running"}))
+                r = self._request("/scan-restart?slug=restart-disney",
+                                  method="POST")
+                self.assertEqual(r["status"], 202)
+                self.assertTrue(r["body"]["ok"])
+                expected_url = (
+                    f"https://www.disneyplus.com/play/{EP1_UUID}")
+                self.assertEqual(r["body"]["url"], expected_url)
+                self.assertEqual(r["body"]["service"], "disney")
+                self.assertEqual(stopped_calls, ["restart-disney"])
+                self.assertEqual(
+                    spawn_calls,
+                    [("restart-disney", expected_url, "disney", "")])
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs._stop_scan_processes = orig_stop
+                cs._spawn_scan = orig_spawn
+                cs._SCAN_PROCS.pop("restart-disney", None)
+
+    def test_scan_restart_no_registry_no_state_409(self):
+        orig_runs = cs._scan_runs_dir
+        orig_stop = cs._stop_scan_processes
+        orig_spawn = cs._spawn_scan
+        stopped_calls = []
+        spawn_calls = []
+
+        def fake_stop(slug):
+            stopped_calls.append(slug)
+            return []
+
+        def fake_spawn(slug, url, service, profile):
+            spawn_calls.append((slug, url, service, profile))
+            return object()
+        cs._stop_scan_processes = fake_stop
+        cs._spawn_scan = fake_spawn
+        cs._SCAN_PROCS.pop("restart-none", None)
+        cs._SCAN_PROCS.pop("restart-peacock", None)
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            try:
+                r = self._request("/scan-restart?slug=restart-none",
+                                  method="POST")
+                self.assertEqual(r["status"], 409)
+                self.assertFalse(r["body"]["ok"])
+                self.assertEqual(
+                    r["body"]["error"],
+                    "cannot restart: scan was not started by the "
+                    "control server and its URL cannot be derived "
+                    "(use Stop, then Start scan)")
+                # A non-Disney state cannot derive a URL either.
+                (Path(td) / "restart-peacock.scan-state.json").write_text(
+                    json.dumps({"service": "peacock",
+                                "asset_id": PEACOCK_UUID,
+                                "phase": "running"}))
+                r2 = self._request("/scan-restart?slug=restart-peacock",
+                                   method="POST")
+                self.assertEqual(r2["status"], 409)
+                self.assertEqual(stopped_calls, [])
+                self.assertEqual(spawn_calls, [])
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs._stop_scan_processes = orig_stop
+                cs._spawn_scan = orig_spawn
+                cs._SCAN_PROCS.pop("restart-none", None)
+                cs._SCAN_PROCS.pop("restart-peacock", None)
+
+    def test_control_restart_schedules_once(self):
+        orig_schedule = cs._schedule_control_restart
+        calls = []
+        cs._schedule_control_restart = lambda: calls.append(1)
+        try:
+            r = self._request("/control-restart", method="POST")
+            self.assertEqual(r["status"], 200)
+            self.assertTrue(r["body"]["ok"])
+            self.assertTrue(r["body"]["restarting"])
+            self.assertEqual(calls, [1])
+        finally:
+            cs._schedule_control_restart = orig_schedule
+
+
+    def test_promote_validation_missing_success_and_failure(self):
+        orig_runs = cs._scan_runs_dir
+        orig_run = cs.subprocess.run
+        calls = []
+        summary = {"ok": True, "slug": "myshow", "cuts": 1,
+                   "segments": [{"start": 1003.0, "end": 1014.0,
+                                 "category": "sex", "tags": ["kissing"]}],
+                   "promoted_file": "myshow.promoted.syft.json",
+                   "pushed": True, "registry": True}
+
+        def fake_run_factory(returncode=0, stdout="", stderr=""):
+            def fake_run(args, **kwargs):
+                calls.append((list(args), dict(kwargs)))
+                return subprocess.CompletedProcess(
+                    list(args), returncode=returncode,
+                    stdout=stdout, stderr=stderr)
+            return fake_run
+
+        with tempfile.TemporaryDirectory() as td:
+            cs._scan_runs_dir = lambda: Path(td)
+            # Default fake succeeds; validation/404 must never call it.
+            cs.subprocess.run = fake_run_factory(
+                stdout=json.dumps(summary) + "\n")
+            try:
+                bad = self._request("/promote?slug=Bad%20Slug!",
+                                    method="POST")
+                self.assertEqual(bad["status"], 400)
+                self.assertFalse(bad["body"]["ok"])
+                self.assertEqual(bad["body"]["error"], "invalid slug")
+                missing_slug = self._request("/promote", method="POST")
+                self.assertEqual(missing_slug["status"], 400)
+                self.assertEqual(calls, [])
+
+                missing = self._request("/promote?slug=myshow",
+                                        method="POST")
+                self.assertEqual(missing["status"], 404)
+                self.assertFalse(missing["body"]["ok"])
+                self.assertEqual(missing["body"]["error"],
+                                 "no scan artifacts for slug myshow")
+                self.assertEqual(calls, [])
+
+                # Only one artifact present is still a 404.
+                (Path(td) / "myshow.asset.json").write_text("{}", encoding="utf-8")
+                partial = self._request("/promote?slug=myshow",
+                                        method="POST")
+                self.assertEqual(partial["status"], 404)
+                self.assertEqual(calls, [])
+
+                (Path(td) / "myshow.syft.json").write_text("{}", encoding="utf-8")
+                ok = self._request("/promote?slug=myshow", method="POST")
+                self.assertEqual(ok["status"], 200)
+                self.assertTrue(ok["body"]["ok"])
+                self.assertEqual(ok["body"]["slug"], "myshow")
+                self.assertEqual(ok["body"]["cuts"], 1)
+                self.assertEqual(ok["body"]["segments"],
+                                 summary["segments"])
+                self.assertTrue(ok["body"]["pushed"])
+                self.assertTrue(ok["body"]["registry"])
+                self.assertEqual(len(calls), 1)
+                args, kwargs = calls[0]
+                import sys as _sys
+                self.assertEqual(args[0], _sys.executable)
+                self.assertTrue(args[1].endswith("promote_filter.py"))
+                self.assertEqual(args[1], str(cs._scan_promote_path()))
+                self.assertEqual(
+                    args[2:],
+                    ["--slug", "myshow", "--runs-dir", td, "--apply"])
+                self.assertTrue(kwargs["capture_output"])
+                self.assertTrue(kwargs["text"])
+                self.assertEqual(kwargs["timeout"], 180)
+
+                # Subprocess failure (rc != 0) -> 502 with the tail.
+                cs.subprocess.run = fake_run_factory(
+                    returncode=2,
+                    stdout=json.dumps({"ok": False, "slug": "myshow",
+                                       "error": "nope"}) + "\n",
+                    stderr="boom: missing refine json")
+                failed = self._request("/promote?slug=myshow",
+                                       method="POST")
+                self.assertEqual(failed["status"], 502)
+                self.assertFalse(failed["body"]["ok"])
+                self.assertIn("boom: missing refine json",
+                              failed["body"]["error"])
+
+                # Unparseable last stdout line (rc 0) -> 502 as well.
+                cs.subprocess.run = fake_run_factory(
+                    returncode=0, stdout="not json\n", stderr="")
+                unparsed = self._request("/promote?slug=myshow",
+                                         method="POST")
+                self.assertEqual(unparsed["status"], 502)
+                self.assertFalse(unparsed["body"]["ok"])
+                self.assertIn("not json", unparsed["body"]["error"])
+            finally:
+                cs._scan_runs_dir = orig_runs
+                cs.subprocess.run = orig_run
 
     # -- (h) serve-mode ---------------------------------------------------
     def test_serve_mode_get_post_copies_and_manual(self):
@@ -951,6 +1407,36 @@ class ControlPerfTestBase(unittest.TestCase):
                     os.environ.pop("SERVE_DIR", None)
                 else:
                     os.environ["SERVE_DIR"] = orig_serve_env
+
+
+class DirectSeekTargetTest(unittest.TestCase):
+    """direct_seek_target: chunked dur (<< pres_max) must fall through
+    to the bar-click path; whole-asset dur takes the direct set."""
+
+    def test_chunked_disney_dur_rejected(self):
+        # Verified live bug: dur is the chunk asset duration, target
+        # 1150 + (chunk - 2562) went negative and clamped to chunk start.
+        self.assertIsNone(cs.direct_seek_target(1150.0, 600.0, 2562.0))
+        self.assertIsNone(cs.direct_seek_target(1150.0, 2531.0, 2562.0))
+
+    def test_whole_asset_offset_allowed(self):
+        # Peacock whole-asset: dur slightly above pres_max.
+        self.assertAlmostEqual(
+            cs.direct_seek_target(100.0, 11018.8, 10824.0), 294.8)
+        # Small negative offset within tolerance is still direct.
+        self.assertAlmostEqual(
+            cs.direct_seek_target(100.0, 2550.0, 2562.0), 88.0)
+        # Boundary: dur == pres_max - 30 exactly is allowed.
+        self.assertAlmostEqual(
+            cs.direct_seek_target(100.0, 2532.0, 2562.0), 70.0)
+
+    def test_missing_or_nonfinite_rejected(self):
+        self.assertIsNone(cs.direct_seek_target(100.0, None, 2562.0))
+        self.assertIsNone(cs.direct_seek_target(100.0, 2562.0, None))
+        self.assertIsNone(cs.direct_seek_target(100.0, float("inf"), 2562.0))
+        self.assertIsNone(cs.direct_seek_target(100.0, 2562.0, float("nan")))
+        self.assertIsNone(cs.direct_seek_target(100.0, "2562", 2562.0))
+        self.assertIsNone(cs.direct_seek_target(100.0, True, 2562.0))
 
 
 if __name__ == "__main__":

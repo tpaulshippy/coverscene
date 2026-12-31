@@ -1,0 +1,40 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "24",
+  "segments": [
+    {
+      "start": 1652.0,
+      "end": 1680.0,
+      "category": "sex",
+      "level": 2,
+      "action": "blank",
+      "note": "kissing",
+      "source": "syft-promotion",
+      "tags": [
+        "sexual_activity",
+        "kissing"
+      ]
+    },
+    {
+      "start": 2054.0,
+      "end": 2078.0,
+      "category": "sex",
+      "level": 2,
+      "action": "blank",
+      "note": "kissing",
+      "source": "syft-promotion",
+      "tags": [
+        "sexual_activity",
+        "kissing"
+      ]
+    }
+  ],
+  "offsets": {},
+  "anchors": [],
+  "season": 1,
+  "episode": 1,
+  "identifiers": {
+    "disneyplus": "97e1a3fe-f313-44c7-978c-23537db1bab9"
+  }
+}

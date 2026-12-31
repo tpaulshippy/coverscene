@@ -1,20 +1,29 @@
 #!/bin/sh
 # Scan-a-title driver: preflight (VM/SSH/tunnel/Chrome/Ollama/control) ->
-# navigate + profile -> position -> localize pass -> report/fragment.
-# See SCAN-TITLE.md for the full workflow, refinement steps it does NOT
-# automate, and the player quirks behind every choice here.
+# navigate + profile -> position -> localize pass -> report/fragment ->
+# (disney only) automatic refinement pass -> refine report.
+# See SCAN-TITLE.md for the full workflow, the refinement steps it does
+# NOT automate for peacock, and the player quirks behind every choice here.
+#
+# AUTO_REFINE: automatic refinement (slow re-scan of flagged windows) is
+# part of the disney play-pass scan by default (1); AUTO_REFINE=0
+# disables it (localize report only, refine manually per SCAN-TITLE.md).
+# Peacock step refinement stays manual regardless.
 #
 # Usage:
 #   ./scan_title.sh --slug SLUG --service peacock|disney --url URL --profile NAME
 #
-# Env knobs: VM_SSH_KEY, CDP_PORT (9224), SCAN_SECONDS (0 = to asset end;
-# required for disney play pass), SCAN_STEP_S (1, peacock step pass),
+# Env knobs: VM_SSH_KEY, CDP_PORT (9224), SCAN_SECONDS (0 = whole episode
+# to asset/presentation end; setting it caps active sampling seconds),
+# SCAN_STEP_S (1, peacock step pass),
 # SCAN_RATE (1, disney play pass; realtime 1x with --interval 0.5: the
 # tick sleeps a full interval AFTER capture+score, so interval 1 measured
 # ~0.7fps live; 0.5 sustains >=1 frame per content-second).
-# The initial localize scan always runs at >=1fps realtime (no 2x/4x
-# speedups); suspect windows are refined afterwards at half speed with
-# dense frames (see SCAN-TITLE.md).
+# The initial localize scan uses no >1x playback speedups; VLM-every-frame
+# means wall-clock sampling is VLM-bound (see localize comment below).
+# Suspect windows are refined afterwards at half speed with dense frames
+# (automatic for disney unless AUTO_REFINE=0; manual for peacock --
+# see SCAN-TITLE.md).
 set -eu
 
 SLUG="" SERVICE="peacock" URL="" PROFILE=""
@@ -208,25 +217,26 @@ s = json.load(sys.stdin)
 d, pm = s.get("dur"), s.get("pres_max")
 print((d - pm) if (d and pm) else 0)' 2>/dev/null || echo 0)
   log "asset-content offset: ${OFFSET}s (dur - pres_max)"
-elif [ "$SCAN_SECONDS" = 0 ]; then
-  die "disney play pass needs SCAN_SECONDS (play mode has no ended-stop); set e.g. SCAN_SECONDS=3600"
 fi
 
 # --- localize pass -------------------------------------------------------------
+# VLM runs on EVERY scored frame on this pass by design (slow; in play
+# mode sampling thins to roughly one sample per VLM latency -- accepted
+# tradeoff).
 FRAMES="$RUNS/$SLUG-localize.frames.jsonl"
 SECONDS_ARG=""
 [ "$SCAN_SECONDS" != 0 ] && SECONDS_ARG="--seconds $SCAN_SECONDS"
 log "localize pass -> $FRAMES (frames in RAM only; records flushed per sample)"
 if [ "$SERVICE" = peacock ]; then
   CDP_PORT="$CDP_PORT" python3 filtering/scanner/live_sample.py \
-    --mode step --step-s "$SCAN_STEP_S" --vlm-on suspect --audit-every 10 \
+    --mode step --step-s "$SCAN_STEP_S" --vlm-on always --safety on \
     --scan-state "$STATE" --scan-phase localize --scan-slug "$SLUG" \
     --asset-id "$ASSET_ID" --service "$STATE_SERVICE" \
     $SECONDS_ARG --out "$FRAMES"
 else
   CDP_PORT="$CDP_PORT" python3 filtering/scanner/live_sample.py \
-    --mode play --rate "$SCAN_RATE" --interval 0.5 --vlm-on suspect \
-    --audit-every 10 \
+    --mode play --rate "$SCAN_RATE" --interval 0.5 --vlm-on always \
+    --safety on \
     --scan-state "$STATE" --scan-phase localize --scan-slug "$SLUG" \
     --asset-id "$ASSET_ID" --service "$STATE_SERVICE" \
     $SECONDS_ARG --out "$FRAMES"
@@ -243,10 +253,78 @@ if [ "$SERVICE" = disney ]; then
 fi
 python3 filtering/scanner/scan_report.py --frames "$REPORT_FRAMES" --slug "$SLUG" \
   --service "$SERVICE" --url "$URL" --offset "$OFFSET" --out-dir "$RUNS" \
-  --scan-state "$STATE"
+  --scan-state "$STATE" \
+  --refine-windows-out "$RUNS/$SLUG-refine-windows.json"
+
+# --- automatic refinement (disney play pass only) ------------------------------
+# Slow re-scan of the flagged windows at 0.5x (refine_window.py --attach,
+# seeded from the scan_report windows plan, seeked to just before the
+# first window) + presentation-aligned refine report
+# (summarize_refine.py). AUTO_REFINE=0 disables; peacock stays manual.
+# REFINE_OK tracks the whole auto-refine stage (refine + summary):
+# the refine report is only advertised when both succeed.
+REFINE_OK=0
+if [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ]; then
+  # Seek target = first window pres - 50 (clamped >= 0); empty when the
+  # windows plan is missing/empty (nothing flagged to refine).
+  SEEK_START=$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        windows = json.load(fh)
+except Exception:
+    windows = []
+first = windows[0].get("pres") if windows and isinstance(windows[0], dict) else None
+print(max(0.0, float(first) - 50.0) if first is not None else "")
+' "$RUNS/$SLUG-refine-windows.json" 2>/dev/null || true)
+  if [ -z "$SEEK_START" ]; then
+    log "no flagged windows to refine; skipping auto-refine"
+  else
+    write_state refine
+    log "auto-refine pass -> $RUNS/$SLUG-refine.log (windows: $RUNS/$SLUG-refine-windows.json)"
+    # --asset-uuid enables refine_window.py's URL guard, so a stale
+    # or autoplayed session cannot produce evidence for the wrong
+    # episode (empty when the URL carried no UUID: guard disabled,
+    # as before).
+    REFINE_OK=1
+    if ! CDP_PORT="$CDP_PORT" python3 filtering/scanner/refine_window.py \
+      --slug "$SLUG" --attach --asset-uuid "$ASSET_ID" \
+      --seek-start "$SEEK_START" \
+      --windows-file "$RUNS/$SLUG-refine-windows.json" \
+      --cdp-port "$CDP_PORT" \
+      >>"$RUNS/$SLUG-refine.log" 2>&1; then
+      REFINE_OK=0
+      log "WARNING: auto-refine failed (see $RUNS/$SLUG-refine.log); localize report stands"
+    fi
+    if [ "$REFINE_OK" = 1 ]; then
+      if ! python3 filtering/scanner/summarize_refine.py --slug "$SLUG" \
+        --runs-dir "$RUNS" --log "$RUNS/$SLUG-refine.log" \
+        --json-out "$RUNS/$SLUG-refine.json"; then
+        REFINE_OK=0
+        log "WARNING: refine summary failed"
+      fi
+    fi
+    if [ "$REFINE_OK" = 1 ]; then
+      log "Refine report: $RUNS/$SLUG-refine-report.md (log: $RUNS/$SLUG-refine.log)"
+    else
+      log "auto-refine failed or skipped; no refine report advertised (localize report stands; see $RUNS/$SLUG-refine.log)"
+    fi
+    write_state done
+  fi
+fi
 
 log "done. Report: $RUNS/$SLUG-report.md"
 log "Asset JSON: $RUNS/$SLUG.asset.json · Fragment: $RUNS/$SLUG.fragment.js"
 log "Filter files: $RUNS/$SLUG.syft.json (+ .skp/.mcf) — import via the extension Options page"
-log "NEXT (manual): refine hit clusters at --step-s 0.5 (see SCAN-TITLE.md),"
-log "verify windows by watching, THEN promote the filter file. Nothing was applied."
+if [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ] \
+    && [ "$REFINE_OK" = 1 ]; then
+  log "Refine report: $RUNS/$SLUG-refine-report.md (auto-refine log: $RUNS/$SLUG-refine.log)"
+  log "NEXT: verify windows by watching, THEN promote the filter file. Nothing was applied."
+elif [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ]; then
+  log "auto-refine failed/skipped (see $RUNS/$SLUG-refine.log); no refine report"
+  log "NEXT (manual): refine hit clusters at --step-s 0.5 (see SCAN-TITLE.md),"
+  log "verify windows by watching, THEN promote the filter file. Nothing was applied."
+else
+  log "NEXT (manual): refine hit clusters at --step-s 0.5 (see SCAN-TITLE.md),"
+  log "verify windows by watching, THEN promote the filter file. Nothing was applied."
+fi

@@ -170,5 +170,128 @@ class ScanStateFinalTest(unittest.TestCase):
                          "exposed breasts")
 
 
+class BuildRefineWindowsTest(unittest.TestCase):
+    def test_margin_expands_and_clamps_at_zero(self):
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 10.0, "end": 20.0}], "review": []})
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(windows[0]["name"], "w00")
+        self.assertEqual(windows[0]["pres"], 0.0)  # 10 - 25 clamped
+        self.assertEqual(windows[0]["start"], 0.0)
+        self.assertEqual(windows[0]["end"], 45.0)
+        self.assertEqual(windows[0]["secs"], 90)  # 45 content-s at 0.5x
+
+    def test_overlapping_and_touching_merge(self):
+        windows = scan_report.build_refine_windows({
+            "intervals": [{"start": 100.0, "end": 120.0}],
+            "review": [{"start": 150.0, "end": 160.0},   # expanded overlaps
+                       {"start": 211.0, "end": 220.0}],  # expanded touches
+        })
+        # Expanded: [75,145], [125,185], [186,245] -> first two merge,
+        # third is 1s clear of 185? 211-25=186 > 185: separate window.
+        self.assertEqual(
+            [(w["start"], w["end"]) for w in windows],
+            [(75.0, 185.0), (186.0, 245.0)])
+        self.assertEqual([w["name"] for w in windows], ["w00", "w01"])
+
+    def test_touching_expanded_windows_merge(self):
+        windows = scan_report.build_refine_windows({
+            "intervals": [{"start": 100.0, "end": 100.0},
+                          {"start": 150.0, "end": 150.0}],
+            "review": [],
+        }, margin_s=25.0)
+        # Expanded [75,125] and [125,175] touch at 125 -> one window.
+        self.assertEqual(len(windows), 1)
+        self.assertEqual((windows[0]["start"], windows[0]["end"]),
+                         (75.0, 175.0))
+
+    def test_split_longer_than_max_content(self):
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 0.0, "end": 400.0}], "review": []},
+            margin_s=0.0, max_content_s=180.0, sample_rate=0.5)
+        self.assertEqual(
+            [(w["start"], w["end"], w["secs"]) for w in windows],
+            [(0.0, 180.0, 360), (180.0, 360.0, 360), (360.0, 400.0, 80)])
+        self.assertEqual([w["name"] for w in windows],
+                         ["w00", "w01", "w02"])
+        self.assertEqual([w["pres"] for w in windows], [0.0, 180.0, 360.0])
+
+    def test_include_review_false_and_empty(self):
+        asset = {"intervals": [{"start": 100.0, "end": 110.0}],
+                 "review": [{"start": 500.0, "end": 510.0}]}
+        confirmed = scan_report.build_refine_windows(
+            asset, include_review=False)
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(confirmed[0]["start"], 75.0)
+        both = scan_report.build_refine_windows(asset)
+        self.assertEqual(len(both), 2)
+        self.assertEqual(scan_report.build_refine_windows(
+            {"intervals": [], "review": []}), [])
+        self.assertEqual(scan_report.build_refine_windows({}), [])
+
+    def test_pres_records_convert_plan_to_presentation_coords(self):
+        # C4: content-time plan windows are converted to AX
+        # presentation coordinates via localize pres_t anchors
+        # (content 1000 == pres 1060 in this session), secs
+        # recomputed from the converted span.
+        pres_records = [
+            {"t": 0.0, "pres_t": 0.0},
+            {"t": 1000.0, "pres_t": 1060.0},
+            {"t": 2000.0, "pres_t": 2060.0},
+            {"t": 3000.0, "pres_t": None},  # unanchored: ignored
+        ]
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 1000.0, "end": 1010.0}],
+             "review": []},
+            margin_s=0.0, sample_rate=0.5, pres_records=pres_records)
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(windows[0]["pres"], 1060.0)
+        self.assertEqual(windows[0]["start"], 1060.0)
+        self.assertAlmostEqual(windows[0]["end"], 1070.0)
+        self.assertEqual(windows[0]["secs"], 20)
+        # Converted windows carry the coordinate stamp refine_window
+        # enforces before traverse/seek.
+        self.assertEqual(windows[0]["coords"], "presentation")
+        # Beyond the last anchor the nearest offset carries.
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 2100.0, "end": 2110.0}],
+             "review": []},
+            margin_s=0.0, sample_rate=0.5, pres_records=pres_records)
+        self.assertEqual(windows[0]["pres"], 2160.0)
+        # No anchors: plan stays in content coordinates (unchanged).
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 1000.0, "end": 1010.0}],
+             "review": []},
+            margin_s=0.0, sample_rate=0.5)
+        self.assertEqual(windows[0]["pres"], 1000.0)
+
+    def test_pres_records_without_anchors_fail_closed(self):
+        # pres_records supplied but none carry a usable pres_t: emitting
+        # the content-time plan labeled as presentation time is the
+        # wrong-scene bug, so the builder returns [] (fail-closed).
+        # (pres_records=None above keeps the legacy unconverted plan.)
+        asset = {"intervals": [{"start": 1000.0, "end": 1010.0}],
+                 "review": []}
+        for records in ([{"t": 0.0, "pres_t": None},
+                         {"t": 1000.0, "pres_t": None}],
+                        [{"t": 0.0}, {"t": 1000.0}],
+                        []):
+            self.assertEqual(
+                scan_report.build_refine_windows(
+                    asset, margin_s=0.0, sample_rate=0.5,
+                    pres_records=records),
+                [])
+
+    def test_secs_ceils_wall_seconds(self):
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 100.0, "end": 101.0}], "review": []},
+            margin_s=0.0, sample_rate=0.5)
+        self.assertEqual(windows[0]["secs"], 2)
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 100.0, "end": 101.5}], "review": []},
+            margin_s=0.0, sample_rate=0.5)
+        self.assertEqual(windows[0]["secs"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

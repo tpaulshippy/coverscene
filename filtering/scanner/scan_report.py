@@ -20,7 +20,9 @@ Stdlib only. Frames never touch disk (records in, text out).
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
+import math
 import os
 import re
 import sys
@@ -176,6 +178,140 @@ def _finite(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if value == value and value not in (float("inf"), float("-inf")) else None
+
+
+def _pres_anchors(records):
+    """Sorted (content_t, pres_t) anchor pairs from records carrying
+    both finite clocks (mapped records pass the localize session's
+    ``pres_t`` through -- see content_time.reconstruct). Duplicate
+    content times keep the last anchor. Used to express the refine
+    plan in AX presentation coordinates: content_time reconstruction
+    accumulates per-chunk duration error across a session (observed
+    lagging presentation by ~40-60s at some chunks), while the
+    slider/AX presentation clock freezes during ad pods, so pres_t
+    anchors are the same-session (attach auto-refine) truth."""
+    by_content = {}
+    for r in records or []:
+        if not isinstance(r, dict):
+            continue
+        content = _finite(r.get("t"))
+        pres = _finite(r.get("pres_t"))
+        if content is None or pres is None:
+            continue
+        by_content[content] = pres
+    return sorted(by_content.items())
+
+
+def _content_to_pres(anchors, content):
+    """Interpolate a content time to presentation time over sorted
+    ``(content, pres)`` anchors; outside the anchor range, carry the
+    nearest anchor's offset. No anchors -> content unchanged."""
+    value = _finite(content)
+    if value is None or not anchors:
+        return content
+    contents = [c for c, _p in anchors]
+    idx = bisect.bisect_left(contents, value)
+    if idx < len(anchors) and contents[idx] == value:
+        return anchors[idx][1]
+    if idx == 0:
+        c0, p0 = anchors[0]
+        return value + (p0 - c0)
+    if idx >= len(anchors):
+        c_last, p_last = anchors[-1]
+        return value + (p_last - c_last)
+    (c0, p0), (c1, p1) = anchors[idx - 1], anchors[idx]
+    if c1 == c0:
+        return value + (p0 - c0)
+    return p0 + (p1 - p0) * (value - c0) / (c1 - c0)
+
+
+def build_refine_windows(asset, margin_s=25.0, max_content_s=180.0,
+                         sample_rate=0.5, include_review=True,
+                         pres_records=None) -> list[dict]:
+    """Plan automatic-refinement windows from a rules asset payload.
+
+    Spans are ``asset["intervals"]`` (confirmed) plus
+    ``asset.get("review", [])`` when ``include_review``. Each span is
+    expanded by ``margin_s`` on both sides (start clamped >= 0), spans
+    are sorted by start and overlapping/touching expanded windows
+    merged, then each merged window is capped at ``max_content_s`` of
+    CONTENT length by splitting into consecutive chunks (last chunk is
+    the remainder). ``secs`` is WALL seconds at ``sample_rate``
+    (refine_window.py semantics: content_len / sample_rate, ceiled).
+    Names ``w00``, ``w01``, ... are stable in start order. When
+    ``pres_records`` carry finite ``pres_t`` anchors, the finished
+    windows are converted from content time to AX presentation
+    coordinates (see :func:`_pres_anchors`) and ``secs`` recomputed
+    from the converted span. Pure. Fail-closed: when ``pres_records``
+    are supplied but carry no usable ``pres_t`` anchors, returns []
+    rather than emitting content-time windows mislabeled as
+    presentation coordinates (``pres_records=None`` keeps the legacy
+    unconverted plan)."""
+    margin = _finite(margin_s)
+    max_content = _finite(max_content_s)
+    rate = _finite(sample_rate)
+    if margin is None or max_content is None or rate is None:
+        return []
+    if margin < 0 or max_content <= 0 or rate <= 0:
+        return []
+    if not isinstance(asset, dict):
+        return []
+    spans = []
+    raw = list(asset.get("intervals") or [])
+    if include_review:
+        raw += list(asset.get("review") or [])
+    for span in raw:
+        if not isinstance(span, dict):
+            continue
+        start = _finite(span.get("start"))
+        end = _finite(span.get("end"))
+        if start is None or end is None or end < start:
+            continue
+        spans.append((max(0.0, start - margin), end + margin))
+    spans.sort(key=lambda s: (s[0], s[1]))
+    merged = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    windows = []
+    for m_start, m_end in merged:
+        cur = m_start
+        while cur < m_end:
+            chunk_end = min(m_end, cur + max_content)
+            content_len = chunk_end - cur
+            windows.append({
+                "name": f"w{len(windows):02d}",
+                "pres": round(cur, 3),
+                "secs": int(math.ceil(content_len / rate)),
+                "start": round(cur, 3),
+                "end": round(chunk_end, 3),
+            })
+            cur = chunk_end
+    # Convert the plan from content time to AX presentation
+    # coordinates using the localize session's pres_t anchors (the
+    # auto-refine pass reuses that session via --attach, so these
+    # are current-session presentation coordinates for traverse and
+    # the /seek start). secs is recomputed from the converted span.
+    anchors = _pres_anchors(pres_records)
+    if pres_records is not None and not anchors:
+        return []
+    if anchors:
+        for w in windows:
+            pres = round(float(_content_to_pres(anchors, w["pres"])), 3)
+            end = round(float(_content_to_pres(anchors, w["end"])), 3)
+            w["pres"] = pres
+            w["start"] = pres
+            w["end"] = end
+            # Stamp the coordinate contract refine_window.py enforces:
+            # only converted (presentation-coordinate) windows may be
+            # refined; unconverted content-time plans are refused there.
+            w["coords"] = "presentation"
+            if end > pres:
+                w["secs"] = int(math.ceil((end - pres) / rate))
+    return windows
 
 
 def _description_from_record(record):
@@ -384,6 +520,14 @@ def main(argv=None) -> int:
                          "intervals with tags), preserving started_at / "
                          "counts / current from the existing file when "
                          "present")
+    ap.add_argument("--refine-windows-out", default=None,
+                    help="also write the automatic-refinement window plan "
+                         "(JSON list for refine_window.py --windows-file) "
+                         "to this path")
+    ap.add_argument("--refine-include", choices=("both", "confirmed", "review"),
+                    default="both",
+                    help="which spans --refine-windows-out plans over "
+                         "(default: both confirmed + review)")
     args = ap.parse_args(argv)
 
     records, errors = load_jsonl(args.frames)
@@ -398,6 +542,36 @@ def main(argv=None) -> int:
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     write_json(asset_out, out / f"{args.slug}.asset.json")
+    if args.refine_windows_out:
+        # Fail closed: a refine plan without pres_t anchors would be
+        # content time labeled as presentation time (the exact
+        # wrong-scene bug conversion exists to prevent). Refuse to
+        # write it when the chosen plan actually has spans; an empty
+        # plan (nothing to refine) is legitimate.
+        if args.refine_include == "review":
+            plan_spans = asset_out.get("review") or []
+        elif args.refine_include == "confirmed":
+            plan_spans = asset_out.get("intervals") or []
+        else:
+            plan_spans = (asset_out.get("intervals") or []) \
+                + (asset_out.get("review") or [])
+        if plan_spans and not _pres_anchors(shifted):
+            print("error: no usable pres_t anchors in frames; "
+                  "refusing to write a content-time refine plan "
+                  "labeled as presentation time", file=sys.stderr)
+            return 2
+        if args.refine_include == "review":
+            plan_asset = {"intervals": [],
+                          "review": asset_out.get("review") or []}
+            refine_windows = build_refine_windows(
+                plan_asset, pres_records=shifted)
+        elif args.refine_include == "confirmed":
+            refine_windows = build_refine_windows(
+                asset_out, include_review=False, pres_records=shifted)
+        else:
+            refine_windows = build_refine_windows(
+                asset_out, pres_records=shifted)
+        write_json(refine_windows, args.refine_windows_out)
     write_js_fragment(asset_id, asset_out["intervals"],
                       out / f"{args.slug}.fragment.js")
     # Interchange filter files (product 1 imports these; CMN-compatible).

@@ -1,0 +1,42 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "Oppenheimer",
+  "segments": [
+    {
+      "start": 1392.0,
+      "end": 1492.0,
+      "category": "sex",
+      "level": 3,
+      "action": "blank",
+      "note": "nudity, BluRay part 2 extended for measured Peacock offset",
+      "source": "syft-manual"
+    },
+    {
+      "start": 4480.0,
+      "end": 4518.0,
+      "category": "sex",
+      "level": 3,
+      "action": "blank",
+      "note": "nudity, BluRay part 4 extended for measured exposure",
+      "source": "syft-manual"
+    },
+    {
+      "start": 4536.0,
+      "end": 4598.0,
+      "category": "sex",
+      "level": 3,
+      "action": "blank",
+      "note": "nudity, BluRay part 6 extended for lag/offset margin",
+      "source": "syft-manual"
+    }
+  ],
+  "offsets": {
+    "peacock": 0
+  },
+  "anchors": [],
+  "year": 2023,
+  "identifiers": {
+    "peacock": "602fd345-3ad6-33fd-a70d-a0e059b8d38a"
+  }
+}

@@ -27,10 +27,26 @@ that drives the guest <video> element over the CDP tunnel:
   POST /play-asset?asset=<uuid> (play a library asset by UUID)
   GET  /scan             (scanner monitor page, text/html)
   GET  /scan-state?slug= (a scan run's scan-state JSON, plus ok:true)
+  GET  /scan-active        (active scans, newest first; slug/phase/
+                           updated_at mirror the newest fresh scan,
+                           else the newest discoverable (stale but
+                           unfinished) scan; "discoverable" lists the
+                           latter regardless of freshness)
   GET  /catalogue?title= (JustWatch catalogue episodes for a title)
   POST /scan?slug=&title=&season=&episode=&url=&service=&profile=
                          (spawn scanner/scan_title.sh; 409 if that
                          slug is already actively scanning)
+  POST /scan-stop?slug=  (stop a slug's scan processes: registry
+                         process group + external ps sweep)
+  POST /scan-restart?slug=
+                         (stop then relaunch a scan from its registry
+                         entry, or a Disney+ scan-state's asset_id)
+  POST /promote?slug=    (eyes-free promotion: subprocess
+                         scanner/promote_filter.py --apply corroborates
+                         localize-confirmed spans against refine and
+                         pushes the promoted filter to the guest)
+  POST /control-restart  (restart this control server in place via
+                         execv on the stored bind/port)
   GET  /serve-mode       ({"ok", "mode": player|scan, "manual",
                           "scan_active"}: which page :8080 shows)
   POST /serve-mode?mode=player|scan
@@ -52,7 +68,7 @@ scan ends). PLAYER is the default mode.
 
 STATE responses also carry serve_mode (current :8080 page mode) and
 episode {num, uuid, title, runtime_s} (guest
-URL, verified set only), desired_rate (last /rate value, default 4.0),
+URL, verified set only), desired_rate (last /rate value, default 1.0),
 filter_status/filter_count (extension-published filter state for the
 current asset), scan_active (a fresh, unfinished scan-state exists
 for the current asset), has_next_episode (PLAY NEXT presence from the
@@ -73,6 +89,7 @@ import asyncio
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -326,7 +343,7 @@ def _cc_option_expr(text):
 # display for any future verified entries.
 EPISODES = {}
 ALLOWED_RATES = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0]
-DESIRED_RATE = 4.0
+DESIRED_RATE = 1.0
 
 
 def episode_for_url(url):
@@ -442,6 +459,22 @@ def _library_sort_key(entry):
 _SCAN_ACTIVE_MAX_AGE_S = 900
 _SCAN_DONE_PHASES = ("done", "error")
 _SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+# Scans spawned by this server: slug -> {"proc", "url", "service",
+# "profile"}. Entries are pruned lazily (see _scan_proc) once the
+# spawned process exits; scans launched outside the server have no
+# entry (stop sweeps them from ps instead). Launch metadata is also
+# persisted per slug (<slug>.scan-launch.json) so an entry can be
+# restored after an execv control restart (see _restore_scan_proc).
+_SCAN_PROCS = {}
+# Serializes scan check-and-spawn (and restart's stop-and-spawn) so
+# concurrent /scan requests cannot both pass the active checks and
+# launch competing scanners for one slug. RLock: handlers hold it
+# across _spawn_scan/_stop_scan_processes calls.
+_SCAN_SPAWN_LOCK = threading.RLock()
+# Bind/port this server was started with (stored by main()); used by
+# POST /control-restart to execv back onto the same address.
+_CONTROL_BIND = "127.0.0.1"
+_CONTROL_PORT = 8081
 
 
 def _scan_runs_dir():
@@ -459,6 +492,11 @@ def _scan_monitor_path():
 def _scan_title_path():
     return Path(__file__).resolve().parent.parent / "scanner" \
         / "scan_title.sh"
+
+
+def _scan_promote_path():
+    return Path(__file__).resolve().parent.parent / "scanner" \
+        / "promote_filter.py"
 
 
 def _scan_state_path(slug):
@@ -521,6 +559,331 @@ def _any_scan_active():
         return False
     return any(_scan_data_is_active(_read_scan_state(path), path)
                for path in paths)
+
+
+def _collect_scans(fresh_only):
+    """Scan-state rows [{slug, phase, updated_at, service, asset_id}],
+    newest first by scan-state file mtime. Slug is derived from the
+    filename (strip ".scan-state.json") -- authoritative because
+    /scan-state?slug= looks up by filename -- and only files whose
+    derived slug fullmatches _SLUG_RE are included. Fields come from
+    the parsed JSON when str-or-None, else None. Never raises:
+    unreadable entries are skipped. With fresh_only, only scans that
+    are fresh (mtime < 900s) and unfinished qualify (see
+    _scan_data_is_active); otherwise any readable state whose phase
+    is not done/error qualifies, however stale (an abandoned/killed
+    scan stuck mid-phase is discoverable for resume; finished scans
+    are excluded by phase)."""
+    try:
+        paths = list(_scan_runs_dir().glob("*.scan-state.json"))
+    except Exception:
+        return []
+    rows = []
+    for path in paths:
+        try:
+            name = path.name
+            if not name.endswith(".scan-state.json"):
+                continue
+            slug = name[:-len(".scan-state.json")]
+            if not _SLUG_RE.fullmatch(slug):
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except Exception:
+                continue
+            data = _read_scan_state(path)
+            if fresh_only:
+                if not _scan_data_is_active(data, path):
+                    continue
+            elif not isinstance(data, dict) \
+                    or data.get("phase") in _SCAN_DONE_PHASES:
+                continue
+
+            def _str_or_none(value):
+                return value if isinstance(value, str) else None
+
+            rows.append((mtime, {
+                "slug": slug,
+                "phase": _str_or_none(data.get("phase")),
+                "updated_at": _str_or_none(data.get("updated_at")),
+                "service": _str_or_none(data.get("service")),
+                "asset_id": _str_or_none(data.get("asset_id")),
+            }))
+        except Exception:
+            continue
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return [row[1] for row in rows]
+
+
+def _active_scans():
+    """Fresh, unfinished scans, newest first (see _collect_scans)."""
+    return _collect_scans(fresh_only=True)
+
+
+def _discoverable_scans():
+    """Unfinished scans regardless of freshness, newest first (see
+    _collect_scans): stale in-progress states a killed/interrupted
+    run or a long traverse gap left behind still surface here so the
+    monitor can resume them, while done/error states never do."""
+    return _collect_scans(fresh_only=False)
+
+
+class _RestoredScanProc:
+    """poll-by-pid stand-in for a scan process spawned before a
+    control-server execv restart: the child (its own session leader)
+    survives the execv, but its Popen object does not. poll() returns
+    None while the pid is alive, else 0 -- the Popen contract that
+    _scan_proc and _stop_scan_processes rely on."""
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        return None if _pid_alive(self.pid) else 0
+
+
+def _scan_launch_path(slug):
+    return _scan_runs_dir() / f"{slug}.scan-launch.json"
+
+
+def _persist_scan_launch(slug, pid, url, service, profile):
+    """Persist a spawned scan's launch metadata next to its scan
+    state, so POST /control-restart's execv (which loses the
+    in-memory _SCAN_PROCS registry while the scan process itself
+    survives) can restore the entry -- a Peacock scan's URL/profile
+    cannot be re-derived from its state file. Best-effort: a write
+    failure must never fail the spawn that just succeeded."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return
+    try:
+        _scan_runs_dir().mkdir(parents=True, exist_ok=True)
+        _scan_launch_path(slug).write_text(json.dumps({
+            "pid": pid, "url": url, "service": service,
+            "profile": profile or ""}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _clear_scan_launch(slug):
+    try:
+        _scan_launch_path(slug).unlink()
+    except Exception:
+        pass
+
+
+def _restore_scan_proc(slug):
+    """Rebuild a registry entry from the persisted launch metadata
+    when the pid is still alive (see _persist_scan_launch); a dead
+    or unverifiable pid clears the stale sidecar. Returns the entry
+    or None."""
+    data = _read_scan_state(_scan_launch_path(slug))
+    if not isinstance(data, dict):
+        return None
+    pid = data.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 \
+            or not _pid_alive(pid):
+        _clear_scan_launch(slug)
+        return None
+    entry = {"proc": _RestoredScanProc(pid),
+             "url": str(data.get("url") or ""),
+             "service": str(data.get("service") or ""),
+             "profile": str(data.get("profile") or "")}
+    _SCAN_PROCS[slug] = entry
+    return entry
+
+
+def _scan_proc(slug):
+    """Live registry entry for slug, or None. Consulting the registry
+    prunes an entry whose process has exited (poll() is not None);
+    a proc without a poll method (test doubles) is treated as live.
+    A registry miss falls back to the persisted launch metadata, so
+    a scan spawned before an execv restart is restored (and then
+    pruned the same way once its pid dies)."""
+    entry = _SCAN_PROCS.get(slug)
+    if entry is None:
+        return _restore_scan_proc(slug)
+    proc = entry.get("proc") if isinstance(entry, dict) else None
+    if proc is None:
+        _SCAN_PROCS.pop(slug, None)
+        _clear_scan_launch(slug)
+        return None
+    try:
+        exited = proc.poll() is not None
+    except AttributeError:
+        return entry
+    except Exception:
+        return entry
+    if exited:
+        _SCAN_PROCS.pop(slug, None)
+        _clear_scan_launch(slug)
+        return None
+    return entry
+
+
+def _spawn_scan(slug, url, service, profile):
+    """Spawn scanner/scan_title.sh for slug and register it; returns
+    the Popen. No env kwarg: the child inherits this server's env
+    (a user-set SCAN_SECONDS applies, otherwise scan_title.sh's
+    SCAN_SECONDS=0 default runs the play pass to episode end)."""
+    runs_dir = _scan_runs_dir()
+    log_path = runs_dir / f"{slug}-scan.log"
+    args = ["sh", str(_scan_title_path()),
+            "--slug", slug, "--service", service, "--url", url]
+    if profile:
+        args += ["--profile", profile]
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log_fh:
+        proc = subprocess.Popen(args, stdout=log_fh,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    _SCAN_PROCS[slug] = {"proc": proc, "url": url, "service": service,
+                         "profile": profile or ""}
+    _persist_scan_launch(slug, getattr(proc, "pid", None), url, service,
+                         profile)
+    return proc
+
+
+def _scan_pids_from_ps(ps_text, slug, self_pid=None):
+    """Pids of a slug's scan processes in `ps -axo pid=,command=`
+    output: live_sample.py / refine_window.py children first, then
+    scan_title.sh shells, pid-sorted within each group. A line
+    matches only when its command carries the slug as the exact
+    value of the process's slug flag (--scan-slug for live_sample,
+    --slug for the others), so a longer slug sharing a prefix does
+    not match. pid 1 and self_pid (default: this process) are
+    excluded. Pure; never raises on odd lines."""
+    if self_pid is None:
+        try:
+            self_pid = os.getpid()
+        except Exception:
+            self_pid = None
+    children = []
+    shells = []
+    seen = set()
+
+    def _flag_matches(cmd, flag):
+        pattern = (re.escape(flag) + r"\s+" + re.escape(slug)
+                   + r"(?:\s|$)")
+        return re.search(pattern, cmd) is not None
+
+    for line in str(ps_text or "").splitlines():
+        m = re.match(r"\s*(\d+)\s+(.*)$", line)
+        if not m:
+            continue
+        try:
+            pid = int(m.group(1))
+        except ValueError:
+            continue
+        cmd = m.group(2)
+        if pid == 1 or pid == self_pid or pid in seen:
+            continue
+        if "live_sample.py" in cmd and _flag_matches(cmd, "--scan-slug"):
+            children.append(pid)
+        elif "refine_window.py" in cmd and _flag_matches(cmd, "--slug"):
+            children.append(pid)
+        elif "scan_title.sh" in cmd and _flag_matches(cmd, "--slug"):
+            shells.append(pid)
+        else:
+            continue
+        seen.add(pid)
+    return sorted(children) + sorted(shells)
+
+
+def _scan_ps_text():
+    """`ps -axo pid=,command=` output, or "" on any failure (macOS
+    has no /proc, so ps is the process table)."""
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,command="],
+            capture_output=True, text=True, timeout=10)
+        return result.stdout or ""
+    except Exception:
+        return ""
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    except Exception:
+        return False
+    return True
+
+
+def _stop_scan_processes(slug):
+    """Stop a slug's scan processes; returns the sorted pids
+    signalled ([] when nothing was running). The registry process
+    (spawned in its own session, so pgid == pid) gets SIGTERM to its
+    process group, up to ~5s to exit, then SIGKILL to the group.
+    External processes (scans launched outside this server) are
+    swept from ps, SIGTERMed children-first, given 3s, then SIGKILLed
+    if they survived. Never raises: ps/signal failures just narrow
+    the result."""
+    signalled = []
+    try:
+        entry = _scan_proc(slug)
+    except Exception:
+        entry = None
+    if entry is not None:
+        proc = entry.get("proc") if isinstance(entry, dict) else None
+        _SCAN_PROCS.pop(slug, None)
+        _clear_scan_launch(slug)
+        pid = getattr(proc, "pid", None) if proc is not None else None
+        if isinstance(pid, int) and not isinstance(pid, bool) \
+                and pid > 1:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except Exception:
+                pass
+            else:
+                signalled.append(pid)
+
+                def _exited():
+                    try:
+                        return proc.poll() is not None
+                    except AttributeError:
+                        return not _pid_alive(pid)
+                    except Exception:
+                        return not _pid_alive(pid)
+
+                deadline = time.monotonic() + 5
+                while not _exited() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not _exited():
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+    try:
+        ext_pids = _scan_pids_from_ps(_scan_ps_text(), slug)
+    except Exception:
+        ext_pids = []
+    ext_pids = [p for p in ext_pids if p not in signalled]
+    termed = []
+    for pid in ext_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            continue
+        termed.append(pid)
+    signalled.extend(termed)
+    if termed:
+        deadline = time.monotonic() + 3
+        survivors = [p for p in termed if _pid_alive(p)]
+        while survivors and time.monotonic() < deadline:
+            time.sleep(0.05)
+            survivors = [p for p in survivors if _pid_alive(p)]
+        for pid in survivors:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+    return sorted(set(signalled))
 
 
 # --- Serve mode (:8080 index.html swap) -------------------------------
@@ -861,7 +1224,7 @@ def _offer_play_uuid(offer):
     """Play UUID from one JW offer, if it is a Disney+ (dnp) offer with a
     /play/ UUID, or a Hulu (hlu) offer with a /watch/ UUID.
 
-    Hulu-on-Disney+ bundle titles (e.g. Rivals) list their Disney+
+    Hulu-on-Disney+ bundle titles list their Disney+
     offer as the *series entity* URL for every episode (no per-episode
     play UUID), but the Hulu offer's /watch/<uuid> is exactly the UUID
     the guest plays at disneyplus.com/play/<same uuid> (verified live).
@@ -1007,8 +1370,9 @@ def _jw_fetch_catalogue(cleaned_title):
 
     # Disney+-package search first (disambiguates same-name shows);
     # fall back to an unfiltered search for Hulu-on-Disney-bundle-only
-    # titles (e.g. Rivals: no dnp package on JW US, but its Hulu episode
-    # UUIDs are the guest's disneyplus.com/play/ UUIDs — verified live).
+    # titles (no dnp package on JW US for some such shows, but their
+    # Hulu episode UUIDs are the guest's disneyplus.com/play/ UUIDs —
+    # verified live).
     node_id = _jw_pick_show(_search(["dnp"]), title)
     if not node_id:
         node_id = _jw_pick_show(_search(None), title)
@@ -1548,6 +1912,13 @@ def _ax_clock_cached(max_age_s: float = _AX_TTL_S):
 _AX_ASSET_UNSET = object()
 _AX_EP_UNSET = _AX_ASSET_UNSET
 _LAST_ASSET_KEY = {"value": _AX_ASSET_UNSET}
+# Last finite pres_max (player seek-slider valuemax) seen for an asset.
+# Disney+ unmounts/remounts the player chrome (and slider) between polls,
+# so pres_max appears in only ~1 in 3 /state responses; stickiness here
+# keeps the displayed duration from flickering to --:-- on the misses.
+# Keyed by asset_key so a new asset never inherits the previous one's
+# duration. Guarded by TRACKER_LOCK in _enrich (handler threads).
+_LAST_PRES_MAX = {"asset_key": None, "value": None}
 
 
 def _ax_invalidate_negative():
@@ -1620,11 +1991,23 @@ class AbsoluteTracker:
         if chunk is None:
             return False
         if chunk["dur_max"] is None:
-            return (chunk["index"] == 0 and (chunk["t_min"] or 0) >= 20
-                    and chunk["samples"] >= 3)
+            # Duration never votes until finite: a legitimate
+            # episode-start content chunk reports dur=None until near
+            # its end (t_min~20 from preload swap-in), indistinguishable
+            # by (t, dur) from a swapped-in preroll ad. The AX
+            # strong-evidence path in the /state handler (presentation
+            # clock frozen while t advances) is the dur-None ad signal;
+            # see the scanner ChunkAdTracker fix for the same lesson.
+            return False
+        # Constant short duration = ad pod -- but only while t stays
+        # within it. An MSE chunk may first report a short finite
+        # duration and then grow (duration -> Infinity/null, which
+        # never updates dur_max); t running past dur_max means the
+        # chunk grew, not that it is still that short ad.
         return (chunk["samples"] >= 2
                 and (chunk["dur_max"] - chunk["dur_first"]) <= 1
-                and chunk["dur_max"] <= 240)
+                and chunk["dur_max"] <= 240
+                and (chunk["t_max"] or 0) <= chunk["dur_max"] + 5)
 
     def _finalize(self, chunk, next_dur):
         dur_max = chunk["dur_max"]
@@ -1876,6 +2259,20 @@ def _enrich(state):
         state["serve_mode"] = _SERVE["mode"]
     seed_info = None
     with TRACKER_LOCK:
+        # Sticky pres_max: refresh the cache on a finite positive
+        # sample, otherwise replay the cached value for this asset
+        # (slider unmounted this poll). pres_now stays live above.
+        pm = state.get("pres_max")
+        if (isinstance(pm, (int, float)) and not isinstance(pm, bool)
+                and 0 < pm < float("inf")):
+            _LAST_PRES_MAX["asset_key"] = asset_key
+            _LAST_PRES_MAX["value"] = pm
+        elif (_LAST_PRES_MAX["value"] is not None
+                and _LAST_PRES_MAX["asset_key"] == asset_key):
+            state["pres_max"] = _LAST_PRES_MAX["value"]
+        elif _LAST_PRES_MAX["asset_key"] != asset_key:
+            _LAST_PRES_MAX["asset_key"] = None
+            _LAST_PRES_MAX["value"] = None
         # Deferred seeding: update() never fetches AX under the lock.
         abs_t, in_ad = TRACKER.update(state, ax_seed=None)
         if TRACKER.needs_seed:
@@ -2468,6 +2865,31 @@ async def _click_seek_bar(cdp, target_pres):
     return True
 
 
+def direct_seek_target(target, dur, pres_max):
+    """Asset-clock target for a direct (no bar-click) presentation seek,
+    or None when the direct path is unsafe.
+
+    The direct set is only valid when ``dur`` is the WHOLE-asset
+    duration: on chunked playback (Disney+) ``dur`` is the current
+    chunk's duration, far below the whole-title ``pres_max``, so
+    target + (dur - pres_max) goes negative and clamps to the chunk
+    start (the seek silently does nothing). Allow a small positive
+    offset (Peacock whole-asset case: dur >= pres_max - 30) only;
+    anything else falls through to the bar-click path. Pure helper."""
+    vals = []
+    for v in (target, dur, pres_max):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        f = float(v)
+        if f != f or f in (float("inf"), float("-inf")):
+            return None
+        vals.append(f)
+    tgt, dur_f, pres_max_f = vals
+    if dur_f < pres_max_f - 30:
+        return None
+    return tgt + (dur_f - pres_max_f)
+
+
 async def _seek_pres_async(target):
     """Seek by PRESENTATION time via the player's own seek-bar click.
 
@@ -2485,10 +2907,11 @@ async def _seek_pres_async(target):
         # two durations (asset dur - presentation dur), not from the
         # stepwise-floor valuenow.
         st0 = json.loads(await cdp.eval(STATE_EXPR))
-        if (not st0.get("paused") and st0.get("t") is not None
-                and st0.get("pres_max") and st0.get("dur")):
-            offset = float(st0["dur"]) - float(st0["pres_max"])
-            asset_target = float(target) + offset
+        asset_target = None
+        if not st0.get("paused") and st0.get("t") is not None:
+            asset_target = direct_seek_target(
+                target, st0.get("dur"), st0.get("pres_max"))
+        if asset_target is not None:
             await cdp.eval(js_action("seek", {"t": [repr(asset_target)]}))
             await asyncio.sleep(1.2)
             now = json.loads(await cdp.eval(STATE_EXPR))
@@ -2617,6 +3040,30 @@ def _handle_scan_state(params):
     return 200, body
 
 
+def _handle_scan_active(params):
+    """Fresh scans drive "active"/"scans" (player gating relies on
+    that freshness). The top-level slug/phase/updated_at mirror the
+    newest fresh scan when one exists, else the newest discoverable
+    (stale but unfinished) scan, else nulls -- so a monitor reload
+    after a long traverse gap or a killed run still finds the scan
+    to resume instead of reporting "No scan running". The full
+    discoverable list (which may duplicate the fresh subset) rides
+    along as "discoverable"."""
+    scans = _active_scans()
+    discoverable = _discoverable_scans()
+    newest = scans[0] if scans else (
+        discoverable[0] if discoverable else None)
+    return 200, {
+        "ok": True,
+        "active": bool(scans),
+        "slug": newest["slug"] if newest else None,
+        "phase": newest["phase"] if newest else None,
+        "updated_at": newest["updated_at"] if newest else None,
+        "scans": scans,
+        "discoverable": discoverable,
+    }
+
+
 def _handle_catalogue(params):
     cleaned = _clean_show_title(_param(params, "title"))
     episodes = _catalogue_for_title(cleaned, allow_fetch=True)
@@ -2672,24 +3119,138 @@ def _handle_scan_start(params):
         slug = _derive_slug(cleaned_title)
     if not _SLUG_RE.fullmatch(slug):
         return 400, {"ok": False, "error": "invalid slug"}
-    if _scan_is_active_for_slug(slug):
-        return 409, {"ok": False, "error": "scan already active for slug"}
-    runs_dir = _scan_runs_dir()
-    log_path = runs_dir / f"{slug}-scan.log"
-    args = ["sh", str(_scan_title_path()),
-            "--slug", slug, "--service", service, "--url", url]
-    if profile:
-        args += ["--profile", profile]
-    try:
-        runs_dir.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "ab") as log_fh:
-            subprocess.Popen(args, stdout=log_fh,
-                             stderr=subprocess.STDOUT,
-                             start_new_session=True)
-    except Exception as exc:
-        return 502, {"ok": False, "error": repr(exc)}
+    log_path = _scan_runs_dir() / f"{slug}-scan.log"
+    # Atomic check-and-spawn: the scan-state file alone is not
+    # enough -- a just-spawned scan has not written it yet (and the
+    # state may be stale/missing), so also consult the live process
+    # registry, and hold the lock across both checks and the spawn
+    # so concurrent /scan requests cannot race past them.
+    with _SCAN_SPAWN_LOCK:
+        if _scan_is_active_for_slug(slug) \
+                or _scan_proc(slug) is not None:
+            return 409, {"ok": False,
+                         "error": "scan already active for slug"}
+        try:
+            _spawn_scan(slug, url, service, profile)
+        except Exception as exc:
+            return 502, {"ok": False, "error": repr(exc)}
     return 202, {"ok": True, "slug": slug, "url": url,
                  "service": service, "log": str(log_path)}
+
+
+def _handle_scan_stop(params):
+    slug = str(_param(params, "slug") or "").strip()
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    stopped = _stop_scan_processes(slug)
+    if stopped:
+        return 200, {"ok": True, "slug": slug, "stopped": stopped}
+    return 404, {"ok": False,
+                 "error": "no running scan processes for slug"}
+
+
+def _handle_scan_restart(params):
+    slug = str(_param(params, "slug") or "").strip()
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    # Hold the spawn lock across determine-args/stop/spawn so a
+    # concurrent /scan cannot slip in between the stop (which drops
+    # the registry entry) and the respawn. Relaunch args are
+    # determined BEFORE stopping: the registry entry is dropped by
+    # _stop_scan_processes. (The entry may be one restored from the
+    # persisted launch metadata after an execv restart -- see
+    # _restore_scan_proc -- which is what makes a Peacock scan
+    # restartable across a control restart at all.)
+    with _SCAN_SPAWN_LOCK:
+        entry = _scan_proc(slug)
+        if entry is not None:
+            url = str(entry.get("url") or "")
+            service = str(entry.get("service") or "")
+            profile = str(entry.get("profile") or "")
+        else:
+            state = _read_scan_state(_scan_state_path(slug))
+            asset_id = state.get("asset_id") if isinstance(state, dict) \
+                else None
+            if isinstance(state, dict) \
+                    and state.get("service") in ("disneyplus", "disney") \
+                    and isinstance(asset_id, str) and asset_id:
+                url = f"https://www.disneyplus.com/play/{asset_id}"
+                service = "disney"
+                profile = ""
+            else:
+                return 409, {"ok": False,
+                             "error": "cannot restart: scan was not started "
+                                      "by the control server and its URL "
+                                      "cannot be derived (use Stop, then "
+                                      "Start scan)"}
+        _stop_scan_processes(slug)
+        time.sleep(1)
+        try:
+            _spawn_scan(slug, url, service, profile)
+        except Exception as exc:
+            return 502, {"ok": False, "error": repr(exc)}
+    return 202, {"ok": True, "slug": slug, "url": url,
+                 "service": service}
+
+
+def _handle_promote(params):
+    """POST /promote?slug=: eyes-free promotion via a promote_filter.py
+    subprocess (--apply: guest extension storage + library registry,
+    takes effect immediately). This handler never talks CDP itself;
+    the subprocess does (and prints a single-line JSON summary last)."""
+    slug = str(_param(params, "slug") or "").strip()
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    runs_dir = _scan_runs_dir()
+    if not (runs_dir / f"{slug}.asset.json").exists() \
+            or not (runs_dir / f"{slug}.syft.json").exists():
+        return 404, {"ok": False,
+                     "error": f"no scan artifacts for slug {slug}"}
+    try:
+        result = subprocess.run(
+            [sys.executable, str(_scan_promote_path()),
+             "--slug", slug, "--runs-dir", str(runs_dir), "--apply"],
+            capture_output=True, text=True, timeout=180)
+    except Exception as exc:
+        return 502, {"ok": False, "error": repr(exc)}
+    tail = "\n".join(part for part in
+                     ((result.stderr or "").strip(),
+                      (result.stdout or "").strip()) if part)[-2000:]
+    lines = [line for line in (result.stdout or "").splitlines()
+             if line.strip()]
+    parsed = None
+    if lines:
+        try:
+            candidate = json.loads(lines[-1])
+        except (TypeError, ValueError):
+            candidate = None
+        if isinstance(candidate, dict):
+            parsed = candidate
+    if result.returncode != 0 or parsed is None \
+            or parsed.get("ok") is not True:
+        return 502, {"ok": False, "error": tail or "promote failed"}
+    parsed["ok"] = True
+    return 200, parsed
+
+
+def _schedule_control_restart():
+    """Restart this server in place: after a beat (so the 200 reply
+    flushes), execv a fresh interpreter on the stored bind/port.
+    The environment is inherited across execv (CDP_PORT preserved)."""
+
+    def _run():
+        time.sleep(1.5)
+        os.execv(sys.executable,
+                 [sys.executable, os.path.abspath(__file__),
+                  "--bind", _CONTROL_BIND, "--port", str(_CONTROL_PORT)])
+
+    threading.Thread(target=_run, daemon=True,
+                     name="control-restart").start()
+
+
+def _handle_control_restart(params=None):
+    _schedule_control_restart()
+    return 200, {"ok": True, "restarting": True}
 
 
 def _handle_serve_mode_status():
@@ -2713,8 +3274,18 @@ def handle(action, params):
         return _handle_play_asset(params)
     if action == "scan":
         return _handle_scan_start(params)
+    if action == "scan-stop":
+        return _handle_scan_stop(params)
+    if action == "scan-restart":
+        return _handle_scan_restart(params)
+    if action == "promote":
+        return _handle_promote(params)
+    if action == "control-restart":
+        return _handle_control_restart(params)
     if action == "scan-state":
         return _handle_scan_state(params)
+    if action == "scan-active":
+        return _handle_scan_active(params)
     if action == "catalogue":
         return _handle_catalogue(params)
     if action == "episode":
@@ -2867,10 +3438,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global _CONTROL_BIND, _CONTROL_PORT
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--bind", required=True, help="address to bind (Tailscale IPv4)")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
+    _CONTROL_BIND = args.bind
+    _CONTROL_PORT = args.port
     # Larger listen backlog than socketserver's default (5): the
     # player polls /state concurrently with action requests, and a
     # burst of simultaneous connects otherwise resets clients

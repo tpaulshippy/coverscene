@@ -7,7 +7,7 @@ verifier), applies deterministic fail-to-review rules, and emits
 plus `.skp`/`.mcf` exports that the filter extension (product 1)
 imports — no code edits needed to ship a new title.
 
-Originally "POC pipeline step 1" (`POC-NEXT-STEPS.md`): the offline,
+Originally "POC pipeline step 1": the offline,
 deterministic half of the interval pipeline for one exact asset.
 The rules/evaluate core is Python 3 stdlib only; detection stages need
 their packages (`nudenet`, Pillow, vncdotool's websockets — see
@@ -34,11 +34,15 @@ exact-asset video (user-provided, offline)          OR live guest playback
 keyframe images + timestamps.txt (content-time seconds)   in-memory frames + t
   |                                                    |
   +----------------->  NudeNetClassifier  <------------+
+  |                    + SafetyClassifier (live_sample only:
+  |                      ONNX NSFW/NSFL/SFW, recorded per frame)
                       [implemented, local ONNX]
   v
-frame records {t, classifier, verifier, error}
+frame records {t, classifier, safety, verifier, error}
   |
-  |  verifier, suspicious frames only       [vlm_verifier.py: Ollama Qwen3-VL]
+  |  verifier (--vlm-on: scan_title localize = always, every
+  |  scored frame; suspect modes/refinement = combined suspects,
+  |  plus periodic audits)     [vlm_verifier.py: Ollama Qwen3-VL]
   v
 rules.build_intervals()                     [implemented, deterministic]
   |
@@ -63,7 +67,7 @@ Output intervals are **unpadded** content-time seconds keyed by
 playback asset UUID. `--js-fragment` output (paste into the
 extension's bundled `intervals.js`) remains as the legacy fallback;
 filter files are the normal distribution path now. A Pages-hosted
-fetch is a documented revisit trigger (see `../DECISION.md`), not
+fetch is a documented revisit trigger (see `../README.md`), not
 current work.
 
 ## Rules and thresholds (`rules.py`)
@@ -71,6 +75,7 @@ current work.
 | Setting | Default | Rationale |
 |---|---|---|
 | `suspect_threshold` | 0.08 | Cheap classifier runs hot/low: anything at/above is "suspicious" and earns a verifier call. High recall at this gate; precision is the verifier's job. |
+| `safety_threshold` (live_sample `--safety-threshold`) | 0.5 | Safety suspect: max(NSFW, NSFL) at/above 0.5 earns a verifier call in suspect mode (and shot mode). Safety scores are recorded separately (`safety`/`safety_error`) and never auto-confirm. |
 | `auto_threshold` | 0.60 | At/above this the classifier alone confirms; no verifier call needed. |
 | `verifier_accept` | 0.70 | Verifier at/above confirms a suspect frame. |
 | `verifier_reject` | 0.30 | Verifier at/below rejects it. Between 0.30 and 0.70 the verifier abstains -> human review. |
@@ -104,8 +109,7 @@ Decision per point, fail-to-review (errors are never silently dropped):
 
 These are POC starting points, **not validated**. Before trusting any
 tier: measure precision/recall on a labeled set including swimwear,
-statuary/art, medical, and breastfeeding edge cases (per
-`POC-NEXT-STEPS.md`), then tune.
+statuary/art, medical, and breastfeeding edge cases, then tune.
 
 ## Files
 
@@ -115,8 +119,7 @@ statuary/art, medical, and breastfeeding edge cases (per
 - `run_pipeline.py` — CLI: frames JSONL -> asset JSON (+ JS fragment).
 - `detect.py` — detection adapters. ffmpeg keyframe extraction and the
   NudeNet classifier are implemented (the latter verified against the
-  installed `nudenet` package; scoring is in-memory); PySceneDetect is
-  still an honest stub.
+  installed `nudenet` package; scoring is in-memory).
 - `live_sample.py` — live monitor: CDP viewport capture + `currentTime`
   at each tick, scene-diff gating, NudeNet scoring, JSONL records out.
   Frames never touch disk (see "Live sampling" below).
@@ -179,7 +182,7 @@ recording involved: frames are captured over CDP into RAM, scored, and
 dropped; only `{t, classifier, verifier, hits, diff}` records persist.
 
 ```sh
-# CDP tunnel to the guest first (see POC-NEXT-STEPS "Reproduce the proof")
+# CDP tunnel to the guest first (see ../windows-vm/README.md)
 python3 -m pip install --user nudenet   # once; Pillow/websockets come with vncdotool
 CDP_PORT=9223 python3 live_sample.py --seconds 180 \
     --out runs/the-office-s1e1.frames.jsonl
@@ -260,13 +263,9 @@ written. Output lands in gitignored `runs/qa/<episode>/` as JPEGs +
 
 Further episodes/titles are scanned only after a human has watched the edited results and verified the intervals.
 
-## What `detect.py` still needs
+## Status: what `detect.py` has and still needs
 
-1. **PySceneDetect**: install it, verify the current API against the
-   installed version, then implement `PySceneDetectKeyframeExtractor`
-   (today it tries the import and raises `RuntimeError`). Live sampling
-   currently gates on frame diff instead.
-2. **Verifier stage**: DONE (2026-12-29) — `vlm_verifier.py`
+1. **Verifier stage**: DONE (2026-12-29) — `vlm_verifier.py`
    (`OllamaVLMVerifier`, local Ollama `qwen3-vl:2b-instruct`) returns
    per-category severities for the ten visual categories above
    (0-3) + a one-line description; errors/refusals fail to review.
@@ -275,12 +274,15 @@ Further episodes/titles are scanned only after a human has watched the edited re
    but Disney+ chunk rollover loops on short intro chunks when
    paused — play-through positioning still required there, and
    Peacock paused seeking skips ad pods so step/play clocks
-   diverge). `safety_classifier.py` (NSFW/NSFL/SFW ONNX) built but
-   not yet wired into the sampler. Threshold calibration on
+   diverge). `safety_classifier.py` (NSFW/NSFL/SFW ONNX) is wired into
+   `live_sample.py` as a per-frame first-stage scorer (`--safety on` by
+   default; `safety`/`safety_error` recorded per record, and
+   max(NSFW,NSFL) >= 0.5 counts as a suspect for VLM triggering, never
+   auto-confirm). Threshold calibration on
    labeled frames remains open (kissing now scores in its own
    category; the 2B may still over-fire `sexual_activity` on
    intimate close-ups).
-3. **Real labeled set**: labeled intervals on real content (with the
+2. **Real labeled set**: labeled intervals on real content (with the
    swimwear/statuary/medical/breastfeeding edge cases) to validate
    precision/recall and tune every threshold above — starting with
    `auto_threshold` (see statue finding). Until then, treat all tiers

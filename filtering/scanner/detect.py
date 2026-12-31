@@ -1,4 +1,4 @@
-"""Detection-stage adapters: interface-only, honestly stubbed (stdlib only).
+"""Detection-stage adapters (stdlib only).
 
 This module must stay importable with the Python standard library alone.
 Nothing here guesses third-party APIs:
@@ -9,9 +9,10 @@ Nothing here guesses third-party APIs:
   ``nudenet`` package (``NudeDetector.detect`` accepts a path, bytes, or
   an ``np.ndarray`` and returns ``[{"class", "score", "box"}]``). Scoring
   works fully in memory -- live sampling never writes frames to disk.
-* ``PySceneDetectKeyframeExtractor`` still only try-imports and raises:
-  its call surface is not verified in this POC yet (ffmpeg extraction
-  covers offline files; the live sampler gates on frame diff instead).
+
+Offline keyframes come from ffmpeg (the live sampler gates on frame
+diff instead); a PySceneDetect adapter was considered and dropped --
+its unimplemented stub raised on every call and nothing used it.
 """
 
 from __future__ import annotations
@@ -25,8 +26,6 @@ __all__ = [
     "Classifier",
     "Verifier",
     "extract_keyframes_ffmpeg",
-    "PySceneDetectKeyframeExtractor",
-    "SceneDetectExtractor",
     "NudeNetClassifier",
     "NudeNetDetector",
     "EXPOSED_LABELS",
@@ -110,37 +109,6 @@ def extract_keyframes_ffmpeg(
             + " | ".join(tail)
         )
     return sorted(out.glob("frame_*.png"))
-
-
-class PySceneDetectKeyframeExtractor:
-    """TODO(POC): verify the PySceneDetect API before use. Do not guess.
-
-    Intent once verified: scene-detect ``video_path`` and return keyframe
-    image paths + content-time timestamps, replacing
-    ``extract_keyframes_ffmpeg`` as the keyframe source.
-    """
-
-    def __init__(self, *args, **kwargs) -> None:
-        try:
-            import scenedetect  # noqa: F401
-        except ImportError as exc:
-            raise RuntimeError(
-                "PySceneDetect is not installed; install it (e.g. "
-                "'pip install scenedetect[opencv]') and verify its current "
-                "API before wiring this adapter -- the call surface is "
-                "deliberately not guessed here"
-            ) from exc
-        raise RuntimeError(
-            "PySceneDetect is installed but this adapter's API usage is "
-            "unverified in the POC; TODO: verify the scenedetect API "
-            "against the installed version, then implement __call__"
-        )
-
-    def __call__(self, video_path: Union[str, Path], out_dir: Union[str, Path]) -> list:
-        raise RuntimeError("PySceneDetect adapter is not implemented (see TODO above)")
-
-
-SceneDetectExtractor = PySceneDetectKeyframeExtractor
 
 
 # Labels whose exposure counts toward the pipeline classifier score.

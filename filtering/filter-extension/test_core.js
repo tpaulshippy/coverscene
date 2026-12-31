@@ -55,6 +55,109 @@ test('isIntervalActiveAt honours pad and rejects non-finite t', () => {
   assert.equal(core.isIntervalActiveAt(105, iv, 0), true);
 });
 
+test('ACTION_PRECEDENCE is strongest-first and exported on core', () => {
+  assert.deepEqual(core.ACTION_PRECEDENCE, ['skip', 'mute', 'blank', 'blur', 'fast']);
+});
+
+test('activeSegmentAt: no match / non-array / non-finite t -> null', () => {
+  const segs = [{ start: 100, end: 110, action: 'blank' }];
+  assert.equal(core.activeSegmentAt(150, segs, 1), null);
+  assert.equal(core.activeSegmentAt(105, [], 1), null);
+  assert.equal(core.activeSegmentAt(105, undefined, 1), null);
+  assert.equal(core.activeSegmentAt(105, null, 1), null);
+  assert.equal(core.activeSegmentAt(105, 'nope', 1), null);
+  assert.equal(core.activeSegmentAt(NaN, segs, 1), null);
+  assert.equal(core.activeSegmentAt(Infinity, segs, 1), null);
+  assert.equal(core.activeSegmentAt('105', segs, 1), null);
+});
+
+test('activeSegmentAt: single match returns the same object, pad honored', () => {
+  const a = { start: 100, end: 110, action: 'mute' };
+  const b = { start: 200, end: 205, action: 'blank' };
+  assert.equal(core.activeSegmentAt(105, [a, b], 0), a);
+  assert.equal(core.activeSegmentAt(99, [a, b], 1), a);   // start - pad
+  assert.equal(core.activeSegmentAt(111, [a, b], 1), a);  // end + pad
+  assert.equal(core.activeSegmentAt(98.9, [a, b], 1), null);
+  assert.equal(core.activeSegmentAt(111.1, [a, b], 1), null);
+  // No pad argument behaves like pad 0.
+  assert.equal(core.activeSegmentAt(204, [a, b]), b);
+});
+
+test('activeSegmentAt: overlap precedence skip > mute > blank > blur > fast', () => {
+  const blank = { start: 100, end: 110, action: 'blank' };
+  const skip = { start: 102, end: 108, action: 'skip' };
+  assert.equal(core.activeSegmentAt(105, [blank, skip], 0), skip);
+  assert.equal(core.activeSegmentAt(105, [skip, blank], 0), skip);
+
+  const mute = { start: 100, end: 110, action: 'mute' };
+  const blur = { start: 102, end: 108, action: 'blur' };
+  assert.equal(core.activeSegmentAt(105, [blur, mute], 0), mute);
+
+  const fast = { start: 100, end: 110, action: 'fast' };
+  assert.equal(core.activeSegmentAt(105, [fast, blank], 0), blank);
+
+  // Full strength ordering against a common overlapping partner.
+  const byAction = {};
+  for (const act of ['skip', 'mute', 'blank', 'blur', 'fast']) {
+    byAction[act] = { start: 100, end: 110, action: act };
+  }
+  const all = Object.values(byAction);
+  assert.equal(core.activeSegmentAt(105, all, 0), byAction.skip);
+  assert.equal(core.activeSegmentAt(105, all.filter((s) => s.action !== 'skip'), 0), byAction.mute);
+  assert.equal(
+    core.activeSegmentAt(105, all.filter((s) => !['skip', 'mute'].includes(s.action)), 0),
+    byAction.blank);
+});
+
+test('activeSegmentAt: missing/invalid action counts as blank for precedence', () => {
+  const invalid = { start: 102, end: 108, action: 'bogus' };
+  const fast = { start: 100, end: 110, action: 'fast' };
+  const blur = { start: 100, end: 110, action: 'blur' };
+  const mute = { start: 100, end: 110, action: 'mute' };
+  const missing = { start: 101, end: 109 };
+  // Invalid == blank, so it beats blur/fast but loses to mute.
+  assert.equal(core.activeSegmentAt(105, [fast, invalid], 0), invalid);
+  assert.equal(core.activeSegmentAt(105, [blur, invalid], 0), invalid);
+  assert.equal(core.activeSegmentAt(105, [mute, invalid], 0), mute);
+  // Missing action behaves the same way.
+  assert.equal(core.activeSegmentAt(105, [fast, missing], 0), missing);
+  assert.equal(core.activeSegmentAt(105, [mute, missing], 0), mute);
+});
+
+test('activeSegmentAt: ties go to earliest start, then earliest end', () => {
+  const early = { start: 100, end: 110, action: 'blank' };
+  const late = { start: 102, end: 108, action: 'blank' };
+  assert.equal(core.activeSegmentAt(105, [late, early], 0), early);
+  assert.equal(core.activeSegmentAt(105, [early, late], 0), early);
+
+  const short = { start: 100, end: 108, action: 'mute' };
+  const longSeg = { start: 100, end: 110, action: 'mute' };
+  assert.equal(core.activeSegmentAt(105, [longSeg, short], 0), short);
+
+  // Precedence beats an earlier start with a weaker action.
+  const earlyFast = { start: 90, end: 110, action: 'fast' };
+  const lateSkip = { start: 102, end: 108, action: 'skip' };
+  assert.equal(core.activeSegmentAt(105, [earlyFast, lateSkip], 0), lateSkip);
+});
+
+test('activeSegmentAt: invalid entries skipped, zero-length may match', () => {
+  const good = { start: 100, end: 110, action: 'blank' };
+  const junk = [
+    null, undefined, 'junk', 42,
+    { start: NaN, end: 110, action: 'skip' },
+    { start: 100, end: Infinity, action: 'skip' },
+    { start: '100', end: '110', action: 'skip' },
+    { start: 110, end: 100, action: 'skip' }, // end < start
+  ];
+  assert.equal(core.activeSegmentAt(105, [...junk, good], 0), good);
+  assert.equal(core.activeSegmentAt(105, junk, 0), null);
+
+  const point = { start: 105, end: 105, action: 'mute' };
+  assert.equal(core.activeSegmentAt(105, [point], 0), point);
+  assert.equal(core.activeSegmentAt(106, [point], 1), point); // via pad
+  assert.equal(core.activeSegmentAt(106, [point], 0), null);
+});
+
 test('detectAd: text signals hit, innocent substrings miss', () => {
   assert.equal(core.detectAd({ text: 'Ad 1 of 2', classNames: '' }).isAd, true);
   assert.equal(core.detectAd({ text: 'Your video will resume in 5', classNames: '' }).isAd, true);
@@ -203,4 +306,109 @@ test('mapper: paused observations do not drift or resync', () => {
   const r = m.update(obs(100, 60, { playing: false }));
   assert.equal(r.contentT, 100);
   assert.equal(r.resynced, false);
+});
+
+test('parseTimestamp accepts plain, comma-decimal and colon forms', () => {
+  assert.equal(core.parseTimestamp('90'), 90);
+  assert.equal(core.parseTimestamp('90.5'), 90.5);
+  assert.equal(core.parseTimestamp('90,5'), 90.5);
+  assert.equal(core.parseTimestamp('0'), 0);
+  assert.equal(core.parseTimestamp('  90  '), 90);
+  assert.equal(core.parseTimestamp('2:03'), 123);
+  assert.equal(core.parseTimestamp('02:03'), 123);
+  assert.equal(core.parseTimestamp('1:02:03'), 3723);
+  assert.equal(core.parseTimestamp('3723.5'), 3723.5);
+  assert.equal(core.parseTimestamp('1:02:03.5'), 3723.5);
+  assert.equal(core.parseTimestamp('1:02.5'), 62.5);
+  assert.equal(core.parseTimestamp(' 1:02:03 '), 3723);
+});
+
+test('parseTimestamp rejects junk, negatives, empty and out-of-range parts', () => {
+  const bad = ['1:99', '-5', 'abc', '', '1:2:3:4', '12:34abc', '1:60', '1:00:60',
+    '1::03', ':30', '30:', '   ', '-1:30', '90.5.5', '1.5:30', '12:34:56x'];
+  for (const s of bad) {
+    assert.ok(Number.isNaN(core.parseTimestamp(s)), `expected NaN for ${JSON.stringify(s)}`);
+  }
+  for (const v of [undefined, null, 90, NaN, {}, []]) {
+    assert.ok(Number.isNaN(core.parseTimestamp(v)), `expected NaN for ${String(v)}`);
+  }
+});
+
+test('sortSegments sorts, rounds to ms, drops invalid and preserves fields', () => {
+  const input = [
+    { start: 10, end: 20, label: 'b' },
+    { start: 1.23456, end: 2.34567, label: 'a', extra: 42 },
+    { start: 10, end: 15, label: 'b-shorter' },
+    { start: 5, end: 5, label: 'zero-length' },
+    { start: 9, end: 3, label: 'reversed' },
+    { start: -1, end: 5, label: 'negative' },
+    { start: NaN, end: 5 },
+    { start: 1, end: Infinity },
+    { start: '1', end: 5 },
+    null,
+    'junk',
+    { start: 30, end: 40 },
+  ];
+  const snapshot = JSON.parse(JSON.stringify(input.slice(0, 3)));
+  const out = core.sortSegments(input);
+  assert.deepEqual(out, [
+    { start: 1.235, end: 2.346, label: 'a', extra: 42 },
+    { start: 10, end: 15, label: 'b-shorter' },
+    { start: 10, end: 20, label: 'b' },
+    { start: 30, end: 40 },
+  ]);
+  // Non-mutation: input order/values unchanged, results are new objects.
+  assert.deepEqual(input.slice(0, 3), snapshot);
+  assert.equal(input[0].label, 'b');
+  assert.notEqual(out[2], input[0]);
+  assert.notEqual(out, input);
+  assert.deepEqual(core.sortSegments(undefined), []);
+  assert.deepEqual(core.sortSegments(null), []);
+  assert.deepEqual(core.sortSegments('nope'), []);
+  assert.deepEqual(core.sortSegments([]), []);
+});
+
+test('validateSegmentTimes: ok, ordering, negative, finite and duration bounds', () => {
+  assert.equal(core.validateSegmentTimes(0, 10, 100), null);
+  assert.equal(core.validateSegmentTimes(5, 10, 10), null); // end == duration is ok
+  assert.ok(core.validateSegmentTimes(10, 10, 100));       // end <= start
+  assert.ok(core.validateSegmentTimes(10, 9, 100));
+  assert.ok(core.validateSegmentTimes(-1, 10, 100));       // negative start
+  assert.ok(core.validateSegmentTimes(NaN, 10, 100));      // non-finite
+  assert.ok(core.validateSegmentTimes(0, Infinity, 100));
+  assert.ok(core.validateSegmentTimes('0', 10, 100));
+  const beyond = core.validateSegmentTimes(0, 101, 100);
+  assert.ok(beyond);
+  assert.match(beyond, /duration/);
+  assert.match(beyond, /100/);
+  // No duration (null/undefined/NaN): no upper-bound check.
+  assert.equal(core.validateSegmentTimes(0, 99999, null), null);
+  assert.equal(core.validateSegmentTimes(0, 99999, undefined), null);
+  assert.equal(core.validateSegmentTimes(0, 99999, NaN), null);
+});
+
+test('findOverlaps: none, one pair, touching is not overlap, sorted indices', () => {
+  assert.deepEqual(core.findOverlaps([]), []);
+  assert.deepEqual(core.findOverlaps(null), []);
+  assert.deepEqual(core.findOverlaps(undefined), []);
+  // Disjoint segments.
+  assert.deepEqual(core.findOverlaps([{ start: 0, end: 10 }, { start: 20, end: 30 }]), []);
+  // Touching (end == next start) is NOT an overlap.
+  assert.deepEqual(core.findOverlaps([{ start: 0, end: 10 }, { start: 10, end: 20 }]), []);
+  // One overlapping pair.
+  assert.deepEqual(
+    core.findOverlaps([{ start: 0, end: 10 }, { start: 5, end: 15 }, { start: 20, end: 30 }]),
+    [[0, 1]]);
+  // Indices are into sorted order, regardless of input order.
+  assert.deepEqual(
+    core.findOverlaps([{ start: 20, end: 30 }, { start: 5, end: 15 }, { start: 0, end: 10 }]),
+    [[0, 1]]);
+  // A segment nested in an earlier one overlaps that earlier segment too.
+  assert.deepEqual(
+    core.findOverlaps([{ start: 0, end: 20 }, { start: 5, end: 10 }, { start: 12, end: 15 }]),
+    [[0, 1], [0, 2]]);
+  // Invalid/zero-length entries are dropped before indexing.
+  assert.deepEqual(
+    core.findOverlaps([{ start: 0, end: 10 }, { start: 5, end: 5 }, { start: 5, end: 15 }]),
+    [[0, 1]]);
 });

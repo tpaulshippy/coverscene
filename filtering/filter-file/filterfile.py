@@ -80,6 +80,12 @@ _SKP_ACTION_WORD = {
 }
 _MCF_LEVEL_WORD = {1: "low", 2: "medium", 3: "high"}
 _MCF_LEVEL_FROM_WORD = {v: k for k, v in _MCF_LEVEL_WORD.items()}
+# Service NOTE lines in .mcf headers carry identifiers (the serializer
+# emits "NOTE <SERVICE> <uuid>"); a NOTE line counts as an identifier
+# when its service is known or its value is a playback UUID.
+_MCF_IDENTIFIER_SERVICES = {"peacock", "disneyplus", "hulu"}
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
 ARROW_RE = re.compile(
     r"^\s*((?:\d+:)?\d{1,2}:\d{2}(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
@@ -122,6 +128,16 @@ def categorize(label):
     if re.search(r"oth|bor", l):
         return "other"
     return None
+
+
+def _category_from_label(core):
+    """Category for a label whose first token is the category word: exact
+    scanner-map hit wins (underscore names like substance_use), then the
+    free-text categorize over the whole label / the token. Covers the
+    bare CMN word "substance", which categorize() alone cannot map."""
+    parts = str(core or "").strip().split()
+    first = parts[0].lower() if parts else ""
+    return SCANNER_CATEGORY_MAP.get(first) or categorize(core) or categorize(first)
 
 
 def _action_from_label(label):
@@ -214,17 +230,23 @@ def normalize_filter(obj, default_action="blank"):
 
 
 def intervals_by_asset(flt):
-    """{playback asset UUID: [{start,end[,tags]}, ...]} from identifiers.
+    """{playback asset UUID: [{start,end[,action][,tags]}, ...]}.
 
-    A segment's ``tags`` are included only when non-empty (guest storage
-    carries them for a future player preference); untagged segments keep
-    the legacy {start, end} shape exactly.
+    From identifiers. A segment's ``action`` is included only when it is
+    in ACTIONS (segments straight from normalize_filter always carry a
+    valid action, so panel-saved filters carry it into playback storage);
+    its ``tags`` are included only when non-empty (guest storage carries
+    them for a future player preference). Actionless/untagged segments
+    keep the legacy {start, end} shape exactly. Mirrors the JS
+    intervalsByAsset in filtering/filter-extension/filterfile.js.
     """
     out = {}
     for _service, asset_id in (flt.get("identifiers") or {}).items():
         items = []
         for s in flt.get("segments", []):
             item = {"start": s["start"], "end": s["end"]}
+            if s.get("action") in ACTIONS:
+                item["action"] = s["action"]
             tags = _valid_tags(s.get("tags")) or []
             if tags:
                 item["tags"] = list(tags)
@@ -314,7 +336,7 @@ def parse_skp(text, filename=""):
             continue
         core = re.sub(r"\(.*?\)", "", label)
         core = re.sub(r"\[.*?\]", "", core)
-        cat = categorize(core)
+        cat = _category_from_label(core)
         if not cat:
             continue
         lvl = re.search(r"\d", core)
@@ -374,7 +396,7 @@ def serialize_skp(flt):
 
 def parse_mcf(text):
     lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    meta, segments = {}, []
+    meta, segments, identifiers = {}, [], {}
     i = 0
     in_note = False
     while i < len(lines):
@@ -400,28 +422,36 @@ def parse_mcf(text):
             in_note = False
             continue
         if in_note and line.strip():
+            idm = re.match(r"(?i)^NOTE\s+([A-Za-z][A-Za-z0-9_-]*)\s+(\S+)\s*$",
+                           line.strip())
+            if idm and (idm.group(1).lower() in _MCF_IDENTIFIER_SERVICES
+                        or _UUID_RE.match(idm.group(2))):
+                identifiers[idm.group(1).lower()] = idm.group(2)
+                i += 1
+                continue
             kv = re.match(r"^([A-Za-z]+)\s+(.+)$", line.strip())
             if kv:
                 meta[kv.group(1).upper()] = kv.group(2).strip()
         i += 1
     flt = {"title": meta.get("TITLE", ""), "segments": segments}
+    if identifiers:
+        flt["identifiers"] = identifiers
     if meta.get("YEAR", "").isdigit():
         flt["year"] = int(meta["YEAR"])
     return normalize_filter(flt)
 
 
 def _parse_mcf_payload(payload, m):
-    kv = re.match(r"^([A-Za-z]+)\s*=\s*([A-Za-z0-9]+)\s*(.*)$", payload)
+    kv = re.match(r"^([A-Za-z_]+)\s*=\s*([A-Za-z0-9]+)\s*(.*)$", payload)
     if kv:
-        cat = categorize(kv.group(1)) or SCANNER_CATEGORY_MAP.get(kv.group(1).lower())
-        if not cat:
-            cat = "other"
+        cat = (SCANNER_CATEGORY_MAP.get(kv.group(1).lower())
+               or categorize(kv.group(1)) or "other")
         level = _MCF_LEVEL_FROM_WORD.get(kv.group(2).lower(), 2)
         note = kv.group(3).strip()
         action = "blank"
     else:
         core = re.sub(r"\(.*?\)", "", payload)
-        cat = categorize(core)
+        cat = _category_from_label(core)
         if not cat:
             return None
         lvl = re.search(r"\d", core)
@@ -452,11 +482,30 @@ def serialize_mcf(flt):
     out.append("")
     for s in flt.get("segments", []):
         out.append(f"{format_clock(s['start'])} --> {format_clock(s['end'])}")
-        line = f"{s.get('category', 'other')}={_MCF_LEVEL_WORD.get(s.get('level') or 2, 'medium')}"
-        if s.get("note"):
-            line += f" {re.sub(r'[()]', '', str(s['note']))}"
-        # Lossy interchange, as in .skp: tags appended to the note text.
-        line += _tags_suffix(s.get("tags"))
+        action = s.get("action") if s.get("action") in ACTIONS else "blank"
+        if action == "blank":
+            line = f"{s.get('category', 'other')}={_MCF_LEVEL_WORD.get(s.get('level') or 2, 'medium')}"
+            if s.get("note"):
+                line += f" {re.sub(r'[()]', '', str(s['note']))}"
+            # Lossy interchange, as in .skp: tags appended to the note text.
+            line += _tags_suffix(s.get("tags"))
+        else:
+            # Non-blank actions ride the action-bearing cue form the parser
+            # also accepts ("<category-word>[ action] <level> [(note)]",
+            # e.g. "profanity audio 3"): the category=level form would
+            # force every cue back to blank on import. Tags ride the
+            # note parens, as in .skp.
+            note_text = re.sub(r"[()]", "", str(s.get("note") or ""))
+            suffix = _tags_suffix(s.get("tags"))
+            if suffix:
+                note_text = (note_text + suffix) if note_text else suffix.strip()[1:-1]
+            act_word = _SKP_ACTION_WORD.get(action, "").strip()
+            line = (
+                _SKP_CATEGORY_WORD.get(s.get("category"), "other")
+                + (f" {act_word}" if act_word else "")
+                + f" {s.get('level') or 2}"
+                + (f" ({note_text})" if note_text else "")
+            )
         out.append(line)
         out.append("")
     return "\n".join(out)
