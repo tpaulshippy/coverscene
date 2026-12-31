@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CoverScene — Black Screen On Demand</title>
+<meta name="description" content="CoverScene is a free, open-source (MIT) Chrome extension that applies a per-scene action — blank, blur, mute, skip, or fast-forward — inside Peacock, Disney+, and Hulu. Blackout (picture only) is the default.">
+<style>
+  /* ============ CoverScene hero mockup — standalone, no external assets ============ */
+  :root{
+    --bg:#05070e;
+    --bg-2:#090d18;
+    --panel:#0b101d;
+    --panel-2:#0e1424;
+    --line:rgba(255,255,255,.09);
+    --line-soft:rgba(255,255,255,.06);
+    --ink:#f4f6fb;
+    --muted:#a7b0c4;
+    --faint:#6e7890;
+    --blue:#2f7bff;
+    --blue-bright:#6ea8ff;
+    --blue-soft:rgba(47,123,255,.14);
+    --cyan:#7dd3ff;
+    --red:#ff5964;
+    --red-deep:#d73a47;
+    --amber:#ffb454;
+    --green:#3ddc97;
+    --radius:20px;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --serif:Georgia,"Times New Roman",serif;
+    --mono:ui-monospace,"SF Mono",SFMonaco,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    font-family:var(--font);
+    /* no background on html/body: the host thread theme shows through,
+       so the dark treatment lives on the .page wrapper instead */
+    color:var(--ink);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+    overflow-x:hidden;
+  }
+  /* page backdrop: solid + glows, carried by the wrapper box so the
+     design survives any host background, light or dark */
+  .page{
+    position:relative;
+    border-radius:20px;
+    overflow-x:clip;
+    background:
+      radial-gradient(900px 520px at 88% -6%, rgba(47,123,255,.20), transparent 62%),
+      radial-gradient(760px 520px at -8% 108%, rgba(88,60,220,.14), transparent 60%),
+      radial-gradient(520px 300px at 55% 42%, rgba(32,80,180,.07), transparent 70%),
+      var(--bg);
+  }
+  /* faint cinematic dot field, scoped to the wrapper */
+  .page::before{
+    content:"";position:absolute;inset:0;pointer-events:none;z-index:0;
+    background-image:radial-gradient(rgba(255,255,255,.055) 1px, transparent 1px);
+    background-size:26px 26px;
+    -webkit-mask-image:linear-gradient(to bottom, black 0%, transparent 46%);
+            mask-image:linear-gradient(to bottom, black 0%, transparent 46%);
+  }
+  a{color:inherit;text-decoration:none}
+  button{font-family:inherit;cursor:pointer}
+  :focus-visible{outline:2px solid var(--blue-bright);outline-offset:3px;border-radius:6px}
+  .wrap{width:min(1240px,calc(100% - 48px));margin:0 auto;position:relative;z-index:1}
+
+  /* ================= Header ================= */
+  header{
+    position:sticky;top:0;z-index:50;
+    background:rgba(5,7,14,.74);
+    -webkit-backdrop-filter:blur(16px) saturate(140%);backdrop-filter:blur(16px) saturate(140%);
+    border-bottom:1px solid var(--line-soft);
+  }
+  .header-in{display:flex;align-items:center;gap:34px;height:68px}
+  .logo{display:flex;align-items:center;gap:11px;flex:none}
+  .logo-mark{
+    width:37px;height:37px;border-radius:11px;flex:none;
+    background:linear-gradient(150deg,#123a86,#0a1f4d 55%,#071230);
+    border:1px solid rgba(125,180,255,.45);
+    box-shadow:0 6px 18px rgba(30,100,255,.35), inset 0 1px 0 rgba(255,255,255,.18);
+    display:grid;place-items:center;
+  }
+  .wordmark{font-size:20px;font-weight:850;letter-spacing:-.028em;line-height:1}
+  .wordmark em{font-style:normal;color:var(--blue-bright)}
+  .wordmark small{display:block;font-size:9.5px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--faint);margin-top:3px}
+  nav.main{display:flex;gap:30px;margin-right:auto}
+  nav.main a{font-size:14.5px;font-weight:560;color:var(--muted);position:relative;padding:6px 0;transition:color .18s}
+  nav.main a::after{content:"";position:absolute;left:0;right:100%;bottom:0;height:2px;border-radius:2px;background:var(--blue);transition:right .22s ease}
+  nav.main a:hover{color:#fff}
+  nav.main a:hover::after{right:0}
+  .header-actions{display:flex;align-items:center;gap:10px;flex:none}
+  .mit-pill{
+    font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.08em;
+    color:#8fe6bd;border:1px solid rgba(61,220,151,.35);background:rgba(61,220,151,.08);
+    padding:5px 9px;border-radius:999px;
+  }
+  .gh-link{
+    display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:620;color:var(--muted);
+    padding:8px 12px;border-radius:10px;border:1px solid transparent;transition:.18s;
+  }
+  .gh-link:hover{color:#fff;border-color:var(--line);background:rgba(255,255,255,.04)}
+  .btn{
+    display:inline-flex;align-items:center;gap:9px;font-weight:700;border-radius:13px;
+    transition:transform .16s ease, box-shadow .16s ease, background .16s ease, border-color .16s;
+    white-space:nowrap;
+  }
+  .btn:active{transform:translateY(0) !important}
+  .btn-primary{
+    background:#fff;color:#07122e;font-size:14.5px;padding:11px 18px;
+    box-shadow:0 1px 0 rgba(255,255,255,.4) inset, 0 10px 26px rgba(20,90,255,.28);
+  }
+  .btn-primary:hover{transform:translateY(-1px);box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 16px 34px rgba(47,123,255,.42)}
+  .btn-sm{padding:9px 15px;font-size:14px;border-radius:11px}
+
+  /* ================= Hero layout ================= */
+  .hero{padding:52px 0 26px}
+  .hero-grid{
+    display:grid;grid-template-columns:.92fr 1.08fr;gap:54px;align-items:center;
+  }
+  .hero-grid>*{min-width:0}
+  .hero-copy{display:flex;flex-direction:column;align-items:flex-start}
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:9px;
+    font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--blue-bright);background:var(--blue-soft);border:1px solid rgba(110,168,255,.32);
+    padding:7px 13px;border-radius:999px;margin-bottom:24px;
+  }
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(61,220,151,.55);animation:pulse 2.2s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(61,220,151,.5)}70%{box-shadow:0 0 0 7px rgba(61,220,151,0)}100%{box-shadow:0 0 0 0 rgba(61,220,151,0)}}
+  h1{
+    font-size:clamp(46px,5.2vw,68px);line-height:.99;font-weight:900;letter-spacing:-.036em;
+  }
+  h1 .line2{
+    background:linear-gradient(92deg,var(--blue-bright),#3f8bff 45%,var(--cyan));
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  h1 .serif{font-family:var(--serif);font-style:italic;font-weight:700;letter-spacing:-.01em}
+  .h1-note{
+    font-family:var(--mono);font-size:11.5px;color:var(--faint);margin-top:14px;letter-spacing:.02em;
+  }
+  .h1-note b{color:#8ea6cf;font-weight:600}
+  .subhead{
+    font-size:18.5px;line-height:1.58;color:var(--muted);max-width:520px;margin-top:20px;font-weight:480;
+  }
+  .subhead strong{color:#e8edf8;font-weight:680}
+  .cta-row{display:flex;gap:13px;margin-top:30px;flex-wrap:wrap}
+  .btn-hero{padding:15px 24px;font-size:16px;border-radius:15px}
+  .btn-ghost{
+    background:rgba(255,255,255,.03);color:var(--ink);font-size:16px;padding:15px 22px;border-radius:15px;
+    border:1px solid rgba(255,255,255,.16);
+  }
+  .btn-ghost:hover{transform:translateY(-1px);border-color:rgba(255,255,255,.34);background:rgba(255,255,255,.06)}
+  .cta-micro{font-family:var(--mono);font-size:11.5px;color:var(--faint);margin-top:14px;letter-spacing:.02em}
+  .cta-micro .sep{margin:0 7px;opacity:.5}
+
+  .services{margin-top:36px}
+  .services-line{font-size:15.5px;line-height:1.55;color:var(--muted);max-width:480px}
+  .affil{
+    font-size:13.5px;line-height:1.55;color:#ccd6ea;margin-top:14px;max-width:480px;
+    background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);border-left:3px solid var(--blue);
+    border-radius:12px;padding:12px 15px;
+  }
+
+  /* ================= Player demo ================= */
+  .demo-wrap{position:relative}
+  .demo-backdrop{
+    position:absolute;inset:26px -16px -20px 40px;border-radius:28px;transform:rotate(2.4deg);
+    background:linear-gradient(140deg,rgba(47,123,255,.32),rgba(20,50,140,.12) 60%,rgba(110,60,255,.14));
+    border:1px solid rgba(110,168,255,.22);
+  }
+  .demo-backdrop::after{content:"";position:absolute;inset:0;border-radius:28px;background:radial-gradient(420px 200px at 70% 20%,rgba(125,211,255,.18),transparent 70%)}
+  .player{
+    position:relative;border-radius:var(--radius);overflow:hidden;background:var(--panel);
+    border:1px solid rgba(255,255,255,.12);
+    box-shadow:0 34px 90px rgba(0,0,0,.62),0 4px 18px rgba(0,0,0,.5);
+  }
+  .player-top{
+    display:flex;align-items:center;gap:14px;padding:11px 16px;
+    background:linear-gradient(to bottom,#131a2c,#0d1220);border-bottom:1px solid var(--line-soft);
+  }
+  .traffic{display:flex;gap:7px;flex:none}
+  .traffic i{width:10px;height:10px;border-radius:50%;display:block;opacity:.75}
+  .player-url{
+    flex:1;min-width:0;text-align:center;font-family:var(--mono);font-size:11.5px;color:var(--faint);
+    background:rgba(255,255,255,.04);border:1px solid var(--line-soft);border-radius:8px;padding:5px 10px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .player-url b{color:#9fb2d8;font-weight:600}
+  .player-live{flex:none;font-family:var(--mono);font-size:9.5px;font-weight:700;letter-spacing:.14em;color:#8fe6bd;border:1px solid rgba(61,220,151,.3);background:rgba(61,220,151,.07);padding:4px 8px;border-radius:6px}
+
+  .screen{position:relative;aspect-ratio:16/9;background:#0a0f1e;overflow:hidden}
+  .screen svg.scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .screen::after{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 90px rgba(0,0,0,.55);z-index:2}
+
+  .state-pill{
+    position:absolute;top:14px;left:14px;z-index:6;display:inline-flex;align-items:center;gap:8px;
+    font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.12em;
+    padding:7px 11px;border-radius:999px;color:#dff5ea;
+    background:rgba(3,8,16,.72);border:1px solid rgba(61,220,151,.4);
+    -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+    transition:border-color .3s,color .3s;
+  }
+  .state-pill .sdot{width:7px;height:7px;border-radius:50%;background:var(--green)}
+  .state-pill.kind-covered{color:#bcd6ff;border-color:rgba(110,168,255,.55)}
+  .state-pill.kind-covered .sdot{background:var(--blue-bright)}
+  .state-pill.kind-profanity{color:#ffe1b3;border-color:rgba(255,180,84,.5)}
+  .state-pill.kind-profanity .sdot{background:var(--amber)}
+  .state-pill.kind-off{color:#ffd9dd;border-color:rgba(255,89,100,.55)}
+  .state-pill.kind-off .sdot{background:var(--red)}
+
+  .inplayer-tag{
+    position:absolute;top:14px;right:14px;z-index:6;font-family:var(--mono);font-size:10px;letter-spacing:.1em;
+    color:rgba(230,238,255,.85);background:rgba(3,8,16,.6);border:1px solid rgba(255,255,255,.16);
+    padding:6px 10px;border-radius:999px;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  }
+  .caption{
+    position:absolute;left:50%;bottom:15px;transform:translateX(-50%);z-index:6;max-width:88%;
+    font-size:13.5px;font-style:italic;font-family:var(--serif);color:#f2f4fa;text-align:center;
+    background:rgba(2,4,10,.62);padding:6px 14px;border-radius:8px;white-space:nowrap;
+    transition:opacity .25s;
+  }
+  .caption.is-mono{font-family:var(--mono);font-style:normal;font-size:11.5px;letter-spacing:.06em;color:#a9c8ff}
+
+  /* shutter slats that drop = the blackout */
+  .shutter{position:absolute;inset:0;z-index:4;display:grid;grid-template-rows:repeat(6,1fr);pointer-events:none}
+  .shutter i{
+    background:#010204;border-bottom:1px solid rgba(255,255,255,.05);display:block;
+    transform:translateY(-103%);transition:transform .5s cubic-bezier(.7,0,.25,1);
+    transition-delay:calc(var(--i) * 45ms);
+  }
+  /* uncovered: every slat parked above the top edge, stacked */
+  .shutter i:nth-child(1){transform:translateY(-104%)}
+  .shutter i:nth-child(2){transform:translateY(-208%)}
+  .shutter i:nth-child(3){transform:translateY(-312%)}
+  .shutter i:nth-child(4){transform:translateY(-416%)}
+  .shutter i:nth-child(5){transform:translateY(-520%)}
+  .shutter i:nth-child(6){transform:translateY(-624%)}
+  .screen.is-covered .shutter i{transform:translateY(0)}
+  .cover-msg{
+    position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;
+    text-align:center;padding:20px;opacity:0;transform:scale(.96);pointer-events:none;
+    transition:opacity .35s ease .32s, transform .35s ease .32s;
+  }
+  .screen.is-covered .cover-msg{opacity:1;transform:scale(1)}
+  .cover-msg .cicon{
+    width:46px;height:46px;border-radius:50%;display:grid;place-items:center;margin-bottom:3px;
+    border:1px solid rgba(110,168,255,.5);background:rgba(47,123,255,.12);color:#bcd6ff;
+  }
+  .cover-msg .ctitle{font-size:21px;font-weight:800;letter-spacing:-.015em}
+  .cover-msg .csub{font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.2em;color:var(--blue-bright)}
+  .cover-msg .cnote{font-size:12.5px;color:#7d8aa5;margin-top:2px}
+  .cover-msg .bsod{font-family:var(--mono);font-size:10px;color:#33507e;margin-top:9px;letter-spacing:.03em}
+
+  /* controls */
+  .controls{padding:15px 18px 13px;background:linear-gradient(to bottom,var(--panel-2),#0a0e1a);border-top:1px solid var(--line-soft)}
+  .controls-row{display:flex;align-items:center;gap:14px}
+  .play-btn{
+    width:38px;height:38px;border-radius:50%;flex:none;border:1px solid rgba(255,255,255,.2);
+    background:#fff;color:#0a1122;display:grid;place-items:center;transition:transform .15s, box-shadow .15s;
+    box-shadow:0 6px 16px rgba(0,0,0,.4);
+  }
+  .play-btn:hover{transform:scale(1.06)}
+  .play-btn .icon-pause{display:none}
+  .player.paused .play-btn .icon-pause{display:block}
+  .player.paused .play-btn .icon-play{display:none}
+  .timecode{font-family:var(--mono);font-size:12px;color:var(--muted);flex:none;letter-spacing:.02em}
+  .timecode b{color:#fff;font-weight:700}
+  .eq{display:flex;align-items:flex-end;gap:2.5px;height:16px;flex:none}
+  .eq i{width:3px;border-radius:2px;background:var(--blue-bright);height:100%;transform-origin:bottom;transform:scaleY(.3);opacity:.45;transition:opacity .25s}
+  .eq.is-live i{opacity:1;animation:eqbounce .7s ease-in-out infinite alternate}
+  .eq i:nth-child(2){animation-delay:.14s !important}
+  .eq i:nth-child(3){animation-delay:.28s !important}
+  .eq i:nth-child(4){animation-delay:.07s !important}
+  .eq i:nth-child(5){animation-delay:.21s !important}
+  @keyframes eqbounce{from{transform:scaleY(.22)}to{transform:scaleY(1)}}
+  .vol-icon{color:var(--muted);display:flex;flex:none}
+  .vol-icon .ic-vol-mute{display:none}
+  .player.is-muted-audio .vol-icon .ic-vol{display:none}
+  .player.is-muted-audio .vol-icon .ic-vol-mute{display:block}
+  .player.is-muted-audio .vol-icon{color:var(--red)}
+  .spacer{flex:1}
+  .cover-switch-wrap{display:flex;align-items:center;gap:10px;flex:none}
+  .cover-switch-label{font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.12em;color:var(--muted)}
+  .cover-switch-label b{color:#fff}
+  .switch{
+    width:48px;height:27px;border-radius:999px;border:1px solid rgba(110,168,255,.5);flex:none;
+    background:var(--blue);position:relative;transition:background .22s;padding:0;
+    box-shadow:0 0 0 3px rgba(47,123,255,.16);
+  }
+  .switch .knob{
+    position:absolute;top:2px;left:2px;width:21px;height:21px;border-radius:50%;background:#fff;
+    transition:transform .22s cubic-bezier(.6,0,.25,1.3);box-shadow:0 2px 6px rgba(0,0,0,.45);
+  }
+  .switch[aria-checked="false"]{background:#232c44;border-color:rgba(255,255,255,.18);box-shadow:none}
+  .switch[aria-checked="false"] .knob{transform:translateX(0)}
+  .switch[aria-checked="true"] .knob{transform:translateX(21px)}
+  .switch-state{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--blue-bright);width:24px}
+  .switch[aria-checked="false"] + .switch-state{color:var(--faint)}
+
+  .timeline-zone{margin-top:17px;position:relative;padding-top:15px}
+  .zone-label{
+    position:absolute;top:0;transform:translateX(-50%);font-family:var(--mono);font-size:9px;font-weight:700;
+    letter-spacing:.14em;white-space:nowrap;
+  }
+  .zone-label::after{content:"";position:absolute;left:50%;top:100%;width:1px;height:7px;background:currentColor;opacity:.6}
+  .zone-flag{color:#ff8f97;left:53%}
+  .zone-prof{color:#ffcf87;left:78%}
+  #timeline{
+    position:relative;height:14px;border-radius:999px;cursor:pointer;
+    border:1px solid rgba(255,255,255,.1);background:#141b2d;
+  }
+  #timeline:focus-visible{outline:2px solid var(--blue-bright);outline-offset:4px}
+  .seg{position:absolute;top:0;bottom:0}
+  .seg-safe{background:#263453}
+  .seg-flag{background:repeating-linear-gradient(45deg,#ff5964 0 6px,#c73745 6px 12px)}
+  .seg-prof{background:repeating-linear-gradient(45deg,#ffb454 0 5px,#d98a2e 5px 10px)}
+  .seg:first-child{border-radius:999px 0 0 999px}
+  .seg:last-child{border-radius:0 999px 999px 0}
+  .played{
+    position:absolute;top:0;bottom:0;left:0;width:0%;border-radius:999px 0 0 999px;
+    background:rgba(154,196,255,.34);pointer-events:none;
+  }
+  .playhead{position:absolute;top:-4px;bottom:-4px;left:0%;width:3px;background:#fff;border-radius:2px;transform:translateX(-50%);pointer-events:none;box-shadow:0 0 8px rgba(0,0,0,.7)}
+  .playhead::after{
+    content:"";position:absolute;top:50%;left:50%;width:13px;height:13px;border-radius:50%;
+    background:#fff;border:2px solid #0b101d;transform:translate(-50%,-50%);box-shadow:0 2px 7px rgba(0,0,0,.6);
+  }
+  .legend{display:flex;gap:20px;flex-wrap:wrap;margin-top:12px}
+  .legend li{list-style:none;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+  .legend li b{color:#dbe3f4;font-weight:640}
+  .sw{width:20px;height:8px;border-radius:99px;flex:none;border:1px solid rgba(255,255,255,.14)}
+  .sw-safe{background:#263453}
+  .sw-flag{background:repeating-linear-gradient(45deg,#ff5964 0 5px,#c73745 5px 10px)}
+  .sw-prof{background:repeating-linear-gradient(45deg,#ffb454 0 4px,#d98a2e 4px 8px)}
+
+  .demo-note{
+    display:flex;gap:11px;align-items:flex-start;padding:13px 18px;
+    background:rgba(47,123,255,.07);border-top:1px solid var(--line-soft);
+    font-size:13px;line-height:1.5;color:#c3d2ee;transition:background .3s;
+  }
+  .demo-note .nicon{flex:none;margin-top:1px;color:var(--blue-bright)}
+  .demo-note.kind-covered{background:rgba(47,123,255,.13)}
+  .demo-note.kind-off{background:rgba(255,89,100,.09);color:#f3cdd1}
+  .demo-note.kind-off .nicon{color:var(--red)}
+  .demo-note.kind-profanity{background:rgba(255,180,84,.08);color:#f2ddba}
+  .demo-note.kind-profanity .nicon{color:var(--amber)}
+  .demo-note b{color:#fff;font-weight:700}
+  .demo-note.kind-off b{color:#ffe3e6}
+  .demo-note.kind-profanity b{color:#fff3df}
+
+  /* floating chips */
+  .chip{
+    position:absolute;z-index:5;display:flex;align-items:center;gap:11px;
+    background:rgba(11,16,29,.9);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+    border:1px solid rgba(255,255,255,.13);border-radius:15px;padding:11px 15px 11px 12px;
+    box-shadow:0 18px 40px rgba(0,0,0,.5);
+  }
+  .chip .cbox{width:34px;height:34px;border-radius:10px;flex:none;display:grid;place-items:center}
+  .chip strong{display:block;font-size:13px;font-weight:750;letter-spacing:-.01em}
+  .chip span{display:block;font-size:11.5px;color:var(--muted);margin-top:1px}
+  .chip-top{top:-42px;right:22px;transform:rotate(1.2deg)}
+  .chip-top .cbox{background:var(--blue-soft);color:var(--blue-bright);border:1px solid rgba(110,168,255,.35)}
+  .chip-bottom{left:-34px;bottom:302px;transform:rotate(-1.4deg)}
+  .chip-bottom .cbox{background:rgba(255,180,84,.12);color:var(--amber);border:1px solid rgba(255,180,84,.35)}
+
+  /* ================= Bottom strip ================= */
+  .howstrip{
+    margin-top:34px;border-top:1px solid var(--line-soft);padding-top:18px;
+    display:grid;grid-template-columns:repeat(3,1fr);gap:26px;
+  }
+  .step{display:flex;gap:14px;align-items:flex-start}
+  .step .num{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--blue-bright);border:1px solid rgba(110,168,255,.35);background:var(--blue-soft);border-radius:8px;padding:4px 8px;flex:none;margin-top:1px}
+  .step p{font-size:13.5px;line-height:1.55;color:var(--muted)}
+  .step p b{color:#e8edf8;font-weight:680}
+
+  /* ================= Import / export band ================= */
+  .ioband{margin-top:8px;border-top:1px solid var(--line-soft);padding-top:12px}
+  .io-head{display:flex;align-items:baseline;gap:4px 18px;flex-wrap:wrap}
+  .io-head h2{font-size:19px;font-weight:800;letter-spacing:-.02em}
+  .io-trust{font-family:var(--mono);font-size:10px;color:var(--muted);letter-spacing:.02em}
+  .io-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:6px}
+  .io-beat h3{font-size:14.5px;font-weight:750;letter-spacing:-.01em;margin-bottom:5px}
+  .io-beat p{font-size:12.5px;line-height:1.5;color:var(--muted)}
+  .fmt-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px}
+  .fmt-chips span{
+    font-family:var(--mono);font-size:10.5px;font-weight:700;color:#bcd6ff;line-height:1.4;
+    border:1px solid rgba(110,168,255,.35);background:rgba(47,123,255,.08);border-radius:7px;padding:2px 8px;
+  }
+
+  .hero-foot{padding:14px 0 22px;text-align:center;font-family:var(--mono);font-size:10.5px;color:#49536b;letter-spacing:.03em}
+
+  /* entrance */
+  .reveal{animation:rise .7s cubic-bezier(.2,.7,.25,1) both}
+  .reveal-d1{animation-delay:.08s}.reveal-d2{animation-delay:.16s}.reveal-d3{animation-delay:.24s}
+  @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+
+  /* ================= Responsive ================= */
+  @media (max-width:1080px){
+    .hero-grid{grid-template-columns:1fr;gap:46px}
+    .hero-copy{align-items:center;text-align:center}
+    .subhead{max-width:620px}
+    .cta-row{justify-content:center}
+    .affil{margin-left:auto;margin-right:auto}
+    .demo-wrap{max-width:760px;margin:0 auto;width:100%}
+    .chip-bottom{left:-6px;bottom:278px}
+  }
+  @media (max-width:860px){
+    nav.main{display:none}
+    .header-in{gap:18px}
+    .header-actions{margin-left:auto}
+  }
+  @media (max-width:640px){
+    .wrap{width:calc(100% - 32px)}
+    .hero{padding-top:38px}
+    h1{font-size:44px}
+    .chip{display:none}
+    .howstrip{grid-template-columns:1fr;gap:16px}
+    .io-grid{grid-template-columns:1fr;gap:14px}
+    .mit-pill{display:none}
+    .gh-link .gh-text{display:none}
+    .gh-link{padding:8px}
+    .header-in{gap:12px}
+    .logo{gap:8px}
+    .logo-mark{width:33px;height:33px;border-radius:9px}
+    .wordmark{font-size:18px}
+    .wordmark small{display:none}
+    .header-actions{gap:8px}
+    .header-actions .btn-primary{padding:8px 12px;font-size:13px}
+    .caption{white-space:normal}
+    .caption.is-mono{font-size:10px}
+    .zone-prof{display:none}
+    .caption{font-size:11.5px;bottom:10px}
+    .cover-msg .ctitle{font-size:17px}
+    .cover-msg .cnote{display:none}
+    .controls{padding:13px 13px 11px}
+    .cover-switch-label{display:none}
+    .inplayer-tag{display:none}
+    .player-url{display:none}
+    .player-top{justify-content:space-between}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}
+    html{scroll-behavior:auto}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<!-- ===================== HEADER ===================== -->
+<header>
+  <div class="wrap header-in">
+    <a class="logo" href="#" aria-label="CoverScene home">
+      <span class="logo-mark" aria-hidden="true">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2.5" y="4.5" width="19" height="15" rx="3" stroke="#bcd6ff" stroke-width="1.8"/>
+          <path d="M10 9.2v5.6c0 .6.66.97 1.17.65l4.7-2.8a.78.78 0 0 0 0-1.3l-4.7-2.8c-.51-.31-1.17.06-1.17.65Z" fill="#fff"/>
+          <rect x="2.5" y="15.4" width="19" height="4.1" rx="1.6" fill="#2f7bff"/>
+        </svg>
+      </span>
+      <span class="wordmark">Cover<em>Scene</em><small>Black Screen On Demand</small></span>
+    </a>
+
+    <nav class="main" aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#services">Services</a>
+    </nav>
+
+    <div class="header-actions">
+      <span class="mit-pill" title="MIT licensed">MIT</span>
+      <a class="gh-link" href="#" aria-label="View the source on GitHub">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-.81 3.68c0 5.46 3.3 6.65 6.44 7A3.37 3.37 0 0 0 9 21.6v-3.6"/>
+        </svg>
+        <span class="gh-text">GitHub</span>
+      </a>
+      <a class="btn btn-primary btn-sm" href="install.html">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4 17v2.5A1.5 1.5 0 0 0 5.5 21h13A1.5 1.5 0 0 0 20 19.5V17"/>
+        </svg>
+        Install
+      </a>
+    </div>
+  </div>
+</header>
+
+<!-- ===================== HERO ===================== -->
+<main class="hero">
+  <div class="wrap">
+    <div class="hero-grid">
+
+      <!-- Copy -->
+      <div class="hero-copy reveal">
+        <span class="eyebrow"><span class="dot"></span> Free &amp; open source · MIT licensed</span>
+
+        <h1>Black Screen<br><span class="line2">On <span class="serif">Demand.</span></span></h1>
+        <p class="h1-note">cover_scene.sys has stopped working <b>(on purpose, for a few seconds)</b></p>
+
+        <p class="subhead">
+          Each flagged scene gets its own action — blank the picture, blur, mute the sound only,
+          skip, or fast-forward — inside Peacock, Disney+, and Hulu. Blackout is the default,
+          and the audio keeps playing.
+        </p>
+
+        <div class="cta-row">
+          <a class="btn btn-primary btn-hero" href="install.html">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4 17v2.5A1.5 1.5 0 0 0 5.5 21h13A1.5 1.5 0 0 0 20 19.5V17"/>
+            </svg>
+            Install instructions
+          </a>
+          <a class="btn btn-ghost" href="#">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-.81 3.68c0 5.46 3.3 6.65 6.44 7A3.37 3.37 0 0 0 9 21.6v-3.6"/>
+            </svg>
+            View source on GitHub
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 17 17 7M9 7h8v8"/>
+            </svg>
+          </a>
+        </div>
+        <p class="cta-micro">Per-segment actions<span class="sep">·</span>Blackout by default</p>
+
+        <div class="services" id="services">
+          <p class="services-line">Works inside the players you already use: Peacock, Disney+, and Hulu.</p>
+          <p class="affil">CoverScene is an independent open-source project. It is not affiliated with, endorsed by, or sponsored by Peacock, Disney+, Hulu, or their parent companies.</p>
+        </div>
+      </div>
+
+      <!-- Demo -->
+      <div class="demo-wrap reveal reveal-d2">
+        <div class="demo-backdrop" aria-hidden="true"></div>
+
+        <div class="chip chip-top" aria-hidden="true">
+          <span class="cbox">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>
+            </svg>
+          </span>
+          <span><strong>An action per scene</strong><span>Blank, blur, mute, skip, or fast-forward</span></span>
+        </div>
+
+        <div class="player" id="player">
+          <div class="player-top">
+            <span class="traffic" aria-hidden="true"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>
+            <span class="player-url">▶ now playing&nbsp;<b>— inside the player</b></span>
+          </div>
+
+          <div class="screen" id="screen">
+            <!-- Mock scene: CSS/SVG only, no external image -->
+            <svg class="scene" viewBox="0 0 800 450" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <defs>
+                <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#131c3d"/>
+                  <stop offset=".42" stop-color="#5b3a6e"/>
+                  <stop offset=".72" stop-color="#c85f6a"/>
+                  <stop offset="1" stop-color="#ff9a5c"/>
+                </linearGradient>
+                <radialGradient id="sun" cx=".5" cy=".5" r=".5">
+                  <stop offset="0" stop-color="#ffe9c4"/>
+                  <stop offset=".55" stop-color="#ffc978"/>
+                  <stop offset="1" stop-color="#ff9a5c" stop-opacity="0"/>
+                </radialGradient>
+                <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#e8836b"/>
+                  <stop offset=".35" stop-color="#7c4a72"/>
+                  <stop offset="1" stop-color="#141c36"/>
+                </linearGradient>
+              </defs>
+              <rect width="800" height="290" fill="url(#sky)"/>
+              <ellipse cx="180" cy="78" rx="86" ry="13" fill="#ffffff" opacity=".10"/>
+              <ellipse cx="560" cy="52" rx="110" ry="11" fill="#ffffff" opacity=".08"/>
+              <ellipse cx="420" cy="112" rx="64" ry="9" fill="#ffffff" opacity=".07"/>
+              <circle cx="505" cy="258" r="96" fill="url(#sun)"/>
+              <circle cx="505" cy="258" r="42" fill="#ffd9a0"/>
+              <path d="M118 96q10-9 20 0q10-9 20 0" fill="none" stroke="#131a33" stroke-width="2.4" stroke-linecap="round"/>
+              <path d="M196 70q8-7 16 0q8-7 16 0" fill="none" stroke="#131a33" stroke-width="2" stroke-linecap="round"/>
+              <polygon points="0,288 120,196 215,252 305,182 410,254 505,206 610,258 705,214 800,262 800,450 0,450" fill="#2c3557" opacity=".85"/>
+              <polygon points="0,322 150,248 275,302 395,240 525,306 650,256 800,310 800,450 0,450" fill="#171f3c"/>
+              <rect y="320" width="800" height="130" fill="url(#lake)" opacity=".92"/>
+              <rect x="462" y="326" width="86" height="5" rx="2.5" fill="#ffd9a0" opacity=".55"/>
+              <rect x="478" y="340" width="70" height="4" rx="2" fill="#ffcf9e" opacity=".35"/>
+              <rect x="486" y="353" width="52" height="3.5" rx="2" fill="#ffcf9e" opacity=".22"/>
+              <!-- cabin -->
+              <g>
+                <rect x="238" y="300" width="104" height="58" rx="3" fill="#0a0e1d"/>
+                <polygon points="226,302 290,266 354,302" fill="#05070f"/>
+                <rect x="318" y="272" width="11" height="22" fill="#05070f"/>
+                <circle cx="323" cy="262" r="6" fill="#ffffff" opacity=".20"/>
+                <circle cx="331" cy="248" r="8" fill="#ffffff" opacity=".13"/>
+                <circle cx="341" cy="232" r="10" fill="#ffffff" opacity=".08"/>
+                <rect x="254" y="316" width="17" height="15" rx="2" fill="#ffb45e"/>
+                <rect x="288" y="316" width="17" height="15" rx="2" fill="#ffcf8a" opacity=".9"/>
+                <rect x="320" y="322" width="13" height="36" rx="2" fill="#05070f"/>
+              </g>
+              <!-- pines -->
+              <g fill="#070b17">
+                <polygon points="86,232 108,282 64,282"/><polygon points="82,208 112,262 52,262"/><polygon points="80,182 116,242 44,242"/><rect x="81" y="282" width="9" height="26"/>
+                <polygon points="150,268 168,306 132,306"/><polygon points="147,248 172,292 122,292"/><rect x="147" y="306" width="7" height="20"/>
+                <polygon points="648,238 672,292 624,292"/><polygon points="644,212 678,274 610,274"/><polygon points="641,186 682,254 600,254"/><rect x="642" y="292" width="10" height="28"/>
+                <polygon points="716,272 734,310 698,310"/><polygon points="713,252 738,298 688,298"/><rect x="713" y="310" width="7" height="18"/>
+              </g>
+              <path d="M0 392 Q 200 352 400 382 T 800 374 V450 H0 Z" fill="#060912"/>
+            </svg>
+
+            <span class="state-pill" id="statePill"><span class="sdot"></span><span id="stateText">Playing</span></span>
+            <span class="inplayer-tag">CoverScene overlay</span>
+
+            <div class="shutter" aria-hidden="true">
+              <i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i>
+            </div>
+
+            <div class="cover-msg" aria-hidden="true">
+              <span class="cicon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2.5 12S6 5.5 12 5.5c1.9 0 3.6.65 5.1 1.6M21.5 12S18 18.5 12 18.5c-1.9 0-3.6-.65-5.1-1.6"/>
+                  <circle cx="12" cy="12" r="3"/>
+                  <path d="M4 20 20 4"/>
+                </svg>
+              </span>
+              <span class="ctitle">Scene covered</span>
+              <span class="csub">BLACKED OUT · SOUND ON</span>
+              <span class="cnote">The timeline never stopped — the story resumes underneath.</span>
+              <span class="bsod">cover_scene.sys — protected this scene :)</span>
+            </div>
+
+            <p class="caption" id="caption">…the story you’re watching…</p>
+          </div>
+
+          <div class="controls">
+            <div class="controls-row">
+              <button class="play-btn" id="playBtn" type="button" aria-label="Pause demo">
+                <svg class="icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15c0 .8.9 1.3 1.6.9l11.6-7.5c.6-.4.6-1.4 0-1.8L8.6 3.6C7.9 3.2 7 3.7 7 4.5Z"/></svg>
+                <svg class="icon-pause" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4.4" height="16" rx="1.4"/><rect x="13.6" y="4" width="4.4" height="16" rx="1.4"/></svg>
+              </button>
+              <span class="timecode"><b id="curTime">0:00</b> / 2:00</span>
+              <span class="eq" id="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+              <span class="vol-icon" aria-hidden="true">
+                <svg class="ic-vol" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M11 5 6.5 9H3v6h3.5L11 19z" fill="currentColor" stroke="none"/><path d="M15 9.2a4 4 0 0 1 0 5.6M17.8 6.5a8 8 0 0 1 0 11"/>
+                </svg>
+                <svg class="ic-vol-mute" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M11 5 6.5 9H3v6h3.5L11 19z" fill="currentColor" stroke="none"/><path d="m15.5 9.5 5 5m0-5-5 5"/>
+                </svg>
+              </span>
+              <span class="spacer"></span>
+              <span class="cover-switch-wrap">
+                <span class="cover-switch-label">Cover<b>Scene</b></span>
+                <button class="switch" id="coverSwitch" type="button" role="switch" aria-checked="true" aria-label="Toggle CoverScene demo"><span class="knob"></span></button>
+                <span class="switch-state" id="switchState">ON</span>
+              </span>
+            </div>
+
+            <div class="timeline-zone">
+              <span class="zone-label zone-flag">FLAGGED SCENE</span>
+              <span class="zone-label zone-prof">PROFANITY · MUTE ONLY</span>
+              <div id="timeline" tabindex="0" role="slider" aria-label="Demo timeline. Click to jump the playhead — notice it never skips on its own." aria-valuemin="0" aria-valuemax="120" aria-valuenow="0">
+                <span class="seg seg-safe" style="left:0%;width:42%"></span>
+                <span class="seg seg-flag" style="left:42%;width:22%"></span>
+                <span class="seg seg-safe" style="left:64%;width:12%"></span>
+                <span class="seg seg-prof" style="left:76%;width:4%"></span>
+                <span class="seg seg-safe" style="left:80%;width:20%"></span>
+                <span class="played" id="played"></span>
+                <span class="playhead" id="playhead"></span>
+              </div>
+            </div>
+
+            <ul class="legend">
+              <li><span class="sw sw-safe"></span><span><b>Story as intended</b></span></li>
+              <li><span class="sw sw-flag"></span><span><b>Flagged scene</b> — picture blacked out, audio continues</span></li>
+              <li><span class="sw sw-prof"></span><span><b>Profanity</b> — muted, picture stays</span></li>
+            </ul>
+          </div>
+
+          <div class="demo-note" id="demoNote">
+            <span class="nicon" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+            </span>
+            <p id="demoNoteText">Playing normally. Watch the red zone on the timeline — and try the CoverScene switch.</p>
+          </div>
+        </div>
+
+        <div class="chip chip-bottom" aria-hidden="true">
+          <span class="cbox">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 5 6.5 9H3v6h3.5L11 19z" fill="currentColor" stroke="none"/><path d="m15.5 9.5 5 5m0-5-5 5"/>
+            </svg>
+          </span>
+          <span><strong>Profanity muted</strong><span>Picture stays, words go</span></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- How it reads, in three beats -->
+    <div class="howstrip" id="how">
+      <div class="step"><span class="num">01</span><p><b>A flagged scene starts</b> inside the service’s own player — no new app, no cast, no workaround.</p></div>
+      <div class="step"><span class="num">02</span><p><b>CoverScene applies that segment’s action</b> for exactly that stretch — by default it blacks out the picture only, and the sound keeps playing. Mute segments silence the audio only.</p></div>
+      <div class="step"><span class="num">03</span><p><b>When the segment ends, the story resumes</b> — right on timeline for blank, blur, and mute; a skip lands you past it.</p></div>
+    </div>
+
+    <!-- Import / export -->
+    <section class="ioband" aria-labelledby="ioTitle">
+      <div class="io-head">
+        <h2 id="ioTitle">Bring timestamps from the community. Share yours back.</h2>
+        <p class="io-trust">Import/export is just local files — no account, no network calls from the extension.</p>
+      </div>
+      <div class="io-grid">
+        <div class="io-beat">
+          <h3>Import from the community</h3>
+          <p>.skp tags from the VideoSkip Exchange and cleanstream-filter JSON from the Clean Movie Night ecosystem — picked locally in Options. Asset-keyed files apply automatically.</p>
+        </div>
+        <div class="io-beat">
+          <h3>Three formats, one library</h3>
+          <div class="fmt-chips" aria-label="Supported formats: .syft.json, .skp, and .mcf"><span>.syft.json</span><span>.skp</span><span>.mcf</span></div>
+          <p>CoverScene’s name for the cleanstream-filter JSON form is .syft.json — all three convertible both ways.</p>
+        </div>
+        <div class="io-beat">
+          <h3>Export &amp; share</h3>
+          <p>Re-export any imported filter, or your creator-mode marks, as .syft.json, .skp, or .mcf — ready to share back.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer class="hero-foot wrap">CoverScene · Black Screen On Demand · Free &amp; open source under the MIT License</footer>
+</div><!-- /.page -->
+
+<script>
+(function(){
+  "use strict";
+  var DURATION = 14000;              /* one demo loop, ms */
+  var TOTAL_SEC = 120;               /* shown as 2:00   */
+  var FLAG_S = 0.42, FLAG_E = 0.64;  /* flagged scene   */
+  var PROF_S = 0.76, PROF_E = 0.80;  /* profanity mute  */
+
+  var player       = document.getElementById('player');
+  var screen       = document.getElementById('screen');
+  var playhead     = document.getElementById('playhead');
+  var played       = document.getElementById('played');
+  var timeline     = document.getElementById('timeline');
+  var curTime      = document.getElementById('curTime');
+  var statePill    = document.getElementById('statePill');
+  var stateText    = document.getElementById('stateText');
+  var caption      = document.getElementById('caption');
+  var demoNote     = document.getElementById('demoNote');
+  var demoNoteText = document.getElementById('demoNoteText');
+  var eq           = document.getElementById('eq');
+  var playBtn      = document.getElementById('playBtn');
+  var coverSwitch  = document.getElementById('coverSwitch');
+  var switchState  = document.getElementById('switchState');
+
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var playing = !reduced;
+  var coverOn = true;
+  var offset  = reduced ? DURATION * 0.53 : 0;   /* start covered if motion is reduced */
+  var stamp   = null;
+  var frac    = offset / DURATION;
+  var lastKey = '';
+
+  function fmt(f){
+    var s = Math.floor(f * TOTAL_SEC);
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+  function inZone(f, a, b){ return f >= a && f < b; }
+
+  function render(f){
+    frac = f;
+    var pct = (f * 100).toFixed(2) + '%';
+    playhead.style.left = pct;
+    played.style.width  = pct;
+    curTime.textContent = fmt(f);
+    timeline.setAttribute('aria-valuenow', Math.round(f * TOTAL_SEC));
+
+    var flagged = inZone(f, FLAG_S, FLAG_E);
+    var prof    = inZone(f, PROF_S, PROF_E);
+    /* blank (default): picture only — audio keeps playing.
+       mute (profanity segment): audio only — picture stays. */
+    var covered = coverOn && flagged;
+    var muted   = coverOn && prof;
+
+    screen.classList.toggle('is-covered', covered);
+    player.classList.toggle('is-muted-audio', muted);
+    player.classList.toggle('paused', !playing);
+    eq.classList.toggle('is-live', playing && !muted);
+    playBtn.setAttribute('aria-label', playing ? 'Pause demo' : 'Play demo');
+
+    var key, pillClass, pillText, capText, capMono, noteClass, noteHTML;
+    if (flagged && coverOn){
+      key = 'covered';
+      pillClass = 'state-pill kind-covered'; pillText = 'BLACKED OUT · SOUND ON';
+      capText = '[ picture blacked out — sound continues ]'; capMono = true;
+      noteClass = 'demo-note kind-covered';
+      noteHTML = '<b>Flagged scene:</b> picture blacked out — audio keeps playing. That’s the default blank action, and the timeline kept rolling underneath.';
+    } else if (flagged && !coverOn){
+      key = 'off-flagged';
+      pillClass = 'state-pill kind-off'; pillText = 'UNCOVERED · CoverScene OFF';
+      capText = '…the flagged scene, with no action applied…'; capMono = false;
+      noteClass = 'demo-note kind-off';
+      noteHTML = '<b>Uncovered:</b> with CoverScene off, no action applies to this scene. Flip the switch back on to blank just the picture.';
+    } else if (prof && coverOn){
+      key = 'prof';
+      pillClass = 'state-pill kind-profanity'; pillText = 'MUTED · PICTURE STAYS';
+      capText = '[ profanity muted ]'; capMono = true;
+      noteClass = 'demo-note kind-profanity';
+      noteHTML = '<b>Profanity only:</b> the picture stays — just the words are muted for a few seconds.';
+    } else if (prof && !coverOn){
+      key = 'prof-off';
+      pillClass = 'state-pill kind-off'; pillText = 'UNCOVERED · CoverScene OFF';
+      capText = '…every word, out loud…'; capMono = false;
+      noteClass = 'demo-note kind-off';
+      noteHTML = '<b>Uncovered:</b> profanity plays at full volume with CoverScene off.';
+    } else {
+      key = coverOn ? 'safe-on' : 'safe-off';
+      pillClass = 'state-pill'; pillText = 'PLAYING';
+      capText = '…the story you’re watching…'; capMono = false;
+      noteClass = 'demo-note';
+      noteHTML = coverOn
+        ? 'Playing normally. Watch the red zone on the timeline — and try the CoverScene switch.'
+        : 'CoverScene is off. Play into the red zone to see the flagged scene with no action applied.';
+    }
+
+    statePill.className = pillClass;
+    if (stateText.textContent !== pillText) stateText.textContent = pillText;
+    caption.textContent = capText;
+    caption.classList.toggle('is-mono', capMono);
+    if (key !== lastKey){
+      lastKey = key;
+      demoNote.className = noteClass;
+      demoNoteText.innerHTML = noteHTML;
+      /* restart the caption fade so state changes feel intentional */
+      caption.style.opacity = '0';
+      requestAnimationFrame(function(){ caption.style.opacity = '1'; });
+    }
+  }
+
+  function loop(now){
+    if (playing){
+      if (stamp === null) stamp = now - offset;
+      offset = now - stamp;
+      render((offset % DURATION) / DURATION);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  playBtn.addEventListener('click', function(){
+    playing = !playing;
+    stamp = null;
+    render(frac);
+  });
+
+  coverSwitch.addEventListener('click', function(){
+    coverOn = !coverOn;
+    coverSwitch.setAttribute('aria-checked', String(coverOn));
+    switchState.textContent = coverOn ? 'ON' : 'OFF';
+    lastKey = '';
+    render(frac);
+  });
+
+  function scrubTo(clientX){
+    var r = timeline.getBoundingClientRect();
+    var f = (clientX - r.left) / r.width;
+    f = Math.max(0, Math.min(1, f));
+    offset = f * DURATION;
+    stamp = null;
+    render(f);
+  }
+  timeline.addEventListener('pointerdown', function(e){
+    scrubTo(e.clientX);
+    var move = function(ev){ scrubTo(ev.clientX); };
+    var up = function(){
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+  timeline.addEventListener('keydown', function(e){
+    var step = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') step = 0.02;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') step = -0.02;
+    else if (e.key === 'Home') { offset = 0; stamp = null; render(0); e.preventDefault(); return; }
+    else if (e.key === 'End')  { offset = DURATION * 0.999; stamp = null; render(0.999); e.preventDefault(); return; }
+    if (step !== null){
+      var f = Math.max(0, Math.min(1, frac + step));
+      offset = f * DURATION; stamp = null; render(f); e.preventDefault();
+    }
+  });
+
+  render(frac);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
