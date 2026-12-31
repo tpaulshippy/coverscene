@@ -1,0 +1,26 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "24",
+  "segments": [
+    {
+      "start": 1137.81,
+      "end": 1151.55,
+      "category": "sex",
+      "level": 2,
+      "action": "blank",
+      "note": "lesbian",
+      "source": "syft-manual",
+      "tags": [
+        "kissing"
+      ]
+    }
+  ],
+  "offsets": {},
+  "anchors": [],
+  "season": 1,
+  "episode": 3,
+  "identifiers": {
+    "disneyplus": "d4875a4b-b073-409d-a490-7b5afa0ad467"
+  }
+}

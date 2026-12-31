@@ -38,7 +38,7 @@ test('canonical JSON example parses with identifiers + intervalsByAsset', () => 
 
 test('every example parses identically in JSON, .skp and .mcf', () => {
   const jsons = fs.readdirSync(EXAMPLES).filter((f) => f.endsWith('.syft.json'));
-  assert.ok(jsons.length >= 1, 'examples missing; run filtering/filter-file/make_examples.py');
+  assert.ok(jsons.length >= 1, 'examples missing; run filtering/filter-file/generate_bundled.py');
   for (const jf of jsons) {
     const base = jf.replace(/\.syft\.json$/, '');
     const fromJson = FF.parseFilterText(fs.readFileSync(path.join(EXAMPLES, jf), 'utf8'), jf);
@@ -79,4 +79,86 @@ test('empty segment list stays empty (known asset, nothing confirmed)', () => {
 
 test('rejects non-filter JSON', () => {
   assert.throws(() => FF.parseFilterText('{"hello":1}', 'x.json'));
+});
+
+test('exports SCANNER_TAGS in canonical order, ACTIONS, and full SCANNER_CATEGORY_MAP', () => {
+  assert.deepStrictEqual(FF.SCANNER_TAGS, [
+    'nudity', 'sexual_activity', 'kissing', 'immodesty', 'violence',
+    'gore', 'substance_use', 'medical_body_process', 'vulgar_gesture',
+    'frightening_disturbing',
+  ]);
+  assert.deepStrictEqual(FF.ACTIONS, ['skip', 'mute', 'blank', 'blur', 'fast']);
+  assert.strictEqual(Object.keys(FF.SCANNER_CATEGORY_MAP).length, 17);
+  const spots = {
+    kissing: 'sex',
+    immodesty: 'sex',
+    substance_use: 'substance',
+    medical_body_process: 'other',
+    vulgar_gesture: 'other',
+    frightening_disturbing: 'intense',
+  };
+  for (const [tag, cat] of Object.entries(spots)) {
+    assert.strictEqual(FF.SCANNER_CATEGORY_MAP[tag], cat, `SCANNER_CATEGORY_MAP.${tag}`);
+  }
+});
+
+test('normalizeFilter preserves string tags, drops junk/non-list tags, maps scanner categories', () => {
+  const flt = FF.normalizeFilter({
+    title: 'Example',
+    segments: [
+      { start: 1, end: 2, category: 'nudity', level: 2, action: 'blank', tags: ['nudity', 42, null, 'gore', {}, true] },
+      { start: 3, end: 4, category: 'immodesty', level: 2, action: 'blank', tags: [42, null] },
+      { start: 5, end: 6, category: 'sex', level: 2, action: 'blank', tags: 'nudity' },
+    ],
+  });
+  assert.strictEqual(flt.segments[0].category, 'sex');
+  assert.deepStrictEqual(flt.segments[0].tags, ['nudity', 'gore']);
+  assert.strictEqual(flt.segments[1].category, 'sex');
+  assert.deepStrictEqual(flt.segments[1].tags, []);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(flt.segments[2], 'tags'), false);
+});
+
+test('serializeFilter skp/mcf append tags suffix; no tags means no suffix', () => {
+  const withNote = {
+    title: 'Example',
+    segments: [{ start: 61.5, end: 64, category: 'sex', level: 2, action: 'blank', note: 'a note', tags: ['nudity', 'gore'] }],
+  };
+  const skpWithNote = FF.serializeFilter(withNote, 'skp');
+  assert.ok(skpWithNote.includes('sex video 2 (a note (tags: nudity,gore))'), skpWithNote);
+
+  const noNote = {
+    title: 'Example',
+    segments: [{ start: 61.5, end: 64, category: 'sex', level: 2, action: 'blank', note: '', tags: ['nudity', 'gore'] }],
+  };
+  const skpNoNote = FF.serializeFilter(noNote, 'skp');
+  assert.ok(skpNoNote.includes('sex video 2 (tags: nudity,gore)'), skpNoNote);
+  assert.ok(!skpNoNote.includes('((tags:'), skpNoNote);
+
+  const mcf = FF.serializeFilter(withNote, 'mcf');
+  assert.ok(mcf.includes(' (tags: nudity,gore)'), mcf);
+
+  const untagged = {
+    title: 'Example',
+    segments: [{ start: 61.5, end: 64, category: 'sex', level: 2, action: 'blank', note: 'a note' }],
+  };
+  assert.ok(!FF.serializeFilter(untagged, 'skp').includes('tags:'));
+  assert.ok(!FF.serializeFilter(untagged, 'mcf').includes('tags:'));
+});
+
+test('intervalsByAsset includes tags only when non-empty (copied)', () => {
+  const srcTags = ['nudity'];
+  const byAsset = FF.intervalsByAsset({
+    identifiers: { peacock: 'asset-1' },
+    segments: [
+      { start: 1, end: 2, tags: srcTags },
+      { start: 3, end: 4, tags: [] },
+      { start: 5, end: 6 },
+    ],
+  });
+  assert.deepStrictEqual(byAsset['asset-1'], [
+    { start: 1, end: 2, tags: ['nudity'] },
+    { start: 3, end: 4 },
+    { start: 5, end: 6 },
+  ]);
+  assert.notStrictEqual(byAsset['asset-1'][0].tags, srcTags);
 });

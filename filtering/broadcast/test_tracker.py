@@ -940,12 +940,20 @@ class TestLibrary(unittest.TestCase):
     def test_seeded_library_file(self):
         data = cs._load_library()
         self.assertEqual(data["schema"], 1)
-        self.assertEqual(len(data["entries"]), 2)
+        canonical_dir = (Path(__file__).resolve().parent.parent
+                         / "filter-file" / "filters")
+        canonical_files = sorted(canonical_dir.glob("*.syft.json"))
+        self.assertTrue(canonical_files,
+                        f"no canonical filters in {canonical_dir}")
+        canonical_ids = set()
+        for path in canonical_files:
+            flt = json.loads(path.read_text(encoding="utf-8"))
+            identifiers = flt.get("identifiers") or {}
+            self.assertEqual(len(identifiers), 1, path.name)
+            canonical_ids.add(next(iter(identifiers.values())))
+        self.assertEqual(len(data["entries"]), len(canonical_files))
         ids = {e["asset_id"] for e in data["entries"]}
-        self.assertEqual(ids, {
-            "602fd345-3ad6-33fd-a70d-a0e059b8d38a",
-            "97e1a3fe-f313-44c7-978c-23537db1bab9",
-        })
+        self.assertEqual(ids, canonical_ids)
         for uuid in ids:
             self.assertTrue(cs._is_playable_asset(uuid))
 

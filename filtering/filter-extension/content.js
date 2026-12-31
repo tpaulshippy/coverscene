@@ -462,7 +462,23 @@
   // (parseTimestamp/sortSegments/validateSegmentTimes/findOverlaps) are used
   // when present at call time, with FF/Math fallbacks.
   var CREATOR_ACTIONS_FALLBACK = ['skip', 'mute', 'blank', 'blur', 'fast'];
-  var CREATOR_CATEGORIES_FALLBACK = ['sex', 'violence', 'language', 'substance', 'intense', 'other'];
+  var CREATOR_CMN_CATEGORIES_FALLBACK = ['sex', 'violence', 'language', 'substance', 'intense', 'other'];
+  // Scanner taxonomy (the picker's primary options). FF.SCANNER_TAGS /
+  // FF.SCANNER_CATEGORY_MAP from filterfile.js win when that lane lands;
+  // these identical fallbacks keep the panel correct either way. Per
+  // filter-file/SPEC.md, `category` is the CMN-collapsed bucket and the
+  // scanner words live in segment `tags` (e.g. sex + ["nudity"]).
+  var CREATOR_SCANNER_TAGS_FALLBACK = ['nudity', 'sexual_activity', 'kissing', 'immodesty', 'violence', 'gore', 'substance_use', 'medical_body_process', 'vulgar_gesture', 'frightening_disturbing'];
+  var CREATOR_SCANNER_CATEGORY_MAP_FALLBACK = {
+    nudity: 'sex', sexual_activity: 'sex', kissing: 'sex', immodesty: 'sex',
+    violence: 'violence', gore: 'violence',
+    substance_use: 'substance',
+    medical_body_process: 'other', vulgar_gesture: 'other',
+    frightening_disturbing: 'intense',
+    language: 'language', profanity: 'language',
+    sex: 'sex', substance: 'substance', drugs: 'substance',
+    intense: 'intense', other: 'other'
+  };
   var creatorSaving = false; // one in-flight storage write at a time
 
   var CREATOR_CSS = [
@@ -576,9 +592,81 @@
     return total;
   }
 
-  function creatorCategories() {
+  // CMN bucket list, used only to validate a segment's `category` when
+  // cloning (the picker itself is tag-based, see creatorTagOptions).
+  function creatorCmnCategories() {
     if (FF && Array.isArray(FF.CATEGORIES) && FF.CATEGORIES.length) return FF.CATEGORIES.slice();
-    return CREATOR_CATEGORIES_FALLBACK.slice();
+    return CREATOR_CMN_CATEGORIES_FALLBACK.slice();
+  }
+
+  function creatorScannerTags() {
+    if (FF && Array.isArray(FF.SCANNER_TAGS) && FF.SCANNER_TAGS.length) return FF.SCANNER_TAGS.slice();
+    return CREATOR_SCANNER_TAGS_FALLBACK.slice();
+  }
+
+  function creatorCategoryForTag(tag) {
+    var v = null;
+    if (FF && FF.SCANNER_CATEGORY_MAP && typeof FF.SCANNER_CATEGORY_MAP === 'object' &&
+        typeof FF.SCANNER_CATEGORY_MAP[tag] === 'string') {
+      v = FF.SCANNER_CATEGORY_MAP[tag];
+    } else {
+      v = CREATOR_SCANNER_CATEGORY_MAP_FALLBACK[tag];
+    }
+    return (typeof v === 'string' && v) ? v : null;
+  }
+
+  // Picker options: scanner tags first (raw words, e.g. "nudity"), then the
+  // legacy CMN-only buckets the scanner taxonomy cannot express.
+  function creatorTagOptions() {
+    var opts = creatorScannerTags();
+    ['language', 'other'].forEach(function (legacy) {
+      if (opts.indexOf(legacy) < 0) opts.push(legacy);
+    });
+    return opts;
+  }
+
+  function creatorStringTags(tags) {
+    var out = [];
+    if (!Array.isArray(tags)) return out;
+    for (var i = 0; i < tags.length; i++) {
+      if (typeof tags[i] === 'string') out.push(tags[i]);
+    }
+    return out;
+  }
+
+  // What the Category picker shows for a segment: tags[0] when it is a
+  // picker option, else the default tag for its CMN category.
+  function creatorDisplayTag(seg) {
+    seg = seg || {};
+    var opts = creatorTagOptions();
+    var first = Array.isArray(seg.tags) && seg.tags.length ? seg.tags[0] : null;
+    if (typeof first === 'string' && opts.indexOf(first) >= 0) return first;
+    var byCategory = {
+      sex: 'nudity', violence: 'violence', substance: 'substance_use',
+      intense: 'frightening_disturbing', language: 'language', other: 'other'
+    };
+    var derived = byCategory[seg.category];
+    if (derived) return derived;
+    return opts.indexOf('nudity') >= 0 ? 'nudity' : opts[0];
+  }
+
+  // Apply an explicit picker choice to a segment's tags+category. Scanner
+  // tags are replaced by the single picked tag and the CMN category
+  // follows it. The legacy buckets clear tags. Loaded multi-tag segments
+  // keep their full tags only while untouched: callers must invoke this
+  // only for an actual selection change (see creatorCollectRows), never
+  // on generic row sync.
+  function creatorApplyTagSelection(seg, value) {
+    if (!seg) return seg;
+    var scannerTags = creatorScannerTags();
+    if (scannerTags.indexOf(value) >= 0) {
+      seg.tags = [value];
+      seg.category = creatorCategoryForTag(value) || seg.category || 'sex';
+    } else if (value === 'language' || value === 'other') {
+      seg.tags = [];
+      seg.category = value;
+    }
+    return seg;
   }
 
   function creatorActions() {
@@ -722,7 +810,7 @@
     }
     creatorSegments.push({
       start: pendingStart, end: end,
-      category: 'sex', level: 2, action: 'blank', note: '', source: 'syft-manual'
+      category: 'sex', tags: ['nudity'], level: 2, action: 'blank', note: '', source: 'syft-manual'
     });
     pendingStart = null;
     creatorUpdatePendingReadout();
@@ -739,9 +827,20 @@
 
   function creatorCloneSegment(s, forceManualSource) {
     s = s || {};
-    var cats = creatorCategories();
+    var cats = creatorCmnCategories();
     var acts = creatorActions();
-    var cat = cats.indexOf(s.category) >= 0 ? s.category : (forceManualSource ? 'sex' : 'other');
+    var tags = creatorStringTags(s.tags); // fresh copy; non-string entries dropped
+    var cat;
+    if (cats.indexOf(s.category) >= 0) {
+      cat = s.category;
+    } else {
+      // Derive the CMN bucket from the first scanner tag (then from a
+      // tag-word sitting in `category` itself), else the defaults.
+      var derived = (tags.length ? creatorCategoryForTag(tags[0]) : null) ||
+        creatorCategoryForTag(s.category);
+      cat = (derived && cats.indexOf(derived) >= 0)
+        ? derived : (forceManualSource ? 'sex' : 'other');
+    }
     var lvl = parseInt(s.level, 10);
     if (!isFinite(lvl)) lvl = 2;
     lvl = Math.min(3, Math.max(1, lvl));
@@ -749,6 +848,7 @@
       start: +s.start,
       end: +s.end,
       category: cat,
+      tags: tags,
       level: lvl,
       action: acts.indexOf(s.action) >= 0 ? s.action : 'blank',
       note: String(s.note || ''),
@@ -780,7 +880,7 @@
       var idx = parseInt(row.getAttribute('data-index'), 10);
       if (!isFinite(idx) || idx < 0) idx = r;
       var seg = creatorSegments[idx] || {
-        category: 'sex', level: 2, action: 'blank', note: '', source: 'syft-manual'
+        category: 'sex', tags: ['nudity'], level: 2, action: 'blank', note: '', source: 'syft-manual'
       };
       creatorSegments[idx] = seg;
       var startEl = row.querySelector('[data-field="start"]');
@@ -793,7 +893,13 @@
       seg.endText = endEl ? endEl.value : '';
       seg.start = creatorParseTime(seg.startText);
       seg.end = creatorParseTime(seg.endText);
-      if (catEl) seg.category = catEl.value;
+      // Category picker: mutate tags/category only when the shown value
+      // actually differs from the segment's derived display tag. Untouched
+      // rows (generic syncs from time/note typing) therefore never
+      // collapse a loaded multi-tag segment via the picker.
+      if (catEl && catEl.value && catEl.value !== creatorDisplayTag(seg)) {
+        creatorApplyTagSelection(seg, catEl.value);
+      }
       if (lvlEl) seg.level = parseInt(lvlEl.value, 10);
       if (actEl) seg.action = actEl.value;
       if (noteEl) seg.note = noteEl.value;
@@ -809,7 +915,8 @@
       out.push({
         start: seg.start, end: seg.end,
         startText: seg.startText, endText: seg.endText,
-        category: seg.category, level: seg.level, action: seg.action,
+        category: seg.category, tags: creatorStringTags(seg.tags),
+        level: seg.level, action: seg.action,
         note: seg.note, source: seg.source || 'syft-manual',
         _row: row, _startEl: startEl, _endEl: endEl
       });
@@ -932,11 +1039,14 @@
 
   function creatorCleanSegments(raws) {
     return creatorSortSegments(raws.map(function (r) {
-      return {
+      var clean = {
         start: r.start, end: r.end,
         category: r.category, level: r.level, action: r.action,
         note: String(r.note || ''), source: String(r.source || 'syft-manual')
       };
+      var tags = creatorStringTags(r.tags);
+      if (tags.length) clean.tags = tags; // omitted when empty, so legacy buckets stay bare
+      return clean;
     }));
   }
 
@@ -1032,12 +1142,14 @@
       head.appendChild(actionsWrap);
       card.appendChild(head);
 
+      // Deliberately does NOT touch seg.tags/seg.category: the Category
+      // picker is applied in creatorCollectRows, and only when its value
+      // differs from the segment's derived display tag.
       function syncFromRow() {
         seg.startText = startInput.value;
         seg.endText = endInput.value;
         seg.start = creatorParseTime(seg.startText);
         seg.end = creatorParseTime(seg.endText);
-        seg.category = catSel.value;
         seg.level = parseInt(lvlSel.value, 10);
         seg.action = actSel.value;
         seg.note = noteInput.value;
@@ -1075,8 +1187,8 @@
       metaRow.style.marginTop = '8px';
       var catField = creatorEl('div', 'bloodclone-creator-field');
       catField.appendChild(creatorEl('span', 'bloodclone-creator-label', 'Category'));
-      var catSel = creatorMakeSelect('bloodclone-creator-select', creatorCategories(),
-        creatorCategories().indexOf(seg.category) >= 0 ? seg.category : 'sex', 'Segment ' + (idx + 1) + ' category');
+      var catSel = creatorMakeSelect('bloodclone-creator-select', creatorTagOptions(),
+        creatorDisplayTag(seg), 'Segment ' + (idx + 1) + ' category');
       catSel.setAttribute('data-field', 'category');
       catField.appendChild(catSel);
       metaRow.appendChild(catField);
@@ -1155,7 +1267,7 @@
     creatorSegments = sane(sourceList).map(function (iv) {
       return creatorCloneSegment({
         start: iv.start, end: iv.end,
-        category: 'sex', level: 2, action: 'blank', note: '', source: 'syft-manual'
+        category: 'sex', tags: ['nudity'], level: 2, action: 'blank', note: '', source: 'syft-manual'
       }, true);
     });
   }
@@ -1303,7 +1415,9 @@
           normalized.identifiers[creatorServiceKey()] = assetId;
           var byAsset = Object.assign({}, existingByAsset);
           byAsset[assetId] = normalized.segments.map(function (s) {
-            return { start: s.start, end: s.end };
+            var item = { start: s.start, end: s.end };
+            if (Array.isArray(s.tags) && s.tags.length) item.tags = s.tags.slice();
+            return item;
           });
           var newList = existingList.slice();
           if (matchIdx >= 0) newList[matchIdx] = normalized;

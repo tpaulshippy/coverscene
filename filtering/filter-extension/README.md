@@ -51,10 +51,15 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
 - Imported files persist in `chrome.storage.local`
   (`intervalsByAsset` for playback, `importedFilters` library) and
   can be re-exported as `.syft.json`/`.skp`/`.mcf` from Options.
-- `intervals.js` ships a small bundled set as fallback/seed (the
-  same data as `../filter-file/examples/`). Per asset, a stored array
-  replaces the bundled one — including an *empty* stored array, which
-  is how the creator panel saves "checked, no cuts" for a title.
+- `intervals.js` ships a small bundled set as fallback/seed. It is
+  GENERATED from the canonical files in `../filter-file/filters/`
+  (see `../filter-file/SPEC.md`) — do not hand-edit it; edit the
+  canonical `.syft.json` and rerun
+  `python3 filtering/filter-file/generate_bundled.py` (which also
+  regenerates `../broadcast/library.json` and
+  `../filter-file/examples/`). Per asset, a stored array replaces
+  the bundled one — including an *empty* stored array, which is how
+  the creator panel saves "checked, no cuts" for a title.
 
 ## Creator mode (manual scanning + setting timestamps)
 
@@ -76,7 +81,15 @@ marking; closing the panel resumes filtering immediately.
   the asset (full segments from a matching imported filter, else the
   bundled/storage intervals seeded as `sex`/2/`blank`), each with
   editable start/end (`h:mm:ss.cc`), category, level, action, and
-  note, plus Jump-to-start and Delete (with Undo). Bad times block
+  note, plus Jump-to-start and Delete (with Undo). The category
+  picker uses the **scanner taxonomy** (`nudity`, `sexual_activity`,
+  `kissing`, `immodesty`, `violence`, `gore`, `substance_use`,
+  `medical_body_process`, `vulgar_gesture`,
+  `frightening_disturbing`, plus legacy `language`/`other`):
+  picking one sets the segment's CMN `category` and preserves the
+  scanner word in `tags` (new marks default to `nudity` →
+  `category: "sex"`, `tags: ["nudity"]`), matching scanner/promoted
+  filter files. Bad times block
   Save (highlighted + status message); overlaps warn but don't block.
 - **Save** writes `intervalsByAsset` + `importedFilters` in one
   storage set: the filter applies on this title right away (no
@@ -184,11 +197,16 @@ per-player calibration as players change.
 node --test filtering/filter-extension/test_core.js filtering/filter-extension/test_filterfile.js filtering/filter-extension/test_bundled.js
 ```
 
-`test_bundled.js` guards the bundled set: it fails if `intervals.js`
-drops out of the manifest's content scripts, if a bundled entry is
-malformed, or if a title in the promotion registry
-(`../broadcast/library.json`) is missing from the bundle (cut counts
-must match).
+`test_bundled.js` guards the bundled set against the canonical
+filters (`../filter-file/filters/*.syft.json`): it fails if
+`intervals.js` drops out of the manifest's content scripts, if a
+bundled entry is malformed, if the canonical asset set, the bundled
+keys and the promotion registry (`../broadcast/library.json`)
+asset_ids differ in any direction, if the bundled segments
+(timestamps and `tags`) differ from the canonical segments for an
+asset, or if a registry entry's fields
+(service/title/season/episode/year/cuts/url) differ from the
+derivation from its canonical filter.
 
 ## Legal posture
 

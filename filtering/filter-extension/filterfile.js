@@ -11,12 +11,29 @@
 
   var CATEGORIES = ['sex', 'violence', 'language', 'substance', 'intense', 'other'];
   var ACTIONS = ['skip', 'mute', 'blank', 'blur', 'fast'];
+  var SCANNER_TAGS = [
+    'nudity', 'sexual_activity', 'kissing', 'immodesty', 'violence',
+    'gore', 'substance_use', 'medical_body_process', 'vulgar_gesture',
+    'frightening_disturbing'
+  ];
   var SCANNER_CATEGORY_MAP = {
-    nudity: 'sex', sexual_activity: 'sex', sex: 'sex',
-    gore: 'violence', violence: 'violence',
-    language: 'language', profanity: 'language',
-    substance: 'substance', drugs: 'substance',
-    intense: 'intense', other: 'other'
+    nudity: 'sex',
+    sexual_activity: 'sex',
+    kissing: 'sex',
+    immodesty: 'sex',
+    sex: 'sex',
+    violence: 'violence',
+    gore: 'violence',
+    substance_use: 'substance',
+    medical_body_process: 'other',
+    vulgar_gesture: 'other',
+    frightening_disturbing: 'intense',
+    language: 'language',
+    profanity: 'language',
+    substance: 'substance',
+    drugs: 'substance',
+    intense: 'intense',
+    other: 'other'
   };
   var SKP_CATEGORY_WORD = {
     sex: 'sex', violence: 'violence', language: 'profanity',
@@ -69,6 +86,22 @@
     return Math.min(3, Math.max(1, n));
   }
 
+  // String-only tags list from raw, or null when raw is not a list
+  // (mirrors Python _valid_tags): a list keeps only its string entries
+  // (preserved even if it empties); non-list drops the field entirely.
+  function validTags(raw) {
+    if (!Array.isArray(raw)) return null;
+    return raw.filter(function (t) { return typeof t === 'string'; });
+  }
+
+  // ' (tags: a,b)' for a non-empty string tags list, else '' (mirrors _tags_suffix).
+  function tagsSuffix(tags) {
+    var valid = (Array.isArray(tags) ? tags : []).filter(function (t) {
+      return typeof t === 'string' && t;
+    });
+    return valid.length ? ' (tags: ' + valid.join(',') + ')' : '';
+  }
+
   function normalizeFilter(obj, defaultAction) {
     if (!obj || !Array.isArray(obj.segments)) {
       throw new Error('Not a filter file (no "segments" array).');
@@ -82,7 +115,7 @@
       var cat = s.category;
       if (SCANNER_CATEGORY_MAP[cat]) cat = SCANNER_CATEGORY_MAP[cat];
       else if (CATEGORIES.indexOf(cat) < 0) cat = categorize(cat) || 'other';
-      segments.push({
+      var seg = {
         start: Math.round(start * 1000) / 1000,
         end: Math.round(end * 1000) / 1000,
         category: cat,
@@ -90,7 +123,10 @@
         action: ACTIONS.indexOf(s.action) >= 0 ? s.action : defAction,
         note: String(s.note || ''),
         source: String(s.source || 'syft')
-      });
+      };
+      var tags = validTags(s.tags);
+      if (tags !== null) seg.tags = tags;
+      segments.push(seg);
     });
     segments.sort(function (a, b) { return a.start - b.start; });
     var out = {
@@ -115,7 +151,10 @@
     var out = {};
     Object.keys((flt && flt.identifiers) || {}).forEach(function (svc) {
       out[flt.identifiers[svc]] = (flt.segments || []).map(function (s) {
-        return { start: s.start, end: s.end };
+        var item = { start: s.start, end: s.end };
+        var tags = validTags(s.tags) || [];
+        if (tags.length) item.tags = tags.slice();
+        return item;
       });
     });
     return out;
@@ -174,6 +213,14 @@
     flt.segments.forEach(function (s) {
       if (s.source === 'auto-profanity') return;
       var note = String(s.note || '').replace(/[()]/g, '');
+      // Lossy interchange: tags ride along in the note text (the
+      // .syft.json form is lossless; .skp has no tags field).
+      var suffix = tagsSuffix(s.tags);
+      if (suffix) {
+        // With no base note, the outer "(...)" wrap below supplies the
+        // parens, so use the bare "tags: a,b" text (no doubling).
+        note = note ? note + suffix : suffix.trim().slice(1, -1);
+      }
       out += formatClock(s.start) + ' --> ' + formatClock(s.end) + '\n' +
         (SKP_CATEGORY_WORD[s.category] || 'other') + (SKP_ACTION_WORD[s.action] || '') + ' ' + (s.level || 2) +
         (note ? ' (' + note + ')' : '') + '\n\n';
@@ -249,6 +296,8 @@
       out.push(formatClock(s.start) + ' --> ' + formatClock(s.end));
       var line = (s.category || 'other') + '=' + (MCF_LEVEL_WORD[s.level] || 'medium');
       if (s.note) line += ' ' + String(s.note).replace(/[()]/g, '');
+      // Lossy interchange, as in .skp: tags appended to the note text.
+      line += tagsSuffix(s.tags);
       out.push(line, '');
     });
     return out.join('\n');
@@ -284,7 +333,10 @@
     serializeMcf: serializeMcf,
     parseFilterText: parseFilterText,
     serializeFilter: serializeFilter,
-    CATEGORIES: CATEGORIES
+    CATEGORIES: CATEGORIES,
+    ACTIONS: ACTIONS,
+    SCANNER_TAGS: SCANNER_TAGS,
+    SCANNER_CATEGORY_MAP: SCANNER_CATEGORY_MAP
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = globalThis.BLOODCLONE_FILTERFILE;
 })();

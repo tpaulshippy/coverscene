@@ -1,5 +1,9 @@
 // Bundled-intervals guard: intervals.js must ship with the extension and
-// stay in sync with the promotion registry (filtering/broadcast/library.json).
+// stay in sync with the canonical filters
+// (filtering/filter-file/filters/*.syft.json, via
+// filtering/filter-file/generate_bundled.py) and the promotion registry
+// (filtering/broadcast/library.json), which is generated from the same
+// canonical files.
 // Run: node --test filtering/filter-extension/test_bundled.js
 'use strict';
 const test = require('node:test');
@@ -50,5 +54,101 @@ test('promotion registry (broadcast/library.json) is fully bundled, cut counts m
     assert.ok(list, entry.title + ' (' + entry.asset_id + ') is in the registry but NOT bundled in intervals.js');
     assert.equal(list.length, entry.cuts,
       entry.title + ': bundled ' + list.length + ' segment(s) != registry cuts ' + entry.cuts);
+  }
+});
+
+// --- Canonical guards: filters/*.syft.json are the single source of truth;
+// intervals.js and broadcast/library.json are generated from them by
+// ../filter-file/generate_bundled.py. These compare actual timestamps/fields,
+// not just cut counts.
+const FF = require('./filterfile.js');
+const FILTERS_DIR = path.join(EXT_DIR, '..', 'filter-file', 'filters');
+
+function loadCanonical() {
+  const files = fs.readdirSync(FILTERS_DIR)
+    .filter((f) => f.endsWith('.syft.json')).sort();
+  assert.ok(files.length > 0, 'canonical filters/ must not be empty');
+  return files.map((name) => {
+    const raw = JSON.parse(fs.readFileSync(path.join(FILTERS_DIR, name), 'utf8'));
+    return { name: name, raw: raw, flt: FF.normalizeFilter(raw) };
+  });
+}
+
+function loadLibrary() {
+  return JSON.parse(
+    fs.readFileSync(path.join(EXT_DIR, '..', 'broadcast', 'library.json'), 'utf8'));
+}
+
+function libraryUrl(service, assetId) {
+  if (service === 'peacock') {
+    return 'https://www.peacocktv.com/watch/playback/vod/_/' + assetId;
+  }
+  if (service === 'disneyplus') {
+    return 'https://www.disneyplus.com/play/' + assetId;
+  }
+  return null;
+}
+
+test('canonical filters: exactly one identifier each, no duplicate assets', () => {
+  const seen = new Set();
+  for (const { name, raw, flt } of loadCanonical()) {
+    assert.equal(Object.keys(raw.identifiers || {}).length, 1,
+      name + ': exactly one identifier in the canonical file');
+    const ids = Object.entries(flt.identifiers || {});
+    assert.equal(ids.length, 1, name + ': exactly one identifier after normalize');
+    assert.match(ids[0][1], UUID_RE, name + ': identifier must be a UUID');
+    assert.ok(flt.segments.length >= 1, name + ': at least one segment');
+    assert.ok(!seen.has(ids[0][1]), name + ': duplicate asset ' + ids[0][1]);
+    seen.add(ids[0][1]);
+  }
+});
+
+test('canonical asset set == bundled keys == library asset_ids (all directions)', () => {
+  const canonicalAssets = loadCanonical().map(({ flt }) => {
+    const ids = Object.values(flt.identifiers || {});
+    assert.equal(ids.length, 1, 'canonical filter must have exactly one identifier');
+    return ids[0];
+  });
+  const registry = loadLibrary();
+  const libraryAssets = registry.entries.map((e) => e.asset_id);
+  assert.equal(new Set(libraryAssets).size, libraryAssets.length,
+    'library asset_ids must be unique');
+  assert.deepStrictEqual(Object.keys(bundled).sort(), [...canonicalAssets].sort(),
+    'bundled keys != canonical assets');
+  assert.deepStrictEqual([...libraryAssets].sort(), [...canonicalAssets].sort(),
+    'library asset_ids != canonical assets');
+});
+
+test('bundled segments deep-equal canonical intervalsByAsset (timestamps and tags)', () => {
+  for (const { name, flt } of loadCanonical()) {
+    const byAsset = FF.intervalsByAsset(flt);
+    const assets = Object.keys(byAsset);
+    assert.equal(assets.length, 1, name + ': exactly one asset');
+    assert.deepStrictEqual(bundled[assets[0]], byAsset[assets[0]],
+      name + ' (' + assets[0] + '): bundled segments != canonical segments');
+  }
+});
+
+test('library entries match derivation from canonical filters', () => {
+  const byAsset = new Map();
+  for (const { name, flt } of loadCanonical()) {
+    const ids = Object.entries(flt.identifiers || {});
+    assert.equal(ids.length, 1, name + ': exactly one identifier');
+    byAsset.set(ids[0][1], { service: ids[0][0], flt: flt, name: name });
+  }
+  const registry = loadLibrary();
+  for (const entry of registry.entries) {
+    const canonical = byAsset.get(entry.asset_id);
+    assert.ok(canonical, entry.asset_id + ' in library but not in canonical filters');
+    const service = canonical.service;
+    const flt = canonical.flt;
+    const where = canonical.name + ' (' + entry.asset_id + ')';
+    assert.equal(entry.service, service, where + ': service');
+    assert.equal(entry.title, flt.title || '', where + ': title');
+    assert.equal(entry.season ?? null, flt.season ?? null, where + ': season');
+    assert.equal(entry.episode ?? null, flt.episode ?? null, where + ': episode');
+    assert.equal(entry.year ?? null, flt.year ?? null, where + ': year');
+    assert.equal(entry.cuts, flt.segments.length, where + ': cuts');
+    assert.equal(entry.url ?? null, libraryUrl(service, entry.asset_id), where + ': url');
   }
 });

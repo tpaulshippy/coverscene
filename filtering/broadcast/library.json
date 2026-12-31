@@ -2,6 +2,36 @@
   "schema": 1,
   "entries": [
     {
+      "service": "disneyplus",
+      "asset_id": "97e1a3fe-f313-44c7-978c-23537db1bab9",
+      "title": "24",
+      "season": 1,
+      "episode": 1,
+      "year": null,
+      "cuts": 2,
+      "url": "https://www.disneyplus.com/play/97e1a3fe-f313-44c7-978c-23537db1bab9"
+    },
+    {
+      "service": "disneyplus",
+      "asset_id": "e0dc0fb1-cdd5-460b-8ad5-6d93fea16d19",
+      "title": "24",
+      "season": 1,
+      "episode": 2,
+      "year": null,
+      "cuts": 3,
+      "url": "https://www.disneyplus.com/play/e0dc0fb1-cdd5-460b-8ad5-6d93fea16d19"
+    },
+    {
+      "service": "disneyplus",
+      "asset_id": "d4875a4b-b073-409d-a490-7b5afa0ad467",
+      "title": "24",
+      "season": 1,
+      "episode": 3,
+      "year": null,
+      "cuts": 1,
+      "url": "https://www.disneyplus.com/play/d4875a4b-b073-409d-a490-7b5afa0ad467"
+    },
+    {
       "service": "peacock",
       "asset_id": "602fd345-3ad6-33fd-a70d-a0e059b8d38a",
       "title": "Oppenheimer",
@@ -10,16 +40,6 @@
       "year": 2023,
       "cuts": 3,
       "url": "https://www.peacocktv.com/watch/playback/vod/_/602fd345-3ad6-33fd-a70d-a0e059b8d38a"
-    },
-    {
-      "service": "disneyplus",
-      "asset_id": "97e1a3fe-f313-44c7-978c-23537db1bab9",
-      "title": "24",
-      "season": null,
-      "episode": null,
-      "year": null,
-      "cuts": 2,
-      "url": "https://www.disneyplus.com/play/97e1a3fe-f313-44c7-978c-23537db1bab9"
     }
   ]
 }

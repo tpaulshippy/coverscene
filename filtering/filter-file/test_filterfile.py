@@ -220,7 +220,7 @@ class TestExamplesContract(unittest.TestCase):
 
     def test_all_examples_parse_in_all_syntaxes(self):
         jsons = sorted(EXAMPLES.glob("*.syft.json"))
-        self.assertTrue(jsons, "examples/ missing; run make_examples.py")
+        self.assertTrue(jsons, "examples/ missing; run generate_bundled.py")
         for jf in jsons:
             flt = parse_filter_text(jf.read_text(encoding="utf-8"), jf.name)
             for ext in ("skp", "mcf"):
