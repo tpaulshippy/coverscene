@@ -17,10 +17,6 @@
 # Security > Microphone -- macOS offers no CLI grant for this.
 #
 # Requires: Blood toolchain (blood build), ffmpeg.
-# Fallback: filtering/broadcast/stream_capture.py is the retained
-# Python (vncdotool) implementation -- run it directly with the same
-# --vnc-port/--password-file/--hls-dir flags if the Blood program is
-# unavailable.
 set -eu
 
 VNC_PORT="${1:-57679}"

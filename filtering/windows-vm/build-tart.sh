@@ -26,7 +26,7 @@ fi
 
 swift build -c release
 codesign --force --sign - \
-  --entitlement "$HERE/../entitlements.plist" \
+  --entitlement "$HERE/entitlements.plist" \
   .build/release/tart
 
 echo "Built: $SRC/.build/release/tart"

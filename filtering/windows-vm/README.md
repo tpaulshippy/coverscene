@@ -20,7 +20,6 @@ that wedges Chrome unmuted). Tart remains the muted fallback.
 | `qemu-run.sh` | Primary VM launcher (QEMU/HVF, passworded VNC for broadcast, SSH + CDP hostfwds) |
 | `build-tart.sh`, `entitlements.plist` | Builds the patched tart fork (pinned commit, codesigned) used to install the guest disk |
 | `get_iso.py` | Downloads the Windows 11 ARM64 ISO via Microsoft's connector API (tokenized URL never printed) |
-| `build_vz_bundle.py`, `vzrunner/` | Superseded raw Virtualization.framework path — reference only (halts at ISO press-any-key) |
 | `run-chrome-ext.bat` | Guest Chrome launcher: remote debugging on 9222, unsafe-extension-debugging, dedicated profile (run in the interactive session, e.g. scheduled task `/IT`) |
 | `cdp_login_host.py` | Guest sign-in (Peacock/Google, Disney+/Hulu via `SPIKE_START_URL`); credentials via owner-only files, read in-process, never printed |
 | `cdp_nav_host.py` | Guest navigation/profile/state over CDP; its `CDP`/`page_ws` are the shared CDP client imported by broadcast + scanner code |
@@ -28,7 +27,6 @@ that wedges Chrome unmuted). Tart remains the muted fallback.
 | `cdp_probe_host.py` | DOM/state-only probe of the extension (never captures frames) |
 | `tab_guard.py` (+ test) | Keeps the player tab foreground in the guest window and closes spare blank tabs — shared by broadcast (phone sees foreground tab) and scanner (covered tab silently corrupts samples) |
 | `update_intervals.py` | Pushes intervals into the *live* guest extension's storage without restarting Chrome: `--filter <file>` (.syft.json/.skp/.mcf) or legacy `--intervals intervals.js` |
-| `vnc_key.py` | Raw RFB keystroke injection (lockout recovery) |
 | `evidence/` | Proof frames from the original spike (re-capture fresh when sharing) |
 
 ## Guest setup (once)
@@ -43,7 +41,9 @@ that wedges Chrome unmuted). Tart remains the muted fallback.
    (`C:\ProgramData\ssh\administrators_authorized_keys`, restricted
    ACLs), verify key login; **then** rotate the default password to
    an alphanumeric-only generated one and verify both logins.
-5. Install Chrome ARM64 via winget (see `POC-NEXT-STEPS.md`).
+5. Install Chrome ARM64 in the guest:
+   `winget install --id Google.Chrome -e --silent --accept-package-agreements --accept-source-agreements --source winget`
+   (guest cmd separators are `&`, not `;`).
 6. Daily driver afterwards is QEMU: `sh filtering/windows-vm/qemu-run.sh`
    boots a copy of the tart disk.
 

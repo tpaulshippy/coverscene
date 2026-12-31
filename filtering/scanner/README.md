@@ -7,7 +7,7 @@ verifier), applies deterministic fail-to-review rules, and emits
 plus `.skp`/`.mcf` exports that the filter extension (product 1)
 imports — no code edits needed to ship a new title.
 
-Originally "POC pipeline step 1" (`POC-NEXT-STEPS.md`): the offline,
+Originally "POC pipeline step 1": the offline,
 deterministic half of the interval pipeline for one exact asset.
 The rules/evaluate core is Python 3 stdlib only; detection stages need
 their packages (`nudenet`, Pillow, vncdotool's websockets — see
@@ -65,7 +65,7 @@ Output intervals are **unpadded** content-time seconds keyed by
 playback asset UUID. `--js-fragment` output (paste into the
 extension's bundled `intervals.js`) remains as the legacy fallback;
 filter files are the normal distribution path now. A Pages-hosted
-fetch is a documented revisit trigger (see `../DECISION.md`), not
+fetch is a documented revisit trigger (see `../README.md`), not
 current work.
 
 ## Rules and thresholds (`rules.py`)
@@ -107,8 +107,7 @@ Decision per point, fail-to-review (errors are never silently dropped):
 
 These are POC starting points, **not validated**. Before trusting any
 tier: measure precision/recall on a labeled set including swimwear,
-statuary/art, medical, and breastfeeding edge cases (per
-`POC-NEXT-STEPS.md`), then tune.
+statuary/art, medical, and breastfeeding edge cases, then tune.
 
 ## Files
 
@@ -118,8 +117,7 @@ statuary/art, medical, and breastfeeding edge cases (per
 - `run_pipeline.py` — CLI: frames JSONL -> asset JSON (+ JS fragment).
 - `detect.py` — detection adapters. ffmpeg keyframe extraction and the
   NudeNet classifier are implemented (the latter verified against the
-  installed `nudenet` package; scoring is in-memory); PySceneDetect is
-  still an honest stub.
+  installed `nudenet` package; scoring is in-memory).
 - `live_sample.py` — live monitor: CDP viewport capture + `currentTime`
   at each tick, scene-diff gating, NudeNet scoring, JSONL records out.
   Frames never touch disk (see "Live sampling" below).
@@ -182,7 +180,7 @@ recording involved: frames are captured over CDP into RAM, scored, and
 dropped; only `{t, classifier, verifier, hits, diff}` records persist.
 
 ```sh
-# CDP tunnel to the guest first (see POC-NEXT-STEPS "Reproduce the proof")
+# CDP tunnel to the guest first (see ../windows-vm/README.md)
 python3 -m pip install --user nudenet   # once; Pillow/websockets come with vncdotool
 CDP_PORT=9223 python3 live_sample.py --seconds 180 \
     --out runs/the-office-s1e1.frames.jsonl
@@ -265,11 +263,7 @@ Further episodes/titles are scanned only after a human has watched the edited re
 
 ## What `detect.py` still needs
 
-1. **PySceneDetect**: install it, verify the current API against the
-   installed version, then implement `PySceneDetectKeyframeExtractor`
-   (today it tries the import and raises `RuntimeError`). Live sampling
-   currently gates on frame diff instead.
-2. **Verifier stage**: DONE (2026-12-29) — `vlm_verifier.py`
+1. **Verifier stage**: DONE (2026-12-29) — `vlm_verifier.py`
    (`OllamaVLMVerifier`, local Ollama `qwen3-vl:2b-instruct`) returns
    per-category severities for the ten visual categories above
    (0-3) + a one-line description; errors/refusals fail to review.
@@ -286,7 +280,7 @@ Further episodes/titles are scanned only after a human has watched the edited re
    labeled frames remains open (kissing now scores in its own
    category; the 2B may still over-fire `sexual_activity` on
    intimate close-ups).
-3. **Real labeled set**: labeled intervals on real content (with the
+2. **Real labeled set**: labeled intervals on real content (with the
    swimwear/statuary/medical/breastfeeding edge cases) to validate
    precision/recall and tune every threshold above — starting with
    `auto_threshold` (see statue finding). Until then, treat all tiers

@@ -29,21 +29,50 @@ client (`cdp_nav_host.py`), one tab guard. The scanner also borrows
 broadcast's `control_server.py` for episode/clock positioning during
 scans (documented in both READMEs; internals unchanged).
 
-## Not products (kept, untouched)
+## Decisions (condensed 2026-12-30; this file replaces the former
+`DECISION.md` + `POC-NEXT-STEPS.md`, both deleted — see git history)
 
-- `gateway/` — deferred Blood+mitmproxy skip-segment scaffold
-  (see `DECISION.md`). Not part of the three products.
-- `windows-vm/vzrunner/`, `windows-vm/build_vz_bundle.py` —
-  superseded VM path, reference only.
-- `broadcast/restream.sh` — deprecated noVNC path, lockouts only.
+- **Extension is the primary route**; broadcast is a personal
+  phone/TV bridge only (live, never recorded); scanner feeds it.
+- **Gateway dropped.** The Blood+mitmproxy skip-segment scaffold
+  (`gateway/`, incl. `proxy/addon.py`) was never run against real
+  traffic — its Phase-0 gates stayed unrun and broadcast already
+  covers phone viewing — so the whole tree was deleted. Recoverable
+  from git history if a phone-native Safari route ever becomes a
+  hard requirement.
+- **Fail policy** (extension): known asset with segments + unknowable
+  position → fail black; asset with no segments → fail open; paused
+  inside a segment stays blacked out. Detail in
+  [`filter-extension/README.md`](filter-extension/README.md).
+- **Distribution:** canonical filter files are the normal path; the
+  generated bundled `intervals.js` is the fallback/seed. Revisit a
+  Pages-hosted JSON fetch only when asset/device count makes manual
+  bundling the bottleneck — `chrome.storage` override is the seam.
+- **VM:** QEMU/UTM is primary (Intel HDA audio works); tart/VZ
+  virtio-sound wedges Chrome unmuted, so tart remains the muted
+  fallback used to build the guest disk. The raw-VZ `vzrunner/` path
+  was superseded and deleted with it.
 
-## Decisions & history
+## Still open (worth considering, from the former POC next-steps)
 
-- [`DECISION.md`](DECISION.md) — route/fail-policy decisions
-  (2026-12-28, updated 2026-12-29 for the three-product split).
-- [`../POC-NEXT-STEPS.md`](../POC-NEXT-STEPS.md) — session-by-session
-  evidence log and reproduce steps (paths updated to the new layout;
-  narrative is historical).
+Everything else on that list shipped (interval pipeline, ad-pod
+content-time mapper, extension hardening, broadcast HLS + audio).
+What remains genuinely open:
+
+1. **Labeled calibration set** — measure precision/recall incl.
+   swimwear, statuary/art, medical, breastfeeding edge cases, then
+   tune thresholds before trusting any auto tier
+   (`scanner/README.md`).
+2. **Live-verify Disney+ ad-pod mapping** — pods arrive as separate
+   timeline segments with no light-DOM ad signals; the mapper's
+   discontinuity path absorbs them but precise mapping across pods
+   is unverified (`filter-extension/README.md`).
+3. **Extension hardening checks** — confirm fullscreen re-parenting
+   visually, and whether DOM-rendered captions leak inside a
+   blackout (`filter-extension/README.md`).
+4. **Legal/product review before any real distribution** — personal-
+   use posture only; streaming terms prohibit insertion/capture/
+   retransmission, and Windows-on-ARM is Parallels-authorized only.
 
 ## Guardrails (all products)
 

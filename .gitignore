@@ -10,9 +10,6 @@ wrangler.toml
 filtering/windows-vm/tart-home/
 filtering/windows-vm/tart-src/
 filtering/windows-vm/vm/
-filtering/windows-vm/vzrunner/vzrun
-filtering/windows-vm/vzrunner/state/
-filtering/windows-vm/vzrunner/logs/
 filtering/windows-vm/*.log
 filtering/windows-vm/*.pid
 filtering/scanner/runs/

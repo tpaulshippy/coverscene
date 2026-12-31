@@ -4,8 +4,7 @@ Runs a Chrome playing a streaming service inside the shared Windows
 VM (`../windows-vm/`), captures the guest display, and restreams it
 as a rolling HLS feed your phone/TV browser can play natively
 (iPhone Safari `<video>` — a playable stream, not a remote desktop;
-a noVNC remote-control version was tried and rejected, `restream.sh`
-kept only as a lockout/control fallback).
+a noVNC remote-control version was tried and rejected).
 
 This product stands alone as "play anything from the guest Chrome
 on a phone". Filtering is **not** built in: broadcast shows whatever
@@ -17,7 +16,7 @@ without it, it's a plain restream.
 **Live broadcast only.** Segments roll-delete (last 8 kept — a
 16-second rolling window so phone players don't race deletion), nothing
 is recorded or retained. Verification/cropping prefers CDP state
-probes over screenshots (see `../windows-vm/POC` notes).
+probes over screenshots (see `../windows-vm/README.md`).
 
 ## Run it
 
@@ -51,19 +50,17 @@ fronted and closes spare blank tabs.
 |---|---|
 | `stream.sh` | Orchestrator: build Blood capture, serve player+HLS on the Tailscale IP, crop, tab guard, cleanup on exit |
 | `blood-stream/` | Blood-language RFB/VNC client → ffmpeg → rolling HLS (see its README); the capture engine |
-| `stream_capture.py` | Retained Python/vncdotool fallback implementing the same pipeline |
 | `player.html` | The phone page: `<video>` HLS playback + touch controls calling `control_server.py` |
 | `control_server.py` | CDP-backed playback remote (`/state`, `/play`, `/skip`, `/seek`, `/rate`, `/episode`…) on :8081; absolute-position clock. Also borrowed by the scanner for episode/clock positioning — documented dependency |
 | `serve_nocache.py` | Static server for player page + segments (no-cache HTML/playlists) |
 | `crop_rect.py` | Computes the broadcast crop = the rendered `<video>` rect in guest-display coordinates |
 | `test_tracker.py`, `test_control_perf.py` | control_server unit/integration tests |
-| `restream.sh` | DEPRECATED noVNC remote-desktop path (lockouts only) |
 
 ## Audio
 
 QEMU/UTM guest (Intel HDA inbox driver) is the audio-capable VM —
 tart's virtio-sound path wedges Chrome unmuted (see
-`../DECISION.md`). Host-side setup, verified live 2026-12-30:
+`../README.md`). Host-side setup, verified live 2026-12-30:
 set the macOS default output device to **Background Music** (the
 running QEMU follows the default-output switch; sound still passes
 through to the speakers), grant the launching app Microphone

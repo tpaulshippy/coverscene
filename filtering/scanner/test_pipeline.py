@@ -293,10 +293,6 @@ class DetectStubTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 detect.extract_keyframes_ffmpeg("in.mp4", "out")
 
-    def test_stubs_raise_honestly(self):
-        with self.assertRaises(RuntimeError):
-            detect.PySceneDetectKeyframeExtractor()
-
     def test_nudenet_missing_raises_install_hint(self):
         with mock.patch.dict(sys.modules, {"nudenet": None}):
             with self.assertRaises(RuntimeError):

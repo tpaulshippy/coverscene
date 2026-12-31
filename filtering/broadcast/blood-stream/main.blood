@@ -1,7 +1,5 @@
 // blood-stream: tart guest display (VNC) -> rawvideo -> ffmpeg -> HLS.
 //
-// The Python filtering/broadcast/stream_capture.py is the behavioral
-// reference and retained fallback; this is the same pipeline in Blood:
 // RFB client (security type 2, VNC DES auth) -> persistent framebuffer
 // -> BGRA->RGB24 -> ffmpeg stdin pipe (libx264, rolling 2s HLS).
 //
@@ -198,8 +196,7 @@ priv fn handshake(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut scratch: std.bytes
 /// SetColourMapEntries / Bell / ServerCutText). Returns true when a
 /// FramebufferUpdate was consumed, false when the server sent nothing
 /// within `wait_ns` and the caller should keep the last frame flowing
-/// (tart stalls full-refresh replies while the guest screen is static;
-/// the Python reference keeps its last frame for the same reason).
+/// (tart stalls full-refresh replies while the guest screen is static).
 /// First frame: full (non-incremental) request, blocking read. Later
 /// frames: incremental request, non-blocking poll for the first byte
 /// up to the deadline, then blocking exact reads for the payload.

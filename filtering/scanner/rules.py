@@ -1,8 +1,8 @@
 """Deterministic rule layer for the VidAngel-style Peacock filter POC.
 
 Pure stdlib, no I/O in the core decision path (``build_intervals``).
-Implements step 1 of ``POC-NEXT-STEPS.md``: suspicious-frame scores in,
-content-time ``{start, end}`` intervals out, keyed by asset UUID.
+Suspicious-frame scores in, content-time ``{start, end}`` intervals
+out, keyed by asset UUID.
 
 Input frame records (one per sampled/keyframe point, content-time seconds)::
 
