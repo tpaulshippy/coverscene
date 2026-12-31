@@ -89,9 +89,14 @@ scanner scores frames, never audio):
 | Substances | `substance_use` | substance |
 | Other-visual | `medical_body_process`, `vulgar_gesture`, `frightening_disturbing` | other, other, intense |
 - `segments[].action`: what to do in the window. Our extension
-  currently blanks+mutes every imported segment regardless; the field
-  is preserved for CMN (its users may choose skip/mute/cover per
-  category in their profile) and for future extension actions.
+  honors it per segment: `skip` seeks past the segment, `mute`
+  silences audio only, `blank` (the default, also used for
+  missing/invalid values) blacks out the picture only — the audio
+  keeps playing — `blur` blurs the picture only, and `fast` plays
+  at 8×. When segments overlap, only the highest-precedence action
+  applies (`skip > mute > blank > blur > fast`). The field is also
+  preserved for CMN (its users may choose skip/mute/cover per
+  category in their profile).
 - `segments[].source`: provenance (`syft-scanner`, `syft-manual`,
   `videoskip`, `mcf`, …). `note`: short human label.
 
