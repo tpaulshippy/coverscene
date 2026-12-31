@@ -191,12 +191,128 @@
     };
   }
 
+  // ---- manual creator-mode helpers -----------------------------------------
+  // Pure logic for the panel in content.js where a user marks in/out
+  // timestamps while scrubbing and edits the resulting segments before
+  // saving them as filter-file segments. No DOM here, so the panel only
+  // has to wire inputs to these functions.
+
+  // parseTimestamp(str) -> seconds (number), or NaN when unparseable.
+  // Accepts plain seconds ("90", "90.5", "90,5" with a comma decimal),
+  // "m:ss"/"mm:ss" and "h:mm:ss", each with an optional fractional part on
+  // the last component ("1:02:03.5"). Surrounding whitespace is trimmed.
+  // Rejects empty/non-string/negative input, more than three colon parts,
+  // any empty part, a part after the first that is >= 60 (in colon form),
+  // and any part that is not fully numeric -- each part is regex-validated
+  // whole so trailing junk like "12:34abc" cannot slip past parseFloat.
+  function parseTimestamp(str) {
+    if (typeof str !== 'string') return NaN;
+    var s = str.trim();
+    if (!s) return NaN;
+    var parts = s.split(':');
+    if (parts.length > 3) return NaN;
+    var total = 0;
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i];
+      if (!part) return NaN;
+      var isLast = i === parts.length - 1;
+      var value;
+      if (isLast) {
+        // Fractional part (dot or comma decimal) allowed only here.
+        if (!/^\d+(?:[.,]\d+)?$/.test(part)) return NaN;
+        value = parseFloat(part.replace(',', '.'));
+      } else {
+        if (!/^\d+$/.test(part)) return NaN;
+        value = parseInt(part, 10);
+      }
+      // In colon form every part after the first is a sub-minute field.
+      if (parts.length > 1 && i > 0 && value >= 60) return NaN;
+      total = total * 60 + value;
+    }
+    return total;
+  }
+
+  // sortSegments(list) -> NEW array of sanitized segment copies, sorted by
+  // start asc then end asc. Input is never mutated. Only object entries
+  // with finite numeric start/end, start >= 0 and end > start are kept
+  // (zero-length segments are dropped here, unlike saneIntervals which
+  // keeps them). start/end are rounded to milliseconds; all other fields
+  // on each segment are preserved via a shallow copy. Non-array -> [].
+  function sortSegments(list) {
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var seg = list[i];
+      if (!seg || typeof seg !== 'object') continue;
+      if (typeof seg.start !== 'number' || typeof seg.end !== 'number' ||
+          !isFinite(seg.start) || !isFinite(seg.end)) continue;
+      if (seg.start < 0) continue;
+      var start = Math.round(seg.start * 1000) / 1000;
+      var end = Math.round(seg.end * 1000) / 1000;
+      if (start === 0) start = 0; // normalize a rounded -0 to 0
+      if (end === 0) end = 0;
+      if (!(end > start)) continue; // drops empty/reversed, incl. after rounding
+      var copy = {};
+      for (var key in seg) {
+        if (Object.prototype.hasOwnProperty.call(seg, key)) copy[key] = seg[key];
+      }
+      copy.start = start;
+      copy.end = end;
+      out.push(copy);
+    }
+    out.sort(function (a, b) {
+      if (a.start !== b.start) return a.start - b.start;
+      return a.end - b.end;
+    });
+    return out;
+  }
+
+  // validateSegmentTimes(start, end, duration) -> null when OK, else a
+  // short human-readable error string for the panel to show. The duration
+  // upper-bound check applies only when duration is a finite number > 0;
+  // null/undefined/NaN (unknown length) means no upper-bound check.
+  function validateSegmentTimes(start, end, duration) {
+    if (typeof start !== 'number' || typeof end !== 'number' ||
+        !isFinite(start) || !isFinite(end)) {
+      return 'Start and end must be finite numbers';
+    }
+    if (start < 0) return 'Start must be at least 0 seconds';
+    if (end <= start) return 'End must be after start';
+    if (typeof duration === 'number' && isFinite(duration) && duration > 0 &&
+        end > duration) {
+      return 'End exceeds duration of ' + duration + ' seconds';
+    }
+    return null;
+  }
+
+  // findOverlaps(list) -> array of [i, j] index pairs into the SORTED
+  // order (per sortSegments semantics) whose time ranges overlap, i.e.
+  // next.start < prev.end for the pair. Touching segments (end == start)
+  // do not overlap. Invalid entries are dropped first, so indices refer
+  // to the sorted kept segments, not the raw input. Non-array -> [].
+  function findOverlaps(list) {
+    var sorted = sortSegments(list);
+    var pairs = [];
+    for (var i = 0; i < sorted.length; i++) {
+      for (var j = i + 1; j < sorted.length; j++) {
+        if (sorted[j].start < sorted[i].end && sorted[i].start < sorted[j].end) {
+          pairs.push([i, j]);
+        }
+      }
+    }
+    return pairs;
+  }
+
   globalThis.BLOODCLONE_CORE = {
     parseAssetId: parseAssetId,
     saneIntervals: saneIntervals,
     isIntervalActiveAt: isIntervalActiveAt,
     detectAd: detectAd,
     createContentMapper: createContentMapper,
+    parseTimestamp: parseTimestamp,
+    sortSegments: sortSegments,
+    validateSegmentTimes: validateSegmentTimes,
+    findOverlaps: findOverlaps,
     JUMP_TOLERANCE_S: JUMP_TOLERANCE_S,
     MAX_AD_POD_S: MAX_AD_POD_S
   };

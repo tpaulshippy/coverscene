@@ -10,7 +10,7 @@
 //
 // Storage overrides win: at runtime content.js merges these bundled values
 // with chrome.storage.local `intervalsByAsset` (same shape) and, per asset,
-// a non-empty storage array replaces the bundled array for that asset.
+// a stored array (even empty) replaces the bundled array for that asset.
 //
 // Format / example:
 //   "602fd345-3ad6-33fd-a70d-a0e059b8d38a": [
@@ -67,5 +67,23 @@ globalThis.BLOODCLONE_INTERVALS = {
       "start": 4536.0,
       "end": 4598.0
     }
+  ],
+  // 24 S1E1 (Disney+, promoted 2026-12-30 with manual edits: first two
+  // scanner cuts dropped, kissing cut extended to 28:00). Source:
+  // filtering/scanner/runs/24.promoted.syft.json (gitignored run artifact;
+  // registry entry in filtering/broadcast/library.json). Content-time
+  // seconds. These were promoted into the guest VM's extension storage
+  // only — mirrored here so host-browser installs carry them too.
+  "97e1a3fe-f313-44c7-978c-23537db1bab9": [
+    { "start": 1652.0, "end": 1680.0 },
+    { "start": 2054.0, "end": 2078.0 }
+  ],
+  // Rivals S1E1 (Disney+, scanner cuts; spot-checks noted in source file
+  // as pending at promotion time). Source:
+  // filtering/scanner/runs/rivals-s1e1.syft.json; registry entry in
+  // filtering/broadcast/library.json. Content-time seconds.
+  "c2548fd7-95c1-47bd-8cda-b4fe1bfa3803": [
+    { "start": 1349.0, "end": 1389.0 },
+    { "start": 3030.0, "end": 3084.0 }
   ],
 };

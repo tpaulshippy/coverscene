@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Syft Watching Filter",
-  "version": "0.4.0",
-  "description": "Blanks out (and mutes) tagged scenes while streaming on Peacock, Disney+ and Hulu, using imported filter files.",
+  "version": "0.5.0",
+  "description": "Blacks out tagged scenes (picture only, audio untouched) while streaming on Peacock, Disney+ and Hulu, using imported filter files or bundled intervals. Includes a creator panel for manually scanning a title and marking your own filter segments.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://www.peacocktv.com/*",

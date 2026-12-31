@@ -1,8 +1,11 @@
 # Syft Watching Filter (product 1)
 
-Chrome MV3 extension that blacks out + mutes streaming video
+Chrome MV3 extension that blacks out streaming video (picture
+only — the audio is never muted)
 (Peacock, Disney+, Hulu — including Hulu content played inside
-Disney+) during the segments in an imported **filter file**.
+Disney+) during the segments in an imported **filter file**, with a
+built-in **creator mode** for manually scanning a title and setting
+your own segment timestamps while watching.
 Vanilla JS, no build step, no network requests. `content.js` applies
 a ±1.0s pad (`PAD`) around each segment.
 
@@ -38,7 +41,8 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
 - Segments are **content-time seconds** (movie timeline, ad pods
   excluded): `{start, end, category, level, action, note, source}`.
 - A file with `identifiers` for the playing asset applies
-  automatically; segments blank+mute regardless of `action` (the
+  automatically; segments black out the picture regardless of
+  `action` (audio is untouched; the
   field is preserved for Clean Movie Night users, who may skip
   instead). Title-only files (typical `.skp` from the Exchange)
   import into the library but don't auto-apply — re-import with the
@@ -48,13 +52,53 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
   (`intervalsByAsset` for playback, `importedFilters` library) and
   can be re-exported as `.syft.json`/`.skp`/`.mcf` from Options.
 - `intervals.js` ships a small bundled set as fallback/seed (the
-  same data as `../filter-file/examples/`). Per asset, a non-empty
-  imported array replaces the bundled one.
+  same data as `../filter-file/examples/`). Per asset, a stored array
+  replaces the bundled one — including an *empty* stored array, which
+  is how the creator panel saves "checked, no cuts" for a title.
+
+## Creator mode (manual scanning + setting timestamps)
+
+During playback, `Ctrl/Cmd+Shift+M` opens a panel for hand-marking
+this title's segments — no scanner or import needed. (There is
+deliberately no floating button over the video; the shortcut is the
+only way in.) While the panel is open,
+filtering is **suspended** so you can see the exact scene you're
+marking; closing the panel resumes filtering immediately.
+
+- **Scan aids:** Play/Pause toggle and ±1s / ±5s step buttons.
+- **Marking:** `Mark start` / `Mark end` buttons, or `[` / `]` while
+  scanning (`,``/`.`` step ∓1s; keys are inactive while typing in a
+  field). Marks capture the **mapped content time** — the same
+  clock intervals are tested against, ad pods already accounted
+  for — never raw `video.currentTime`, so chunked Disney+ playback
+  and ad breaks can't skew the stamps.
+- **Editing:** the panel loads the segments currently in effect for
+  the asset (full segments from a matching imported filter, else the
+  bundled/storage intervals seeded as `sex`/2/`blank`), each with
+  editable start/end (`h:mm:ss.cc`), category, level, action, and
+  note, plus Jump-to-start and Delete (with Undo). Bad times block
+  Save (highlighted + status message); overlaps warn but don't block.
+- **Save** writes `intervalsByAsset` + `importedFilters` in one
+  storage set: the filter applies on this title right away (no
+  reload), appears in the Options library, and can be re-exported
+  there. Saving **zero** segments saves "checked, no cuts" (an empty
+  stored list wins over bundled intervals). New marks are tagged
+  `source: "syft-manual"`.
+- **Export** from the panel downloads the current edits (saved or
+  not) as `.syft.json` / `.skp` / `.mcf` — also the path when the
+  page has no detectable asset ID, where in-place Save is disabled.
+
+Notes: the per-segment `action` is preserved for export/other
+players, but this extension always blacks out the picture (audio
+untouched; see limitations).
+Jump seeks to `start + mapper offset` in player time and is
+best-effort on chunked players (Disney+), where slider seeding
+corrects the landing position.
 
 ## Test mode (verify the mechanism anywhere)
 
 Append `?bloodclone-test=1` (or `&bloodclone-test=1`) to a playback
-URL. Once playback is running, the extension blacks out + mutes for
+URL. Once playback is running, the extension blacks out for
 20s starting 8s in (`[currentTime+8, currentTime+28]`, content
 time), once per page load. No filter file needed.
 
@@ -92,7 +136,7 @@ as spliced time (logged as a resync). Disney+ additionally gets
 absolute-position seeding from its remaining-time readout / Timeline
 slider (`content.js`), since chunked playback resets `currentTime`.
 
-Live status (2026-12-29): blackout+mute verified live on Peacock and
+Live status (2026-12-29): blackout verified live on Peacock and
 Disney+ in a guest VM; precise Disney+ content-time mapping across
 ad pods is **not** fully verified (pods present as separate timeline
 segments, no ad signals in light DOM — the discontinuity path
@@ -107,6 +151,9 @@ per-player calibration as players change.
   with no data).
 - Paused inside a segment stays blacked out (still frame = leak);
   ended restores everything.
+- **Creator mode is the one deliberate exception:** while the panel
+  is open, filtering is suspended so the maker can see the scene
+  being marked. Close the panel to resume.
 - Text tracks are hidden during a blackout and restored after.
   Players with DOM-rendered captions may still leak caption text —
   unverified.
@@ -123,14 +170,25 @@ per-player calibration as players change.
   `fullscreenchange`; verify visually on your player build.
 - **Hulu asset lag:** Hulu can lag `location.pathname` behind the
   actually-playing entity on episode transitions.
-- One action only: imported segments always blank+mute (no skip /
-  mute-only modes yet), and no category/level filtering UI.
+- One action only: segments always black out the picture during
+  playback (audio is never muted; no skip / mute-only modes yet —
+  a segment tagged `action: "mute"` still blacks the picture here,
+  its action is preserved for export/other players), regardless of
+  the per-segment `action` chosen in the creator panel. There is
+  also no category/level playback filtering (creator-panel
+  category/level are metadata, not a play-time preference).
 
 ## Tests
 
 ```sh
-node --test filtering/filter-extension/test_core.js filtering/filter-extension/test_filterfile.js
+node --test filtering/filter-extension/test_core.js filtering/filter-extension/test_filterfile.js filtering/filter-extension/test_bundled.js
 ```
+
+`test_bundled.js` guards the bundled set: it fails if `intervals.js`
+drops out of the manifest's content scripts, if a bundled entry is
+malformed, or if a title in the promotion registry
+(`../broadcast/library.json`) is missing from the bundle (cut counts
+must match).
 
 ## Legal posture
 

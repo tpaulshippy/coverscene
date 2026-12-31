@@ -6,7 +6,7 @@ README with run instructions.
 
 | Product | Dir | Stands alone as | Depends on |
 |---|---|---|---|
-| 1. Filter extension | [`filter-extension/`](filter-extension/README.md) | Chrome extension that blanks+mutes tagged segments from an **imported filter file** (Options page) on Peacock/Disney+/Hulu | nothing (any desktop Chrome) |
+| 1. Filter extension | [`filter-extension/`](filter-extension/README.md) | Chrome extension that blanks+mutes tagged segments from an **imported filter file** (Options page) **or hand-marked in its creator-mode panel** while scanning the title, on Peacock/Disney+/Hulu | nothing (any desktop Chrome) |
 | 2. Broadcast | [`broadcast/`](broadcast/README.md) | Plays a streaming service in the guest VM and restreams the screen as playable HLS to phones/TVs on Tailscale | `windows-vm/` (guest), and product 1 loaded in the guest if you want it filtered |
 | 3. Scanner | [`scanner/`](scanner/README.md) | Samples a playing title in the guest VM, classifies frames locally (NudeNet + Ollama VLM), emits **filter files** | `windows-vm/` (guest Chrome/CDP) |
 | Shared VM infra | [`windows-vm/`](windows-vm/README.md) | Windows 11 ARM guest on this Mac (QEMU primary, tart to build the disk) + guest-Chrome CDP tooling | — |
