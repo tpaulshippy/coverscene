@@ -38,6 +38,9 @@
   var savedFilter = null; // null = we did not change style.filter; string = prior value
   var savedRate = null; // null = we did not change playbackRate; number = prior value
   var skipAttemptKey = null; // desired key a skip seek was already attempted for
+  var overlayLabelEl = null; // action chip inside the overlay (creator indicator mode)
+  var indicatorKey = null; // last creator-indicator key shown (action|start|end, or blank|unknown)
+  var creatorHighlightIdx = -1; // editor row highlighted by the indicator (-1 = none); cache so ticks only touch DOM on change
   var lastHref = location.href;
   var pollTimer = null;
   var observer = null;
@@ -499,6 +502,24 @@
   }
 
   // ---- overlay -----------------------------------------------------------
+  function styleOverlayLabelEl(el) {
+    el.style.position = 'absolute';
+    el.style.top = '14px';
+    el.style.left = '14px';
+    el.style.maxWidth = 'calc(100% - 28px)';
+    el.style.padding = '6px 12px';
+    el.style.borderRadius = '999px';
+    el.style.background = 'rgba(10,10,14,.72)';
+    el.style.color = '#f5f1e8';
+    el.style.font = '600 13px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif';
+    el.style.letterSpacing = '.04em';
+    el.style.whiteSpace = 'nowrap';
+    el.style.overflow = 'hidden';
+    el.style.textOverflow = 'ellipsis';
+    el.style.pointerEvents = 'none';
+    el.style.display = 'none';
+  }
+
   function createOverlay() {
     var el = document.createElement('div');
     el.id = 'bloodclone-overlay';
@@ -506,7 +527,41 @@
     el.style.pointerEvents = 'none';
     el.style.zIndex = '2147483647';
     el.style.display = 'none';
+    // Action chip for creator indicator mode (gray overlay while the
+    // panel is open). Hidden/empty by default; real playback never shows it.
+    var label = document.createElement('div');
+    styleOverlayLabelEl(label);
+    el.appendChild(label);
+    overlayLabelEl = label;
     return el;
+  }
+
+  function ensureOverlayLabel() {
+    if (!overlay) return null;
+    try {
+      if (overlayLabelEl && overlayLabelEl.parentElement === overlay) return overlayLabelEl;
+      if (!overlayLabelEl) {
+        overlayLabelEl = document.createElement('div');
+        styleOverlayLabelEl(overlayLabelEl);
+      }
+      overlay.appendChild(overlayLabelEl);
+    } catch (e) { /* ignore */ }
+    return overlayLabelEl;
+  }
+
+  // Reset the shared overlay to pure-blackout defaults and clear indicator
+  // state. teardownActionEffects calls this on every transition, so a
+  // gray indicator can never leak into the next real blank/skip.
+  function resetOverlayToBlackout() {
+    indicatorKey = null;
+    if (!overlay) return;
+    try {
+      overlay.style.background = '#000';
+      if (overlayLabelEl) {
+        overlayLabelEl.style.display = 'none';
+        overlayLabelEl.textContent = '';
+      }
+    } catch (e) { /* ignore */ }
   }
 
   function ensureOverlay() {
@@ -603,6 +658,8 @@
   // before swapping/resetting videoEl).
   function teardownActionEffects() {
     hideOverlay();
+    resetOverlayToBlackout(); // gray creator indicator never survives a transition
+    try { updateCreatorRowHighlight(null); } catch (e) { /* ignore */ }
     if (videoEl) {
       if (savedMuted !== null) {
         try { videoEl.muted = savedMuted; } catch (e) { /* ignore */ }
@@ -633,7 +690,10 @@
     try { hideTextTracks(); } catch (e) { /* ignore */ }
     try { hideDomCaptions(); } catch (e) { /* ignore */ }
     if (action === 'blank') {
-      if (overlay) overlay.style.display = 'block';
+      if (overlay) {
+        overlay.style.background = '#000'; // explicit: never inherit creator-indicator gray
+        overlay.style.display = 'block';
+      }
       positionOverlay();
     } else if (action === 'blur') {
       hideOverlay();
@@ -671,7 +731,10 @@
           videoEl.currentTime = targetPlayer;
         } catch (e) { /* overlay fallback below still covers the segment */ }
       }
-      if (overlay) overlay.style.display = 'block';
+      if (overlay) {
+        overlay.style.background = '#000'; // skip fallback is a true blackout, not indicator gray
+        overlay.style.display = 'block';
+      }
       positionOverlay();
     }
   }
@@ -709,6 +772,93 @@
         if (videoEl.playbackRate !== FAST_PLAYBACK_RATE) videoEl.playbackRate = FAST_PLAYBACK_RATE;
       }
     } catch (e) { /* ignore */ }
+  }
+
+  // ---- creator indicator overlay -------------------------------------------
+  // While the creator panel is open, real effects stay suspended (desired
+  // null -> teardown restored audio/tracks/filter/rate) so the maker sees
+  // the scene. This indicator reuses the blackout overlay element in
+  // translucent gray with an action chip, so the maker can see *that* a
+  // segment matches here and *what kind* of edit it would make, without
+  // any real effect: no mute, blur, rate, seek, or black. Skip segments
+  // show the SKIP chip only -- never a seek while editing.
+  function updateCreatorRowHighlight(matched) {
+    try {
+      var idx = -1;
+      if (matched && Array.isArray(creatorSegments) &&
+          typeof matched.start === 'number' && isFinite(matched.start) &&
+          typeof matched.end === 'number' && isFinite(matched.end)) {
+        for (var i = 0; i < creatorSegments.length; i++) {
+          var s = creatorSegments[i];
+          if (!s || typeof s.start !== 'number' || !isFinite(s.start) ||
+              typeof s.end !== 'number' || !isFinite(s.end)) continue;
+          if (Math.abs(s.start - matched.start) <= 0.01 && Math.abs(s.end - matched.end) <= 0.01) {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx === creatorHighlightIdx) return; // DOM untouched unless the highlighted row changes
+      creatorHighlightIdx = idx;
+      if (!creatorEls.list) return;
+      var cards = creatorEls.list.querySelectorAll('.bloodclone-creator-seg');
+      for (var k = 0; k < cards.length; k++) {
+        var ci = parseInt(cards[k].getAttribute('data-index'), 10);
+        if (ci === idx) cards[k].classList.add('bloodclone-creator-seg--current');
+        else cards[k].classList.remove('bloodclone-creator-seg--current');
+      }
+    } catch (e) { /* highlight is best-effort */ }
+  }
+
+  function updateCreatorIndicator(contentT) {
+    try {
+      if (!creatorOpen || !overlay) return;
+      var matched = null;
+      var action = null;
+      var key = null;
+      var label = '';
+      var unknown = typeof contentT !== 'number' || !isFinite(contentT);
+      if (unknown) {
+        if (intervals.length > 0) {
+          action = 'blank';
+          key = 'blank|unknown';
+          label = 'BLANK';
+        }
+      } else {
+        matched = activeSegmentAt(contentT);
+        if (matched) {
+          action = normalizedPlaybackAction(matched.action);
+          key = action + '|' + matched.start + '|' + matched.end;
+          label = action.toUpperCase();
+          if (typeof matched.start === 'number' && isFinite(matched.start) &&
+              typeof matched.end === 'number' && isFinite(matched.end)) {
+            label += ' \u00b7 ' + creatorFormatClock(matched.start) + ' \u2192 ' + creatorFormatClock(matched.end);
+          }
+        }
+      }
+      if (!action) {
+        // No match at the playhead: clear indicator + highlight. The
+        // gray styling itself is reset by teardown on the next real
+        // transition; here we only hide (display toggling per frame
+        // follows the existing overlay pattern).
+        if (overlay.style.display !== 'none') overlay.style.display = 'none';
+        indicatorKey = null;
+        updateCreatorRowHighlight(null);
+        return;
+      }
+      overlay.style.background = 'rgba(115,118,125,.55)'; // translucent gray: scene faintly visible, no backdrop-filter
+      overlay.style.display = 'block';
+      positionOverlay();
+      if (key !== indicatorKey) {
+        indicatorKey = key;
+        var chip = ensureOverlayLabel();
+        if (chip) {
+          chip.textContent = label;
+          chip.style.display = 'block';
+        }
+      }
+      updateCreatorRowHighlight(matched);
+    } catch (e) { /* indicator is best-effort */ }
   }
 
   // ---- creator mode: manual scan + mark panel ------------------------------
@@ -783,6 +933,7 @@
     '.bloodclone-creator-segs-count{font-size:11px;color:#8f8a7d;}',
     '.bloodclone-creator-undo{margin-left:auto;min-height:32px;padding:4px 10px;border-radius:8px;border:1px solid rgba(255,178,36,.55);background:transparent;color:#ffb224;font:600 12px system-ui,sans-serif;cursor:pointer;}',
     '.bloodclone-creator-seg{margin-top:10px;padding:10px;border-radius:11px;background:#17171f;border:1px solid rgba(255,255,255,.09);}',
+    '.bloodclone-creator-seg.bloodclone-creator-seg--current{outline:2px solid #ffb224;outline-offset:-1px;box-shadow:0 0 0 3px rgba(255,178,36,.22);}',
     '.bloodclone-creator-seg-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;}',
     '.bloodclone-creator-seg-idx{font:700 12px ui-monospace,Menlo,Consolas,monospace;color:#ffb224;}',
     '.bloodclone-creator-seg-range{font-size:11px;color:#8f8a7d;}',
@@ -1343,6 +1494,7 @@
   function creatorRenderSegments() {
     var list = creatorEls.list;
     if (!list) return;
+    creatorHighlightIdx = -1; // fresh cards carry no highlight class; let the indicator re-apply it
     list.textContent = '';
     if (creatorEls.count) {
       creatorEls.count.textContent = creatorSegments.length
@@ -1848,6 +2000,9 @@
     nowCard.appendChild(pendingWrap);
     body.appendChild(nowCard);
 
+    body.appendChild(creatorEl('p', 'bloodclone-creator-hint',
+      'Gray overlay = a segment matches here, with its would-be action. Filtering stays off while you edit \u2014 close the panel to preview the real effect.'));
+
     var scanSection = creatorEl('div', 'bloodclone-creator-section');
     scanSection.appendChild(creatorEl('span', 'bloodclone-creator-label', 'Scan the title'));
     var playBtn = creatorEl('button', 'bloodclone-creator-btn bloodclone-creator-wide', 'Play');
@@ -2158,6 +2313,16 @@
         }
       } else if (desired) {
         maintainActionEffects();
+      }
+      if (creatorOpen) {
+        // Indicator runs AFTER the transition/teardown handling above.
+        // Handoff on panel close is seamless for the same reason: the
+        // frame creatorOpen flips false, desired becomes the real action,
+        // desiredKey differs from the null key, teardown resets the
+        // overlay to black and clears indicator state, and the real
+        // action applies -- all before this line is reached, and the
+        // indicator (creatorOpen-gated) never runs again that frame.
+        updateCreatorIndicator(contentT);
       }
     } catch (e) { /* swallow: never throw into the page, no per-frame logs */ }
   }

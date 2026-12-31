@@ -167,8 +167,12 @@ per-player calibration as players change.
 - Paused inside a segment stays blacked out (still frame = leak);
   ended restores everything.
 - **Creator mode is the one deliberate exception:** while the panel
-  is open, filtering is suspended so the maker can see the scene
-  being marked. Close the panel to resume.
+  is open, real filtering effects are suspended so the maker can
+  see the scene being marked — but a segment matching the playhead
+  still shows a translucent **gray indicator overlay** labeled
+  with its would-be action and time range (e.g. `SKIP · 0:23:25 →
+  0:23:44`), and the corresponding editor row is highlighted.
+  Close the panel to preview the real effect.
 - Text tracks are hidden during any active action and restored
   after. Disney+ renders captions as DOM (Hive subtitle renderer
   inside the player UI's shadow DOM, `textTracks` empty): the
