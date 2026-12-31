@@ -33,7 +33,7 @@ test('canonical JSON example parses with identifiers + intervalsByAsset', () => 
   assert.strictEqual(flt.title, 'Oppenheimer');
   assert.strictEqual(flt.segments.length, 3);
   const byAsset = FF.intervalsByAsset(flt);
-  assert.deepStrictEqual(byAsset['602fd345-3ad6-33fd-a70d-a0e059b8d38a'][0], { start: 1392, end: 1492 });
+  assert.deepStrictEqual(byAsset['602fd345-3ad6-33fd-a70d-a0e059b8d38a'][0], { start: 1392, end: 1492, action: 'blank' });
 });
 
 test('every example parses identically in JSON, .skp and .mcf', () => {
@@ -143,6 +143,45 @@ test('serializeFilter skp/mcf append tags suffix; no tags means no suffix', () =
   };
   assert.ok(!FF.serializeFilter(untagged, 'skp').includes('tags:'));
   assert.ok(!FF.serializeFilter(untagged, 'mcf').includes('tags:'));
+});
+
+test('intervalsByAsset includes action only when valid, legacy shape otherwise', () => {
+  const byAsset = FF.intervalsByAsset({
+    identifiers: { peacock: 'asset-1' },
+    segments: [
+      { start: 1, end: 2, action: 'skip' },
+      { start: 3, end: 4, action: 'mute', tags: ['nudity'] },
+      { start: 5, end: 6, action: 'blank', tags: [] },
+      { start: 7, end: 8 },
+      { start: 9, end: 10, action: 'bogus' },
+      { start: 11, end: 12, action: 42 },
+      { start: 13, end: 14, action: null },
+    ],
+  });
+  // Valid actions ride along (tags behavior unchanged alongside them);
+  // missing/invalid actions keep the legacy {start, end} shape.
+  assert.deepStrictEqual(byAsset['asset-1'], [
+    { start: 1, end: 2, action: 'skip' },
+    { start: 3, end: 4, action: 'mute', tags: ['nudity'] },
+    { start: 5, end: 6, action: 'blank' },
+    { start: 7, end: 8 },
+    { start: 9, end: 10 },
+    { start: 11, end: 12 },
+    { start: 13, end: 14 },
+  ]);
+  for (const i of [3, 4, 5, 6]) {
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(byAsset['asset-1'][i], 'action'), false,
+      `segment ${i} must omit action`);
+  }
+  // Every valid ACTIONS entry is carried through.
+  for (const action of FF.ACTIONS) {
+    const one = FF.intervalsByAsset({
+      identifiers: { peacock: 'asset-1' },
+      segments: [{ start: 1, end: 2, action }],
+    });
+    assert.deepStrictEqual(one['asset-1'], [{ start: 1, end: 2, action }], action);
+  }
 });
 
 test('intervalsByAsset includes tags only when non-empty (copied)', () => {

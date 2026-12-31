@@ -1,7 +1,8 @@
 # Syft Watching Filter (product 1)
 
-Chrome MV3 extension that blacks out streaming video (picture
-only — the audio is never muted)
+Chrome MV3 extension that filters streaming video per segment
+`action` (blank/blur the picture, mute audio only, skip the
+segment, or fast-forward through it; default `blank`)
 (Peacock, Disney+, Hulu — including Hulu content played inside
 Disney+) during the segments in an imported **filter file**, with a
 built-in **creator mode** for manually scanning a title and setting
@@ -41,10 +42,11 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
 - Segments are **content-time seconds** (movie timeline, ad pods
   excluded): `{start, end, category, level, action, note, source}`.
 - A file with `identifiers` for the playing asset applies
-  automatically; segments black out the picture regardless of
-  `action` (audio is untouched; the
-  field is preserved for Clean Movie Night users, who may skip
-  instead). Title-only files (typical `.skp` from the Exchange)
+  automatically; playback honors each segment's `action`
+  (`skip` seeks past it, `mute` mutes audio only, `blank` blacks
+  the picture, `blur` blurs the video, `fast` plays at 8×; missing
+  or invalid action defaults to `blank`). Title-only files
+  (typical `.skp` from the Exchange)
   import into the library but don't auto-apply — re-import with the
   options page's asset-ID field set to the playback UUID from the
   movie URL to apply one.
@@ -101,9 +103,9 @@ marking; closing the panel resumes filtering immediately.
   not) as `.syft.json` / `.skp` / `.mcf` — also the path when the
   page has no detectable asset ID, where in-place Save is disabled.
 
-Notes: the per-segment `action` is preserved for export/other
-players, but this extension always blacks out the picture (audio
-untouched; see limitations).
+Notes: playback honors the per-segment `action` picked here (see
+"Filter files" above), and the same field round-trips on export
+for other players.
 Jump seeks to `start + mapper offset` in player time and is
 best-effort on chunked players (Disney+), where slider seeding
 corrects the landing position.
@@ -167,9 +169,14 @@ per-player calibration as players change.
 - **Creator mode is the one deliberate exception:** while the panel
   is open, filtering is suspended so the maker can see the scene
   being marked. Close the panel to resume.
-- Text tracks are hidden during a blackout and restored after.
-  Players with DOM-rendered captions may still leak caption text —
-  unverified.
+- Text tracks are hidden during any active action and restored
+  after. Disney+ renders captions as DOM (Hive subtitle renderer
+  inside the player UI's shadow DOM, `textTracks` empty): the
+  extension pierces the shadow roots, sets the wrapper/cue boxes
+  to `display:none` while an action is active, and restores them
+  after — verified live on Disney+ (2026-12-31). Other players'
+  DOM caption structures may differ and fall back to the bounded
+  whole-document search.
 
 ## Known limitations
 
@@ -183,13 +190,15 @@ per-player calibration as players change.
   `fullscreenchange`; verify visually on your player build.
 - **Hulu asset lag:** Hulu can lag `location.pathname` behind the
   actually-playing entity on episode transitions.
-- One action only: segments always black out the picture during
-  playback (audio is never muted; no skip / mute-only modes yet —
-  a segment tagged `action: "mute"` still blacks the picture here,
-  its action is preserved for export/other players), regardless of
-  the per-segment `action` chosen in the creator panel. There is
-  also no category/level playback filtering (creator-panel
-  category/level are metadata, not a play-time preference).
+- Action overlap precedence is `skip > mute > blank > blur > fast`
+  (core `ACTION_PRECEDENCE`); `skip` seeks in player time
+  (`end + pad + mapper offset`, clamped to duration, blank overlay
+  shown until the seek lands) and `fast` sets `playbackRate` 8 —
+  both best-effort on chunked players (Disney+), where a seek can
+  land in a different chunk. There is also no category/level
+  playback filtering (creator-panel category/level are metadata,
+  not a play-time preference — except that `mute` segments mute
+  audio only, by their explicit action).
 
 ## Tests
 

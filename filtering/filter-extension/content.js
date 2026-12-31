@@ -1,8 +1,8 @@
 // BloodClone Overlay -- prototype content script (MV3, vanilla JS).
 //
-// Blacks out (picture only, audio untouched) the streaming <video> (Peacock/Disney+/Hulu)
-// during precomputed nudity intervals (content-time seconds, see
-// intervals.js). No network requests,
+// Applies each segment's action (skip/mute/blank/blur/fast) to the
+// streaming <video> (Peacock/Disney+/Hulu) during precomputed intervals
+// (content-time seconds, see intervals.js). No network requests,
 // no external dependencies. Everything is wrapped so this script never
 // throws into the page.
 //
@@ -16,6 +16,7 @@
   'use strict';
 
   var PAD = 1.0; // seconds of padding applied on both sides of each interval
+  var FAST_PLAYBACK_RATE = 8; // playbackRate used by 'fast' segments
   var TEST_PARAM = 'bloodclone-test';
 
   var assetId = null;
@@ -27,7 +28,16 @@
 
   var videoEl = null;
   var overlay = null;
-  var isActive = false;
+  // Playback action state (see teardownActionEffects): the normalized
+  // action currently applied to videoEl plus the desired-action key
+  // (action|start|end) it belongs to, and the prior values we changed so
+  // teardown can restore exactly those. null triplet = nothing applied.
+  var currentAction = null;
+  var currentActionKey = null;
+  var savedMuted = null; // null = we did not change muted; boolean = value to restore
+  var savedFilter = null; // null = we did not change style.filter; string = prior value
+  var savedRate = null; // null = we did not change playbackRate; number = prior value
+  var skipAttemptKey = null; // desired key a skip seek was already attempted for
   var lastHref = location.href;
   var pollTimer = null;
   var observer = null;
@@ -40,6 +50,7 @@
   var cachedAd = false;       // last DOM-probe ad verdict, refreshed on a timer
   var pendingSeek = false;    // a 'seeked' event fired since the last tick
   var sliderEl = null;        // cached Timeline slider element (Disney+)
+  var creatorPresentationDuration = NaN; // Timeline aria-valuemax (full presentation seconds) once seen; NaN = never seen. NOT videoEl.duration: on chunked players (Disney+) that is only the ~44s chunk length, while segment times are presentation/content time.
   var lastContentT = null;    // last mapped content time (seed drift check)
   var lastSliderVal = null;   // last seen aria-valuenow (freshness gate)
   var sliderStalePolls = 0;   // consecutive polls with unchanged valuenow
@@ -48,6 +59,8 @@
   var remainEl = null;        // cached remaining-time readout element
   var lastRemainText = null;  // last seen remaining-time text
   var savedTrackModes = null; // [{track, mode}] while we hide text tracks
+  var ccHiddenEls = []; // [{el, priorDisplay}] DOM-caption elements we set display:none on
+  var ccLastSearchMs = 0; // performance.now() of the last DOM-caption finder run (maintain throttle)
 
   // Creator mode (manual scan + mark panel, see creator section below).
   // creatorOpen also suspends filtering in tick() so the scene being
@@ -177,14 +190,9 @@
     }
   }
 
-  // ---- interval check ----------------------------------------------------
-  // t is CONTENT time (post ad-mapping), not video.currentTime.
-  function isIntervalActive(t) {
-    if (CORE) return CORE.isIntervalActiveAt(t, intervals, PAD);
-    return intervals.some(function (iv) {
-      return t >= iv.start - PAD && t <= iv.end + PAD;
-    });
-  }
+  // Segment matching for playback actions lives in activeSegmentAt()
+  // (overlay/effects section below): CORE.activeSegmentAt when present,
+  // else a local first-match loop over intervals, PAD-inflated.
 
   // ---- ad-signal probe (heuristic, needs live verification) --------------
   // Snapshot = player-container text + nearby class attributes + known
@@ -295,6 +303,10 @@
       // Primary reference: remaining-time readout (see header).
       if (!remainEl || !remainEl.isConnected) remainEl = findRemaining();
       var sliderMax = parseFloat(sliderEl.getAttribute('aria-valuemax'));
+      // Full presentation duration (even on chunked players whose
+      // video.duration is chunk-local). Creator validation bounds segment
+      // times against this; stored before any early return below.
+      if (isFinite(sliderMax) && sliderMax > 0) creatorPresentationDuration = sliderMax;
       if (remainEl && isFinite(sliderMax)) {
         var rtxt = (remainEl.textContent || '').trim();
         var rm = rtxt.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
@@ -356,9 +368,9 @@
 
   // ---- text tracks ---------------------------------------------------------
   // Subtitles/captions render over the video; never leave them visible
-  // inside a blackout. Hide all text tracks while active, restore after.
-  // (Players using DOM-rendered captions instead of textTracks may still
-  // leak caption text -- see README limitations.)
+  // inside a filtered segment. Hide all text tracks while active,
+  // restore after. Players with DOM-rendered captions (Disney+ shadow
+  // DOM; video.textTracks empty there) are handled just below.
   function hideTextTracks() {
     if (savedTrackModes || !videoEl || !videoEl.textTracks) return;
     try {
@@ -377,6 +389,113 @@
       try { saved.track.mode = saved.mode; } catch (e) { /* ignore */ }
     });
     savedTrackModes = null;
+  }
+
+  // ---- DOM captions (Disney+ shadow DOM) -----------------------------------
+  // Disney+ renders captions as DOM inside shadow DOM
+  // (DISNEY-WEB-PLAYER-UI > TIMED-TEXT-OVERRIDE-REGION >
+  // .hive-subtitle-renderer-wrapper > .hive-subtitle-renderer-cue-*) and
+  // video.textTracks is empty, so hideTextTracks() is a no-op there.
+  // Document CSS cannot pierce the shadow root; verified live (CDP) that
+  // setting the wrapper's inline display:none removes the cues and
+  // restoring the prior inline display brings them back. Mirror the
+  // text-track contract: save prior display, set 'none', restore after.
+  function ccNowMs() {
+    try {
+      return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    } catch (e) {
+      return Date.now();
+    }
+  }
+
+  function ccHasCaptionClass(el) {
+    if (!el || typeof el.className !== 'string') return false;
+    var parts = el.className.split(/\s+/);
+    return parts.indexOf('hive-subtitle-renderer-wrapper') >= 0 ||
+      parts.indexOf('hive-subtitle-renderer-cue-positioning-box') >= 0;
+  }
+
+  // Shadow-piercing finder. Efficient seeding first: shadow roots of
+  // <disney-web-player-ui> hosts (BFS through nested shadow roots), plus
+  // the document light DOM. Only if that finds nothing, fall back to a
+  // bounded whole-document BFS. Root and element-scan counts are capped
+  // so a surprise player DOM cannot turn a frame into a full-page walk
+  // (findSlider's roots walk is the unbounded cousin of this).
+  function findDomCaptionEls() {
+    var matched = [];
+    var seen = [];
+    function scanQueue(queue, maxRoots, maxEls, expand) {
+      var scanned = 0;
+      for (var qi = 0; qi < queue.length && qi < maxRoots; qi++) {
+        var root = queue[qi];
+        if (!root || typeof root.querySelectorAll !== 'function') continue;
+        var all = null;
+        try { all = root.querySelectorAll('*'); } catch (e) { continue; }
+        if (!all) continue;
+        for (var j = 0; j < all.length && scanned < maxEls; j++, scanned++) {
+          var el = all[j];
+          if (!el) continue;
+          try {
+            if (expand && el.shadowRoot && queue.indexOf(el.shadowRoot) < 0) {
+              queue.push(el.shadowRoot);
+            }
+          } catch (e) { /* ignore odd hosts */ }
+          if (ccHasCaptionClass(el) && seen.indexOf(el) < 0) {
+            seen.push(el);
+            matched.push(el);
+          }
+        }
+        if (scanned >= maxEls) break;
+      }
+    }
+    try {
+      var seedRoots = [];
+      try {
+        if (typeof document.querySelectorAll === 'function') {
+          var hosts = document.querySelectorAll('disney-web-player-ui');
+          for (var h = 0; h < hosts.length; h++) {
+            try { if (hosts[h] && hosts[h].shadowRoot) seedRoots.push(hosts[h].shadowRoot); } catch (e) { /* ignore */ }
+          }
+        }
+      } catch (e) { /* ignore */ }
+      if (seedRoots.length) scanQueue(seedRoots, 50, 30000, true);
+      scanQueue([document], 1, 30000, false); // light DOM only (no expansion)
+      if (!matched.length) scanQueue([document], 200, 100000, true); // whole-document BFS fallback
+    } catch (e) { /* finder is best-effort */ }
+    return matched;
+  }
+
+  function hideDomCaptions() {
+    try {
+      ccLastSearchMs = ccNowMs(); // every finder run re-arms the maintain throttle
+      var els = findDomCaptionEls();
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var already = false;
+        for (var k = 0; k < ccHiddenEls.length; k++) {
+          if (ccHiddenEls[k].el === el) { already = true; break; }
+        }
+        if (already || !el || !el.style) continue;
+        try {
+          var prior = typeof el.style.display === 'string' ? el.style.display : '';
+          el.style.display = 'none';
+          ccHiddenEls.push({ el: el, priorDisplay: prior });
+        } catch (e) { /* ignore this element */ }
+      }
+    } catch (e) { /* never throw into the page */ }
+  }
+
+  function restoreDomCaptions() {
+    if (!ccHiddenEls.length) return;
+    try {
+      ccHiddenEls.forEach(function (rec) {
+        // Restore regardless of connectedness: styling a detached node
+        // is harmless, and a detached-then-reattached node gets its
+        // prior display back either way.
+        try { if (rec.el && rec.el.style) rec.el.style.display = rec.priorDisplay || ''; } catch (e) { /* ignore */ }
+      });
+    } catch (e) { /* ignore */ }
+    ccHiddenEls = [];
   }
 
   // ---- overlay -----------------------------------------------------------
@@ -447,6 +566,149 @@
 
   function hideOverlay() {
     if (overlay) overlay.style.display = 'none';
+  }
+
+  // ---- per-segment playback actions ---------------------------------------
+  // tick() computes a desired action per frame and applies effects on
+  // transitions; teardownActionEffects() is the single restore path.
+  function isValidPlaybackAction(action) {
+    return action === 'skip' || action === 'mute' || action === 'blank' ||
+      action === 'blur' || action === 'fast';
+  }
+
+  function normalizedPlaybackAction(action) {
+    return isValidPlaybackAction(action) ? action : 'blank';
+  }
+
+  // Matched segment at content time t (with PAD), or null. Prefers
+  // CORE.activeSegmentAt (overlap precedence lives in core); the local
+  // fallback is first-match in list order.
+  function activeSegmentAt(t) {
+    if (CORE && typeof CORE.activeSegmentAt === 'function') {
+      try {
+        var matched = CORE.activeSegmentAt(t, intervals, PAD);
+        return (matched && typeof matched === 'object') ? matched : null;
+      } catch (e) { /* fall through to the local matcher */ }
+    }
+    for (var i = 0; i < intervals.length; i++) {
+      var iv = intervals[i];
+      if (iv && t >= iv.start - PAD && t <= iv.end + PAD) return iv;
+    }
+    return null;
+  }
+
+  // Single restore path: undo every effect applyActionEffects may have
+  // set, then clear action state. Must run while videoEl still points at
+  // the element the effects were applied to (attachVideo/reset call it
+  // before swapping/resetting videoEl).
+  function teardownActionEffects() {
+    hideOverlay();
+    if (videoEl) {
+      if (savedMuted !== null) {
+        try { videoEl.muted = savedMuted; } catch (e) { /* ignore */ }
+        savedMuted = null;
+      }
+      if (savedFilter !== null) {
+        try { videoEl.style.filter = savedFilter; } catch (e) { /* ignore */ }
+        savedFilter = null;
+      }
+      if (savedRate !== null) {
+        try { videoEl.playbackRate = savedRate; } catch (e) { /* ignore */ }
+        savedRate = null;
+      }
+    } else {
+      savedMuted = null;
+      savedFilter = null;
+      savedRate = null;
+    }
+    restoreTextTracks();
+    restoreDomCaptions();
+    currentAction = null;
+    currentActionKey = null;
+    skipAttemptKey = null;
+  }
+
+  function applyActionEffects(action, matched, desiredKey) {
+    if (!videoEl || !action) return;
+    try { hideTextTracks(); } catch (e) { /* ignore */ }
+    try { hideDomCaptions(); } catch (e) { /* ignore */ }
+    if (action === 'blank') {
+      if (overlay) overlay.style.display = 'block';
+      positionOverlay();
+    } else if (action === 'blur') {
+      hideOverlay();
+      try {
+        if (savedFilter === null) savedFilter = videoEl.style.filter || '';
+        videoEl.style.filter = savedFilter ? savedFilter + ' blur(24px)' : 'blur(24px)';
+      } catch (e) { /* ignore */ }
+    } else if (action === 'mute') {
+      hideOverlay();
+      try {
+        if (!videoEl.muted) {
+          savedMuted = videoEl.muted; // false
+          videoEl.muted = true;
+        }
+      } catch (e) { /* ignore */ }
+    } else if (action === 'fast') {
+      hideOverlay();
+      try {
+        if (savedRate === null) savedRate = videoEl.playbackRate;
+        videoEl.playbackRate = FAST_PLAYBACK_RATE;
+      } catch (e) { /* ignore */ }
+    } else if (action === 'skip') {
+      // One seek per segment entry (transition-gated by tick), then the
+      // blank overlay covers us until the seek lands / we leave the
+      // segment -- maintainActionEffects keeps it shown every frame.
+      if (matched && typeof matched.end === 'number' && isFinite(matched.end)) {
+        skipAttemptKey = desiredKey;
+        try {
+          var off = 0;
+          try { off = (mapper && typeof mapper.offset === 'function') ? mapper.offset() : 0; } catch (e) { off = 0; }
+          if (typeof off !== 'number' || !isFinite(off)) off = 0;
+          var dur = (typeof videoEl.duration === 'number' && isFinite(videoEl.duration) && videoEl.duration > 0)
+            ? videoEl.duration : Infinity;
+          var targetPlayer = Math.min(dur, Math.max(0, matched.end + PAD + 0.05 + off));
+          videoEl.currentTime = targetPlayer;
+        } catch (e) { /* overlay fallback below still covers the segment */ }
+      }
+      if (overlay) overlay.style.display = 'block';
+      positionOverlay();
+    }
+  }
+
+  // Per-frame upkeep while staying in the same action+segment: re-assert
+  // effects a player may have knocked out (overlay visibility, unmute,
+  // rate reset, filter rewrite) without re-saving priors.
+  function maintainActionEffects() {
+    if (!videoEl || !currentAction) return;
+    try { hideTextTracks(); } catch (e) { /* ignore */ }
+    // DOM captions: re-search only when nothing is cached+connected
+    // (player recreated its cue DOM mid-segment), throttled to 2Hz.
+    // Cached+connected targets are never re-searched per frame.
+    try {
+      var ccNeedsSearch = ccHiddenEls.length === 0;
+      if (!ccNeedsSearch) {
+        var anyConnected = false;
+        for (var ci = 0; ci < ccHiddenEls.length; ci++) {
+          if (ccHiddenEls[ci].el && ccHiddenEls[ci].el.isConnected) { anyConnected = true; break; }
+        }
+        ccNeedsSearch = !anyConnected;
+      }
+      if (ccNeedsSearch && ccNowMs() - ccLastSearchMs >= 500) hideDomCaptions();
+    } catch (e) { /* ignore */ }
+    try {
+      if (currentAction === 'blank' || currentAction === 'skip') {
+        if (overlay) overlay.style.display = 'block';
+      } else if (currentAction === 'blur') {
+        if (savedFilter !== null && String(videoEl.style.filter || '').indexOf('blur(24px)') < 0) {
+          videoEl.style.filter = savedFilter ? savedFilter + ' blur(24px)' : 'blur(24px)';
+        }
+      } else if (currentAction === 'mute') {
+        if (savedMuted !== null && videoEl.muted !== true) videoEl.muted = true;
+      } else if (currentAction === 'fast') {
+        if (videoEl.playbackRate !== FAST_PLAYBACK_RATE) videoEl.playbackRate = FAST_PLAYBACK_RATE;
+      }
+    } catch (e) { /* ignore */ }
   }
 
   // ---- creator mode: manual scan + mark panel ------------------------------
@@ -985,8 +1247,16 @@
     var raws = creatorCollectRows();
     var errors = [];
     var firstInvalid = null;
-    var duration = (videoEl && typeof videoEl.duration === 'number' && isFinite(videoEl.duration) && videoEl.duration > 0)
-      ? videoEl.duration : NaN;
+    // Bound against the slider's presentation duration, NEVER
+    // videoEl.duration: on Disney+ chunked playback that is only the
+    // current ~44s chunk, so correct content-time marks (e.g. past
+    // 1:58:00) would be flagged "past the end of the title". Until a
+    // slider has been seen this stays NaN and the bound checks below
+    // (and creatorCoreValid) are skipped entirely. Step/Jump clamping
+    // deliberately still uses videoEl.duration -- those operate in
+    // player time, where the chunk duration is the right clamp.
+    var duration = (typeof creatorPresentationDuration === 'number' && isFinite(creatorPresentationDuration) && creatorPresentationDuration > 0)
+      ? creatorPresentationDuration : NaN;
 
     function fail(el, msg) {
       errors.push(msg);
@@ -1417,6 +1687,7 @@
           byAsset[assetId] = normalized.segments.map(function (s) {
             var item = { start: s.start, end: s.end };
             if (Array.isArray(s.tags) && s.tags.length) item.tags = s.tags.slice();
+            if (isValidPlaybackAction(s.action)) item.action = s.action;
             return item;
           });
           var newList = existingList.slice();
@@ -1633,7 +1904,7 @@
     body.appendChild(segsHead);
 
     var actionHint = creatorEl('p', 'bloodclone-creator-hint',
-      'Action is saved for export and other players \u2014 this extension blacks out the picture regardless of the action you pick; audio is never touched.');
+      'Playback honors this action: skip seeks past the segment, mute silences audio only, blank blacks the picture, blur blurs the video, fast plays it at high speed.');
     body.appendChild(actionHint);
 
     var list = creatorEl('div');
@@ -1808,21 +2079,15 @@
     requestAnimationFrame(tick);
     try {
       if (!videoEl || !videoEl.isConnected) {
-        if (isActive) {
-          isActive = false;
-          hideOverlay();
-          restoreTextTracks();
-          log('inactive (no video)');
-        }
+        var wasActionNoVideo = currentAction !== null;
+        teardownActionEffects(); // idempotent; restores on the (detached) element if we held state
+        if (wasActionNoVideo) log('inactive (no video)');
         return;
       }
       if (videoEl.ended) {
-        if (isActive) {
-          isActive = false;
-          log('inactive (ended)', { t: videoEl.currentTime });
-        }
-        hideOverlay();
-        restoreTextTracks();
+        var wasActionEnded = currentAction !== null;
+        teardownActionEffects();
+        if (wasActionEnded) log('inactive (ended)', { t: videoEl.currentTime });
         return;
       }
 
@@ -1859,26 +2124,40 @@
       // Fail policy: unknown position on a known/filtered asset -> fail
       // BLACK (a leaked frame is the failure we exist to prevent). No
       // intervals for this asset -> fail open, never black out a movie
-      // we have no data for. Paused-inside-interval stays blacked out:
-      // the still frame itself is the leak.
+      // we have no data for. Paused-inside-segment keeps its action
+      // applied: the still frame itself is the leak. Creator mode
+      // suspends all of it (desired null -> teardown restores) so the
+      // maker can see the exact scene being marked.
       var unknown = typeof contentT !== 'number' || !isFinite(contentT);
-      // Creator mode suspends filtering: the maker must be able to see the
-      // exact scene being marked. Flipping active false here runs the
-      // normal restore path below (overlay hide, text restore).
-      var active = creatorOpen ? false : (unknown ? intervals.length > 0 : isIntervalActive(contentT));
-      if (active && !isActive) {
-        isActive = true;
-        hideTextTracks();
-        if (overlay) overlay.style.display = 'block';
-        positionOverlay();
-        log('active (blackout)', { t: contentT, playerT: videoEl.currentTime, unknown: unknown, assetId: assetId });
-      } else if (!active && isActive) {
-        isActive = false;
-        hideOverlay();
-        restoreTextTracks();
-        log('inactive', { t: contentT });
-      } else if (active && overlay) {
-        overlay.style.display = 'block';
+      var matched = null;
+      var desired = null;
+      if (!creatorOpen) {
+        if (unknown) {
+          desired = intervals.length > 0 ? 'blank' : null;
+        } else {
+          matched = activeSegmentAt(contentT);
+          desired = matched ? normalizedPlaybackAction(matched.action) : null;
+        }
+      }
+      var desiredKey = desired
+        ? desired + '|' + (matched ? (matched.start + '|' + matched.end) : 'unknown')
+        : null;
+      if (desiredKey !== currentActionKey) {
+        // Transition (enter/leave/switch segment or action): restore the
+        // previous effects first, then apply the new action. Null desired
+        // (outside any segment, creator open, unknown+unfiltered) is a
+        // pure teardown.
+        teardownActionEffects();
+        if (desired) {
+          currentAction = desired;
+          currentActionKey = desiredKey;
+          applyActionEffects(desired, matched, desiredKey);
+          log('action', { action: desired, t: contentT, playerT: videoEl.currentTime, unknown: unknown, assetId: assetId });
+        } else {
+          log('inactive', { t: contentT });
+        }
+      } else if (desired) {
+        maintainActionEffects();
       }
     } catch (e) { /* swallow: never throw into the page, no per-frame logs */ }
   }
@@ -1904,9 +2183,8 @@
 
   function attachVideo(v) {
     if (!v || videoEl === v) return;
+    teardownActionEffects(); // restore muted/filter/rate/tracks on the OLD element before swapping
     videoEl = v;
-    isActive = false;
-    restoreTextTracks();
     // PiP renders the raw <video> without our overlay -- a visual bypass.
     // Prevent it where the platform honours disablePictureInPicture;
     // where it does not, the enterpictureinpicture listener below at
@@ -1957,8 +2235,8 @@
           attachVideo(v);
           stopPolling();
         } else if (!v && videoEl && !videoEl.isConnected) {
+          teardownActionEffects();
           videoEl = null;
-          isActive = false;
           if (overlay) {
             try { overlay.remove(); } catch (e) { /* ignore */ }
             overlay = null;
@@ -1974,12 +2252,12 @@
   // location.href once a second and re-resolve asset + video on change.
   function resetForNavigation() {
     resetCreatorForNavigation(); // panel closes cleanly
+    teardownActionEffects(); // restore muted/filter/rate/tracks on the old element before dropping it
     videoEl = null;
-    isActive = false;
-    restoreTextTracks();
     pendingSeek = false;
     cachedAd = false;
     sliderEl = null;
+    creatorPresentationDuration = NaN; // per-title; stale slider max must not bound the next asset
     lastContentT = null;
     lastSliderVal = null;
     sliderStalePolls = 0;

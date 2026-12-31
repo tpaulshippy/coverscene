@@ -7,8 +7,9 @@
 //
 // Intervals are content-time seconds (the movie's own timeline, i.e.
 // video.currentTime on the main feature -- not wall-clock, not ad-pod time),
-// as { start, end } objects (plus "tags" when the canonical segment has
-// them). Pads (+/- PAD seconds) are applied in content.js, not here: an
+// as { start, end } objects (plus "action" when the canonical segment
+// has a valid one, and "tags" when it has them). Pads (+/- PAD seconds)
+// are applied in content.js, not here: an
 // interval {start: 100, end: 110} blacks out roughly [99, 111] at the
 // current PAD=1.0.
 //
@@ -29,24 +30,24 @@ globalThis.BLOODCLONE_INTERVALS = {
   // seconds. These were promoted into the guest VM's extension storage
   // only; the bundled copy here carries them to host-browser installs.
   "97e1a3fe-f313-44c7-978c-23537db1bab9": [
-    { "start": 1652.0, "end": 1680.0, "tags": ["sexual_activity", "kissing"] },
-    { "start": 2054.0, "end": 2078.0, "tags": ["sexual_activity", "kissing"] }
+    { "start": 1652.0, "end": 1680.0, "action": "blank", "tags": ["sexual_activity", "kissing"] },
+    { "start": 2054.0, "end": 2078.0, "action": "blank", "tags": ["sexual_activity", "kissing"] }
   ],
   // 24 S1E2 (Disney+, canonical filtering/filter-file/filters/24-s1e2.syft.json,
   // 2026-12-30): three nudity segments (category sex, level 2, action blank,
   // source syft-manual) exactly as supplied; content-time seconds,
   // content.js adds +/-1.0s PAD.
   "e0dc0fb1-cdd5-460b-8ad5-6d93fea16d19": [
-    { "start": 189.0, "end": 210.88, "tags": ["nudity"] },
-    { "start": 219.23, "end": 238.0, "tags": ["nudity"] },
-    { "start": 1197.89, "end": 1212.54, "tags": ["nudity"] }
+    { "start": 189.0, "end": 210.88, "action": "blank", "tags": ["nudity"] },
+    { "start": 219.23, "end": 238.0, "action": "blank", "tags": ["nudity"] },
+    { "start": 1197.89, "end": 1212.54, "action": "blank", "tags": ["nudity"] }
   ],
   // 24 S1E3 (Disney+, canonical filtering/filter-file/filters/24-s1e3.syft.json,
   // 2026-12-30): one kissing segment (category sex, level 2, action blank,
   // source syft-manual) exactly as supplied; content-time seconds,
   // content.js adds +/-1.0s PAD.
   "d4875a4b-b073-409d-a490-7b5afa0ad467": [
-    { "start": 1137.81, "end": 1151.55, "tags": ["kissing"] }
+    { "start": 1137.81, "end": 1151.55, "action": "blank", "tags": ["kissing"] }
   ],
   // Oppenheimer (2023) (BluRay) (asset id from the Peacock URL).
   // Supplied as sequential parts; even-numbered parts are the nudity
@@ -75,7 +76,7 @@ globalThis.BLOODCLONE_INTERVALS = {
   // Start unchanged: scene dialogue begins content ~1392 (asset
   // ~1587), no other exposure inside the clip.
   "602fd345-3ad6-33fd-a70d-a0e059b8d38a": [
-    { "start": 1392.0, "end": 1492.0 },
+    { "start": 1392.0, "end": 1492.0, "action": "blank" },
     // Parts 4/6 correction 2026-12-29 (measured live, asset clock =
     // content + 194.8s): Part 4 exposure at asset ~4701-4709 (VLM
     // nudity=2; content ~4506-4514) overruns clip end 4507 -> end
@@ -85,7 +86,7 @@ globalThis.BLOODCLONE_INTERVALS = {
     // 4590 -> 4598 for lag/offset margin. Presented-frame lag in the
     // guest shifts captures by up to ~8s between passes; margins
     // above cover the union of both passes' hits.
-    { "start": 4480.0, "end": 4518.0 },
-    { "start": 4536.0, "end": 4598.0 }
+    { "start": 4480.0, "end": 4518.0, "action": "blank" },
+    { "start": 4536.0, "end": 4598.0, "action": "blank" }
   ],
 };

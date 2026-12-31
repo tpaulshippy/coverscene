@@ -51,6 +51,46 @@
     return false;
   }
 
+  // Overlap resolution order, strongest first: when several segments cover
+  // the same content time, the highest-precedence action wins.
+  var ACTION_PRECEDENCE = ['skip', 'mute', 'blank', 'blur', 'fast'];
+
+  function actionPrecedenceRank(action) {
+    var idx = ACTION_PRECEDENCE.indexOf(action);
+    // Missing/invalid action counts as 'blank' for precedence.
+    return idx >= 0 ? idx : ACTION_PRECEDENCE.indexOf('blank');
+  }
+
+  // activeSegmentAt(t, intervals, pad) -> the matched segment object (the
+  // actual object from the list) or null. Matching/pad semantics mirror
+  // isIntervalActiveAt (t in [start-pad, end+pad]), except entries with
+  // non-finite/non-numeric times or end < start are skipped (saneIntervals
+  // logic), so a zero-length segment (end == start) can still match.
+  // On multiple matches the highest ACTION_PRECEDENCE wins (invalid/
+  // missing action counts as 'blank'); ties go to the earliest start,
+  // then the earliest end, then the first encountered.
+  function activeSegmentAt(t, intervals, pad) {
+    if (typeof t !== 'number' || !isFinite(t) || !Array.isArray(intervals)) return null;
+    var p = typeof pad === 'number' && isFinite(pad) ? pad : 0;
+    var best = null;
+    var bestRank = 0;
+    for (var i = 0; i < intervals.length; i++) {
+      var seg = intervals[i];
+      if (!seg || typeof seg !== 'object') continue;
+      if (typeof seg.start !== 'number' || typeof seg.end !== 'number' ||
+          !isFinite(seg.start) || !isFinite(seg.end) || seg.end < seg.start) continue;
+      if (!(t >= seg.start - p && t <= seg.end + p)) continue;
+      var rank = actionPrecedenceRank(seg.action);
+      if (!best || rank < bestRank ||
+          (rank === bestRank && (seg.start < best.start ||
+            (seg.start === best.start && seg.end < best.end)))) {
+        best = seg;
+        bestRank = rank;
+      }
+    }
+    return best;
+  }
+
   // ---- ad-signal heuristic -------------------------------------------------
   // Pure classifier over a DOM snapshot supplied by content.js:
   //   { text: string, classNames: string, adSelectorHit: boolean }
@@ -307,6 +347,8 @@
     parseAssetId: parseAssetId,
     saneIntervals: saneIntervals,
     isIntervalActiveAt: isIntervalActiveAt,
+    ACTION_PRECEDENCE: ACTION_PRECEDENCE,
+    activeSegmentAt: activeSegmentAt,
     detectAd: detectAd,
     createContentMapper: createContentMapper,
     parseTimestamp: parseTimestamp,

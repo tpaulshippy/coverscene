@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from filterfile import (  # noqa: E402
+    ACTIONS,
     asset_to_filter,
     intervals_by_asset,
     normalize_filter,
@@ -67,8 +68,8 @@ class TestRoundTrips(unittest.TestCase):
     def test_intervals_by_asset(self):
         m = intervals_by_asset(self.flt)
         self.assertEqual(m["11111111-2222-3333-4444-555555555555"],
-                         [{"start": 2602.165, "end": 2618.257},
-                          {"start": 3204.446, "end": 3206.446}])
+                         [{"start": 2602.165, "end": 2618.257, "action": "blank"},
+                          {"start": 3204.446, "end": 3206.446, "action": "blank"}])
 
     def test_rejects_non_filter_json(self):
         with self.assertRaises(Exception):
@@ -208,11 +209,52 @@ class TestTags(unittest.TestCase):
             ],
         })
         m = intervals_by_asset(flt)
+        # normalize_filter stamps the default action ("blank") on every
+        # segment, so intervals carry it alongside any non-empty tags.
         self.assertEqual(
             m["602fd345-3ad6-33fd-a70d-a0e059b8d38a"],
-            [{"start": 10.0, "end": 12.0, "tags": ["nudity", "gore"]},
-             {"start": 20.0, "end": 22.0},
-             {"start": 30.0, "end": 32.0}])
+            [{"start": 10.0, "end": 12.0, "action": "blank",
+              "tags": ["nudity", "gore"]},
+             {"start": 20.0, "end": 22.0, "action": "blank"},
+             {"start": 30.0, "end": 32.0, "action": "blank"}])
+
+    def test_intervals_by_asset_includes_valid_action_only(self):
+        # Raw (un-normalized) filter, mirroring the JS intervalsByAsset
+        # test: valid actions ride along, missing/invalid keep the
+        # legacy {start, end} shape; tags behavior is unchanged.
+        m = intervals_by_asset({
+            "identifiers": {"peacock": "asset-1"},
+            "segments": [
+                {"start": 1.0, "end": 2.0, "action": "skip"},
+                {"start": 3.0, "end": 4.0, "action": "mute",
+                 "tags": ["nudity"]},
+                {"start": 5.0, "end": 6.0, "action": "blank", "tags": []},
+                {"start": 7.0, "end": 8.0},
+                {"start": 9.0, "end": 10.0, "action": "bogus"},
+                {"start": 11.0, "end": 12.0, "action": 42},
+                {"start": 13.0, "end": 14.0, "action": None},
+            ],
+        })
+        self.assertEqual(m["asset-1"], [
+            {"start": 1.0, "end": 2.0, "action": "skip"},
+            {"start": 3.0, "end": 4.0, "action": "mute", "tags": ["nudity"]},
+            {"start": 5.0, "end": 6.0, "action": "blank"},
+            {"start": 7.0, "end": 8.0},
+            {"start": 9.0, "end": 10.0},
+            {"start": 11.0, "end": 12.0},
+            {"start": 13.0, "end": 14.0},
+        ])
+        for i in (3, 4, 5, 6):
+            self.assertNotIn("action", m["asset-1"][i])
+        # Every valid ACTIONS entry is carried through.
+        for action in ACTIONS:
+            one = intervals_by_asset({
+                "identifiers": {"peacock": "asset-1"},
+                "segments": [{"start": 1.0, "end": 2.0, "action": action}],
+            })
+            self.assertEqual(one["asset-1"],
+                             [{"start": 1.0, "end": 2.0, "action": action}],
+                             action)
 
 
 class TestExamplesContract(unittest.TestCase):

@@ -55,6 +55,109 @@ test('isIntervalActiveAt honours pad and rejects non-finite t', () => {
   assert.equal(core.isIntervalActiveAt(105, iv, 0), true);
 });
 
+test('ACTION_PRECEDENCE is strongest-first and exported on core', () => {
+  assert.deepEqual(core.ACTION_PRECEDENCE, ['skip', 'mute', 'blank', 'blur', 'fast']);
+});
+
+test('activeSegmentAt: no match / non-array / non-finite t -> null', () => {
+  const segs = [{ start: 100, end: 110, action: 'blank' }];
+  assert.equal(core.activeSegmentAt(150, segs, 1), null);
+  assert.equal(core.activeSegmentAt(105, [], 1), null);
+  assert.equal(core.activeSegmentAt(105, undefined, 1), null);
+  assert.equal(core.activeSegmentAt(105, null, 1), null);
+  assert.equal(core.activeSegmentAt(105, 'nope', 1), null);
+  assert.equal(core.activeSegmentAt(NaN, segs, 1), null);
+  assert.equal(core.activeSegmentAt(Infinity, segs, 1), null);
+  assert.equal(core.activeSegmentAt('105', segs, 1), null);
+});
+
+test('activeSegmentAt: single match returns the same object, pad honored', () => {
+  const a = { start: 100, end: 110, action: 'mute' };
+  const b = { start: 200, end: 205, action: 'blank' };
+  assert.equal(core.activeSegmentAt(105, [a, b], 0), a);
+  assert.equal(core.activeSegmentAt(99, [a, b], 1), a);   // start - pad
+  assert.equal(core.activeSegmentAt(111, [a, b], 1), a);  // end + pad
+  assert.equal(core.activeSegmentAt(98.9, [a, b], 1), null);
+  assert.equal(core.activeSegmentAt(111.1, [a, b], 1), null);
+  // No pad argument behaves like pad 0.
+  assert.equal(core.activeSegmentAt(204, [a, b]), b);
+});
+
+test('activeSegmentAt: overlap precedence skip > mute > blank > blur > fast', () => {
+  const blank = { start: 100, end: 110, action: 'blank' };
+  const skip = { start: 102, end: 108, action: 'skip' };
+  assert.equal(core.activeSegmentAt(105, [blank, skip], 0), skip);
+  assert.equal(core.activeSegmentAt(105, [skip, blank], 0), skip);
+
+  const mute = { start: 100, end: 110, action: 'mute' };
+  const blur = { start: 102, end: 108, action: 'blur' };
+  assert.equal(core.activeSegmentAt(105, [blur, mute], 0), mute);
+
+  const fast = { start: 100, end: 110, action: 'fast' };
+  assert.equal(core.activeSegmentAt(105, [fast, blank], 0), blank);
+
+  // Full strength ordering against a common overlapping partner.
+  const byAction = {};
+  for (const act of ['skip', 'mute', 'blank', 'blur', 'fast']) {
+    byAction[act] = { start: 100, end: 110, action: act };
+  }
+  const all = Object.values(byAction);
+  assert.equal(core.activeSegmentAt(105, all, 0), byAction.skip);
+  assert.equal(core.activeSegmentAt(105, all.filter((s) => s.action !== 'skip'), 0), byAction.mute);
+  assert.equal(
+    core.activeSegmentAt(105, all.filter((s) => !['skip', 'mute'].includes(s.action)), 0),
+    byAction.blank);
+});
+
+test('activeSegmentAt: missing/invalid action counts as blank for precedence', () => {
+  const invalid = { start: 102, end: 108, action: 'bogus' };
+  const fast = { start: 100, end: 110, action: 'fast' };
+  const blur = { start: 100, end: 110, action: 'blur' };
+  const mute = { start: 100, end: 110, action: 'mute' };
+  const missing = { start: 101, end: 109 };
+  // Invalid == blank, so it beats blur/fast but loses to mute.
+  assert.equal(core.activeSegmentAt(105, [fast, invalid], 0), invalid);
+  assert.equal(core.activeSegmentAt(105, [blur, invalid], 0), invalid);
+  assert.equal(core.activeSegmentAt(105, [mute, invalid], 0), mute);
+  // Missing action behaves the same way.
+  assert.equal(core.activeSegmentAt(105, [fast, missing], 0), missing);
+  assert.equal(core.activeSegmentAt(105, [mute, missing], 0), mute);
+});
+
+test('activeSegmentAt: ties go to earliest start, then earliest end', () => {
+  const early = { start: 100, end: 110, action: 'blank' };
+  const late = { start: 102, end: 108, action: 'blank' };
+  assert.equal(core.activeSegmentAt(105, [late, early], 0), early);
+  assert.equal(core.activeSegmentAt(105, [early, late], 0), early);
+
+  const short = { start: 100, end: 108, action: 'mute' };
+  const longSeg = { start: 100, end: 110, action: 'mute' };
+  assert.equal(core.activeSegmentAt(105, [longSeg, short], 0), short);
+
+  // Precedence beats an earlier start with a weaker action.
+  const earlyFast = { start: 90, end: 110, action: 'fast' };
+  const lateSkip = { start: 102, end: 108, action: 'skip' };
+  assert.equal(core.activeSegmentAt(105, [earlyFast, lateSkip], 0), lateSkip);
+});
+
+test('activeSegmentAt: invalid entries skipped, zero-length may match', () => {
+  const good = { start: 100, end: 110, action: 'blank' };
+  const junk = [
+    null, undefined, 'junk', 42,
+    { start: NaN, end: 110, action: 'skip' },
+    { start: 100, end: Infinity, action: 'skip' },
+    { start: '100', end: '110', action: 'skip' },
+    { start: 110, end: 100, action: 'skip' }, // end < start
+  ];
+  assert.equal(core.activeSegmentAt(105, [...junk, good], 0), good);
+  assert.equal(core.activeSegmentAt(105, junk, 0), null);
+
+  const point = { start: 105, end: 105, action: 'mute' };
+  assert.equal(core.activeSegmentAt(105, [point], 0), point);
+  assert.equal(core.activeSegmentAt(106, [point], 1), point); // via pad
+  assert.equal(core.activeSegmentAt(106, [point], 0), null);
+});
+
 test('detectAd: text signals hit, innocent substrings miss', () => {
   assert.equal(core.detectAd({ text: 'Ad 1 of 2', classNames: '' }).isAd, true);
   assert.equal(core.detectAd({ text: 'Your video will resume in 5', classNames: '' }).isAd, true);

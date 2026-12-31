@@ -214,17 +214,23 @@ def normalize_filter(obj, default_action="blank"):
 
 
 def intervals_by_asset(flt):
-    """{playback asset UUID: [{start,end[,tags]}, ...]} from identifiers.
+    """{playback asset UUID: [{start,end[,action][,tags]}, ...]}.
 
-    A segment's ``tags`` are included only when non-empty (guest storage
-    carries them for a future player preference); untagged segments keep
-    the legacy {start, end} shape exactly.
+    From identifiers. A segment's ``action`` is included only when it is
+    in ACTIONS (segments straight from normalize_filter always carry a
+    valid action, so panel-saved filters carry it into playback storage);
+    its ``tags`` are included only when non-empty (guest storage carries
+    them for a future player preference). Actionless/untagged segments
+    keep the legacy {start, end} shape exactly. Mirrors the JS
+    intervalsByAsset in filtering/filter-extension/filterfile.js.
     """
     out = {}
     for _service, asset_id in (flt.get("identifiers") or {}).items():
         items = []
         for s in flt.get("segments", []):
             item = {"start": s["start"], "end": s["end"]}
+            if s.get("action") in ACTIONS:
+                item["action"] = s["action"]
             tags = _valid_tags(s.get("tags")) or []
             if tags:
                 item["tags"] = list(tags)

@@ -152,6 +152,7 @@
     Object.keys((flt && flt.identifiers) || {}).forEach(function (svc) {
       out[flt.identifiers[svc]] = (flt.segments || []).map(function (s) {
         var item = { start: s.start, end: s.end };
+        if (ACTIONS.indexOf(s.action) >= 0) item.action = s.action;
         var tags = validTags(s.tags) || [];
         if (tags.length) item.tags = tags.slice();
         return item;
