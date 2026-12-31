@@ -67,4 +67,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "CoverScene v$ver" \
             --target "$GITHUB_SHA" \
-            --notes "Automated CoverScene extension release built from $GITHUB_SHA. Download coverscene.zip (always the latest), unzip, and Load unpacked from chrome://extensions — see https://coverscene.pages.dev/install"
+            --notes "Automated CoverScene extension release built from $GITHUB_SHA. Download coverscene.zip (always the latest), unzip, and Load unpacked from chrome://extensions — see https://coverscene.app/install.html"

@@ -4,8 +4,8 @@
 # Production branch: filtered-streaming for now (the marketing site lives
 # there); when it merges to main, flip the project's production branch to
 # main in Cloudflare (Pages project settings) — this workflow already
-# deploys both branches. Attach the custom domain to the coverscene
-# project when ready; no workflow change needed for that.
+# deploys both branches. The custom domain coverscene.app is attached
+# to the coverscene project (apex CNAME -> coverscene.pages.dev).
 name: Deploy CoverScene marketing to Cloudflare Pages
 
 on:
