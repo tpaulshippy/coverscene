@@ -1,118 +1,202 @@
-# Syft Watching
+# CoverScene
 
-Kid-friendly search page for YouTube + Disney+. Google login required, no build step, no dependencies.
+CoverScene is a free, open-source (MIT) Chrome extension that filters
+scenes in Peacock, Disney+, and Hulu — including Hulu content played
+inside Disney+. During the segments listed in a filter file, it applies
+a per-segment action: black out the picture (the default), blur the
+picture, mute the audio, skip past the segment, or fast-forward through
+it at 8×.
 
-## Auth (Google login)
+- **Website / install guide:** <https://coverscene.app/install>
+- **Latest release zip:** <https://github.com/tpaulshippy/coverscene/releases/latest/download/coverscene.zip>
+- **Extension source:** [`filtering/filter-extension/`](filtering/filter-extension/)
+- **Detailed extension notes:** [`filtering/filter-extension/README.md`](filtering/filter-extension/README.md)
 
-`GET /api/search` and `POST /api/notify` require
-`Authorization: Bearer <Google ID token>`. The token is verified server-side
-(RS256 against `https://www.googleapis.com/oauth2/v3/certs`, issuer
-`https://accounts.google.com` / `accounts.google.com`, mandatory-future `exp`,
-audience = our client ID). Missing/invalid tokens get
-401 `{"error":"login required"}`.
+Vanilla JavaScript, Manifest V3, no build step, no account, and no
+network requests.
 
-`GET /api/config` → `{"googleClientId": "<client ID>"}` (always 200; public
-value used by the login button).
+## What it does
 
-Required Pages env var (dashboard → Settings → Environment variables):
+Each segment in a filter file has content-time `start`/`end` seconds
+(the title's own timeline, ad pods excluded), plus `category`, `level`,
+`action`, and `note` fields. While a segment is playing, CoverScene
+applies its action:
 
-- `GOOGLE_CLIENT_ID` (OAuth client ID; audience check + served by `/api/config`)
+| Action | Effect |
+|---|---|
+| `blank` (default) | Blacks out the picture only; audio keeps playing. Also used when `action` is missing or invalid. |
+| `blur` | Blurs the picture only. |
+| `mute` | Mutes the audio only. |
+| `skip` | Seeks past the segment. |
+| `fast` | Plays the segment at 8× speed. |
 
-## How search → watch → allow works
+A ±1.0s pad is applied around each segment, and a content-time mapper
+accounts for ad pods stitched into the player's timeline, so timestamps
+stay aligned with the movie timeline. When segments overlap, only the
+highest-precedence action applies: `skip > mute > blank > blur > fast`.
 
-1. Kid signs in with Google, searches once (YouTube + Disney+ together).
-2. Cards show a prominent **▶ Watch** button linking straight to the play URL in a new tab.
-3. The home network only allows approved pages — the blocked page triggers the parent's allow prompt, and a parent is automatically emailed who wants to watch what.
-4. The parent allows that page on the router/filter, and the kid can watch.
+Playback behavior is deliberately conservative:
 
-## Configure the notification address
+- A known title with segments but an unknowable playback position
+  **fails black** rather than leaking a flagged scene.
+- A title with no segments **fails open** — the extension never blacks
+  out a whole title for lack of data.
+- Pausing inside a segment stays covered (a still frame would leak);
+  playback ending restores everything.
+- Text tracks are hidden during an action and restored afterward,
+  including Disney+'s DOM-rendered captions.
 
-Set the `PARENT_EMAIL` Pages env var (dashboard → Pages project → Settings →
-Environment variables). No address lives in code.
+## Install
 
-## Deploy (GitHub → Cloudflare Pages)
+CoverScene is sideloaded — there is no Chrome Web Store listing.
 
-Push to `main` triggers `.github/workflows/deploy.yml` (wrangler-action).
+### From the release zip
 
-Required GitHub secrets (repo Settings → Secrets → Actions):
+1. Download [`coverscene.zip`](https://github.com/tpaulshippy/coverscene/releases/latest/download/coverscene.zip)
+   (always the latest release; see <https://coverscene.app/install>).
+2. Unzip it and keep the folder intact — `manifest.json` must sit at
+   the top level of the unzipped `coverscene-<version>` folder.
+3. Open `chrome://extensions` in Chrome (in Edge, use
+   `edge://extensions`), enable **Developer mode**, click
+   **Load unpacked**, and select the unzipped folder.
+4. Optionally pin CoverScene via the puzzle-piece toolbar menu.
+5. Right-click the extension icon → **Options** to import filter files.
+6. Reload your streaming tab so the extension can attach to the player.
 
-- `CLOUDFLARE_API_TOKEN`
-- `CLOUDFLARE_ACCOUNT_ID`
+To update, replace the files inside the same folder with the new
+version's files, reload the extension (↻ on `chrome://extensions`), and
+reload the streaming tab. Imported filters persist in local storage
+until the extension is removed.
 
-Pages project name: `syft-watching` (serves `public/` + `functions/`).
+### From source
 
-## API
+Clone this repository and **Load unpacked** the
+[`filtering/filter-extension/`](filtering/filter-extension/) folder the
+same way. After editing any file there, reload the extension and the
+streaming tab.
 
-- `GET /api/search?q=` → `{"results":[{"source":"youtube"|"disney","title","year","type","thumbnail","watchUrl"}]}`
-  (combined YouTube + Disney results, ranked exact > prefix > substring with a
-  Disney+ bump, deduped by watchUrl, capped at 20, cached 1h).
-  Requires Google login (401 `{"error":"login required"}` without a valid Bearer token).
-- `GET /api/config` → `{"googleClientId": "<client ID>"}` (always 200).
-- `POST /api/notify` with JSON `{"title","url","source"}` → sends a
-  `<FirstName> wants to watch: <title>` email via Resend, where `<FirstName>` is the
-  verified Google token's first name (fallback: part of the verified email
-  before `@`, then `"Someone"` — never a client-sent name). Returns
-  `{ok:true, id}` on success, 401 without a valid Bearer token,
-  or 503 `{"error":"email not configured"}` when no API key is set.
+A small bundled set of filters applies automatically, including:
 
-The old `GET /api/youtube` and `GET /api/disney` endpoints are deleted
-(superseded by gated `/api/search`; they must not remain as ungated bypasses).
+- *Die Hard* (1988)
+- *Oppenheimer* (2023)
+- *24*, Season 1 Episodes 1–3
 
-## Email notifications (Resend)
+## Filter files
 
-Required Pages secret:
+Import filter files from the **Options** page (right-click the
+extension icon → **Options**). Three formats are accepted:
+
+- **`.syft.json`** — the canonical format: Clean Movie Night's native
+  `cleanstream-filter` JSON plus service `identifiers`. Files are
+  shared with the Clean Movie Night / VideoSkip ecosystem.
+- **`.skp`** — VideoSkip Exchange format.
+- **`.mcf`** — MovieContentFilter format.
+
+A file carrying a playback asset ID applies to that title
+automatically. Title-only files (typical `.skp` files) import into the
+library but do not auto-apply — re-import with the Options page's
+asset-ID field set to the playback UUID from the movie URL. Use the
+UUID seen during playback, not a details-page ID: a Disney+ details
+(`/browse/entity-`) ID can differ from its `/play/` ID, and a Hulu
+series page ID is show-level while each episode plays at its own UUID.
+
+Imported files persist in `chrome.storage.local` and can be
+re-exported as `.syft.json`, `.skp`, or `.mcf` from Options. The full
+format spec, converters (including the extension-side
+`filterfile.js`), and examples live in
+[`filtering/filter-file/`](filtering/filter-file/SPEC.md).
+
+## Creator mode
+
+During playback, press `Ctrl/Cmd+Shift+M` to open a panel for
+hand-marking this title's segments — no imported file needed. While
+the panel is open, filtering effects are suspended so you can see the
+scene you are marking (a gray indicator still covers the current
+segment); closing the panel resumes filtering immediately.
+
+- Mark segment starts/ends with the panel buttons or the `[` / `]`
+  keys, and step ±1s with `,` / `.`.
+- Edit each segment's times, category, level, action, and note; jump
+  to a segment's start or delete it (with undo).
+- **Save** applies the filter to this title right away. Saving zero
+  segments means "checked, no cuts" for that title.
+- **Export** downloads the current edits as `.syft.json`, `.skp`, or
+  `.mcf` — also the path when the page has no detectable asset ID.
+
+Marks capture mapped content time (ad pods already accounted for),
+never raw player time, so chunked Disney+ playback cannot skew them.
+
+### Test mode
+
+Append `?bloodclone-test=1` (or `&bloodclone-test=1`) to a playback
+URL to verify the mechanism with no filter file: once playback is
+running, the picture blacks out for 20 seconds starting 8 seconds in
+(audio continues), once per page load.
+
+## Privacy and permissions
+
+CoverScene requests only the `storage` permission and host access to
+`peacocktv.com`, `disneyplus.com`, and `hulu.com`. There is no account
+and the extension makes **no network requests** — importing and
+exporting are local files, and imported filters stay in
+`chrome.storage.local`.
+
+## Known limitations
+
+- Ad-pod detection is heuristic and best-effort; a missed pod can
+  shift later segments until a seek or discontinuity re-syncs the
+  content-time mapper. Precise Disney+ mapping across ad pods is not
+  fully verified.
+- Picture-in-picture is blocked where the player honors that;
+  casting renders outside the page and cannot be filtered.
+- Hulu can lag the URL behind the actually-playing episode during
+  episode transitions.
+- There is no category/level playback preference — the per-segment
+  `action` chosen in the file or creator panel is what plays.
+
+See the [detailed extension README](filtering/filter-extension/README.md)
+for asset-ID URL patterns, the fail policy in full, and live-verification
+status.
+
+## Development
+
+The extension source is in [`filtering/filter-extension/`](filtering/filter-extension/):
+`manifest.json`, `content.js` (player integration), `core.js`
+(content-time mapping and segment logic), `filterfile.js` (format
+import/export), `intervals.js` (bundled seed filters), and the Options
+page. Pushes touching the extension automatically cut a GitHub release
+with the install zip.
+
+Run the extension tests from the repository root:
 
 ```sh
-echo $KEY | npx wrangler pages secret put RESEND_API_KEY --project-name=syft-watching
+node --test filtering/filter-extension/test_core.js filtering/filter-extension/test_filterfile.js filtering/filter-extension/test_bundled.js
 ```
 
-Optional Pages vars (dashboard → Settings → Environment variables):
+`intervals.js` is generated from the canonical filters in
+`filtering/filter-file/filters/` — do not hand-edit it; see the
+[format spec](filtering/filter-file/SPEC.md) for how the bundled set is
+regenerated.
 
-- `PARENT_EMAIL` (required — parent's address; no default in code)
-- `FROM_EMAIL` (default `Syft Watching <watch@syftlearning.app>`)
-- `GOOGLE_CLIENT_ID` (required — Google OAuth client ID for login; see Auth above)
+## Repository layout
 
-Note: JustWatch HTML (`justwatch.com/us/search`) is the Disney play-URL resolver —
-Disney+ browse entity UUIDs scraped from it become `disneyplus.com/play/<uuid>` links.
-iTunes Search and TVMaze only supply metadata/posters (plus Disney+ search-page links).
+- [`filtering/filter-extension/`](filtering/filter-extension/) — the
+  CoverScene extension source (this README's subject), with its own
+  detailed [`README.md`](filtering/filter-extension/README.md).
+- [`filtering/filter-file/`](filtering/filter-file/SPEC.md) — filter
+  file format spec, converters, canonical filters, and examples.
+- [`filtering/marketing/`](filtering/marketing/) — the
+  `coverscene.app` website and install page.
+- [`directory-app/`](directory-app/README.md) — the separate Syft
+  Watching kid-friendly search page (`public/` + `functions/`); see its
+  [README](directory-app/README.md).
 
-## Custom domain
+## License and legal posture
 
-`watch.syftlearning.app` — in the Cloudflare dashboard go to the Pages project → Custom domains → Set up a custom domain → enter `watch.syftlearning.app`, then add the shown record where DNS is managed.
-
-## Local preview
-
-```sh
-node server.js   # serves public/ at http://localhost:8080
-npm run check    # node --check on functions + server
-```
-
-Note: `/api/*` Pages Functions only run on Cloudflare Pages, not the local preview server.
-
-## Search moderation (Jev)
-
-`GET /api/search?q=` scores the query AND every result title in a single
-`POST {TYPESAFE_API_BASE}/v1/systemone` call (noul questions per category:
-`adult_language`, `sexuality`, `immodesty`; per-result questions are
-`item_<i>_*`). Cutoffs are lower for immodesty because swimwear/revealing
-clothing terms score lower than explicit content but still merit review:
-
-- Query >= 0.85 (language/sexuality) or >= 0.7 (immodesty) → blocked:
-  HTTP 403 `{"error":"blocked","blocked":true,"results":[]}` plus a silent
-  parent email. The client shows "Blocked — try a different search".
-- Query >= 0.6 (language/sexuality) or >= 0.3 (immodesty) → edge:
-  results allowed plus a silent parent email (no UI change). An edge query
-  that also returns edge-level results is treated as over the edge and
-  blocked (single scores vary run to run; the combination is consistent).
-- Any result at/over its edge cutoff is removed before responding; when
-  results are removed the parent email lists them. Query-clean + nothing
-  removed behaves as before.
-
-Fail-open: without a `TYPESAFE_API_KEY` secret (or on Jev error/timeout),
-search runs unmoderated. Fallbacks log `jev moderation fallback: <reason>`
-server-side, and every response carries `"moderation": "jev"|"fallback"`.
-
-Required Pages secret: `TYPESAFE_API_KEY`. Optional Pages vars:
-`TYPESAFE_API_BASE` (default Typesafe endpoint), `JEV_MODEL`.
-
-Parent email reuses `RESEND_API_KEY` / `PARENT_EMAIL` / `FROM_EMAIL`.
+CoverScene is open source under the [MIT License](LICENSE). It is
+personal-use sideload software: filter files contain segment
+timestamps and labels only, and nothing here downloads, copies, or
+modifies the stream itself. Respecting each service's terms is the
+user's responsibility. CoverScene is an independent project and is not
+affiliated with, endorsed by, or sponsored by Peacock, Disney+, Hulu,
+or their parent companies.
