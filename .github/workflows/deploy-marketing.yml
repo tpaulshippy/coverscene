@@ -24,6 +24,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Idempotent bootstrap: create the Pages project on first run.
+      # On later runs this errors (project exists) and is tolerated;
+      # the deploy step below is the hard gate.
+      - name: Create Pages project if missing
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          command: pages project create coverscene --production-branch=filtered-streaming
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:
