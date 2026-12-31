@@ -9,6 +9,7 @@ import base64
 import importlib
 import inspect
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -487,6 +488,51 @@ class AsyncAuditDispatchTest(unittest.TestCase):
             "data:image/jpeg;base64,"))
 
 
+class AsyncVerdictAttachTest(unittest.TestCase):
+    """C16: an async verdict completing before the caller appends
+    its record must be queued and applied at the append site, not
+    dropped by a bounds check."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_attaches_immediately_when_record_exists(self):
+        records = [{"t": 1.0, "vlm": None, "categories": None}]
+        pending = {}
+        result = {"categories": {"kissing": 2}, "error": None}
+        self.assertTrue(self.ls._queue_or_attach_async_verdict(
+            records, pending, 0, result))
+        self.assertEqual(records[0]["vlm"], result)
+        self.assertEqual(records[0]["categories"], {"kissing": 2})
+        self.assertEqual(pending, {})
+
+    def test_queues_when_completion_beats_append_then_drains(self):
+        records = []
+        pending = {}
+        result = {"categories": {"nudity": 0}, "error": None}
+        # Worker finished first: seq 0 has no record yet.
+        self.assertFalse(self.ls._queue_or_attach_async_verdict(
+            records, pending, 0, result))
+        self.assertEqual(pending, {0: result})
+        # Still missing: drain applies nothing.
+        self.assertEqual(
+            self.ls._drain_pending_async_verdicts(records, pending), 0)
+        records.append({"t": 1.0, "vlm": None, "categories": None})
+        self.assertEqual(
+            self.ls._drain_pending_async_verdicts(records, pending), 1)
+        self.assertEqual(records[0]["vlm"], result)
+        self.assertEqual(records[0]["categories"], {"nudity": 0})
+        self.assertEqual(pending, {})
+
+    def test_none_result_attaches_none_fields(self):
+        records = [{"t": 1.0, "vlm": {"old": 1}, "categories": {"x": 1}}]
+        pending = {}
+        self.assertTrue(self.ls._queue_or_attach_async_verdict(
+            records, pending, 0, None))
+        self.assertIsNone(records[0]["vlm"])
+        self.assertIsNone(records[0]["categories"])
+
+
 class DetectAdSnapshotTest(unittest.TestCase):
     """detect_ad_snapshot: Python port of filter-extension core.js
     detectAd() (mirrors its test table; bare "Ad" is NOT a signal)."""
@@ -825,6 +871,15 @@ class EpisodeTransitionTest(unittest.TestCase):
              self.PLAY_A, self.PLAY_A, 2261.0, 30.0, 2562.0, False),
             ("pres_now exactly 300 is not a reset",
              self.PLAY_A, self.PLAY_A, 2500.0, 300.0, 2562.0, False),
+            # C5: short presentation (pres_max < 300): prev near its
+            # "end" (max-300 < 0) and now < 300 both hold on ordinary
+            # advancing ticks -- only a backward reset counts.
+            ("short pres advancing normally is not a reset",
+             self.PLAY_A, self.PLAY_A, 150.0, 160.0, 200.0, False),
+            ("short pres backward reset",
+             self.PLAY_A, self.PLAY_A, 150.0, 20.0, 200.0, True),
+            ("short pres second tick from start",
+             self.PLAY_A, self.PLAY_A, 2.0, 4.0, 200.0, False),
         ]
         for label, prev_url, url, prev_pres, pres_now, pres_max, \
                 expected in cases:
@@ -855,13 +910,55 @@ class HideChromeExprTest(unittest.TestCase):
         self.assertIn(":host::after", expr)
 
     def test_run_hides_chrome_at_both_capture_sites(self):
+        # C7: counting hides/captures does not prove ordering --
+        # both hides could precede one capture while another stays
+        # unprotected. Require a hide in the source segment between
+        # each capture and the previous capture (or the top), i.e.
+        # every capture site is preceded by its own hide.
         source = inspect.getsource(self.ls.run)
-        # One awaited hide per Page.captureScreenshot site (step +
-        # play); the def line does not count via the await prefix.
-        self.assertGreaterEqual(
-            source.count("await _hide_chrome(cdp)"), 2)
-        self.assertGreaterEqual(
-            source.count("Page.captureScreenshot"), 2)
+        hides = [m.start() for m in re.finditer(
+            re.escape("await _hide_chrome(cdp)"), source)]
+        captures = [m.start() for m in re.finditer(
+            re.escape("Page.captureScreenshot"), source)]
+        self.assertGreaterEqual(len(hides), 2)
+        self.assertGreaterEqual(len(captures), 2)
+        for i, cap in enumerate(captures):
+            lo = captures[i - 1] if i else -1
+            with self.subTest(capture_index=i):
+                self.assertTrue(
+                    any(lo < h < cap for h in hides),
+                    "capture site %d has no _hide_chrome before it "
+                    "since the previous capture" % i)
+
+
+class SustainedEndedStopTest(unittest.TestCase):
+    """C18: the play-mode sustained-ended fallback needs BOTH 60
+    consecutive ticks AND >=30s wall-clock -- at --interval 0, 60
+    ticks elapse in well under a second."""
+
+    def setUp(self):
+        self.ls = _load_live_sample(self)
+
+    def test_table(self):
+        cases = [
+            # (label, streak, ended_since, now, expected)
+            ("interval-0 burst: 60 ticks in 5s", 60, 100.0, 105.0, False),
+            ("60 ticks over exactly 30s", 60, 100.0, 130.0, True),
+            ("60 ticks over 45s", 60, 100.0, 145.0, True),
+            ("59 ticks over 60s", 59, 100.0, 160.0, False),
+            ("600 ticks over 29s", 600, 100.0, 129.0, False),
+            ("zero streak", 0, 100.0, 200.0, False),
+            ("no ended_since", 60, None, 200.0, False),
+            ("now None", 60, 100.0, None, False),
+            ("nan since", 60, float("nan"), 200.0, False),
+            ("bool streak", True, 100.0, 200.0, False),
+            ("string streak", "60", 100.0, 200.0, False),
+        ]
+        for label, streak, since, now, expected in cases:
+            with self.subTest(label=label):
+                self.assertIs(
+                    self.ls.sustained_ended_stop(streak, since, now),
+                    expected)
 
 
 class PresOffsetTrackerTest(unittest.TestCase):
@@ -1043,6 +1140,43 @@ class VlmAsyncSourceTest(unittest.TestCase):
         # Deferred writes: both record sites guard the per-tick write.
         self.assertEqual(source.count("if not vlm_async:"), 2)
         self.assertIn("_worker.join(timeout=30)", source)
+        # C16: completions queue-or-attach under vlm_lock; both
+        # append sites + the post-loop drain apply queued verdicts.
+        self.assertIn("_queue_or_attach_async_verdict(", source)
+        self.assertGreaterEqual(
+            source.count("_drain_pending_async_verdicts("), 3)
+        # C17: scan-state is rewritten after the worker join (final
+        # safe-frame verdict) using the last tick's snapshot, which
+        # both loops maintain.
+        self.assertEqual(source.count("last_tick_state = state"), 2)
+        join_at = source.index("_worker.join(timeout=30)")
+        rewrite_at = source.index("write_state(last_tick_state)")
+        self.assertGreater(rewrite_at, join_at)
+
+
+class ScanTitleRefineWiringTest(unittest.TestCase):
+    """scan_title.sh auto-refine wiring (source-level, like the
+    vlm_async wiring test -- the script itself needs a guest VM):
+    C6 passes the resolved ASSET_ID so refine_window's URL guard
+    is active; C8 tracks refine+summary success before the refine
+    report is advertised."""
+
+    def setUp(self):
+        self.source = (Path(__file__).resolve().parent
+                       / "scan_title.sh").read_text(encoding="utf-8")
+
+    def test_refine_passes_asset_uuid(self):
+        self.assertIn('--asset-uuid "$ASSET_ID"', self.source)
+
+    def test_refine_report_only_advertised_on_success(self):
+        self.assertIn("REFINE_OK=0", self.source)
+        self.assertIn("REFINE_OK=1", self.source)
+        # Both the in-branch report log and the final summary gate
+        # on REFINE_OK.
+        self.assertGreaterEqual(
+            self.source.count('[ "$REFINE_OK" = 1 ]'), 2)
+        self.assertIn("no refine report advertised", self.source)
+        self.assertIn("no refine report", self.source)
 
 
 if __name__ == "__main__":

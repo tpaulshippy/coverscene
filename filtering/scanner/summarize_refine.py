@@ -153,7 +153,13 @@ def summarize(slug, runs_dir, log_text) -> dict:
             entry["error"] = f"missing frames file: {frames_path}"
             windows.append(entry)
             continue
-        records, _errors = load_jsonl(frames_path)
+        records, errors = load_jsonl(frames_path)
+        # load_jsonl's contract: callers report skipped lines to
+        # stderr and continue -- never drop malformed records
+        # silently, or a partial window looks valid while missing
+        # detections.
+        for err in errors:
+            print(f"warning: skipped invalid line: {err}", file=sys.stderr)
         aligned, truncated = align_window_records(records, trigger_pres)
         entry["records"] = aligned
         entry["truncated"] = truncated
@@ -247,10 +253,13 @@ def main(argv=None) -> int:
     except OSError:
         log_text = ""
     result = summarize(args.slug, runs, log_text)
-    has_frame_files = any(runs.glob(f"{args.slug}-refine-*.frames.jsonl"))
-    if not result["windows"] and not has_frame_files:
+    if not result["windows"]:
+        # Existing frame files without trigger lines cannot be
+        # aligned (no trigger_pres to anchor on), so an empty window
+        # list is always an error -- never an empty "success" report.
         print(f"error: no refine trigger lines in {log_path} and no "
-              f"{args.slug}-refine-*.frames.jsonl files in {runs}", file=sys.stderr)
+              f"aligned {args.slug}-refine-*.frames.jsonl windows in {runs}",
+              file=sys.stderr)
         return 2
     asset_id = _asset_id_for(args.slug, runs)
     if out_path.parent and str(out_path.parent) not in ("", "."):

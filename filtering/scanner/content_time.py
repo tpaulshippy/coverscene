@@ -236,7 +236,12 @@ def reconstruct(records: list, drop_threshold_s: float = 25.0,
                     "episode": episode,
                 }
                 for key in ("error", "classifier_error", "verifier_error", "hits",
-                            "vlm", "categories", "diff", "shot", "mode"):
+                            "vlm", "categories", "diff", "shot", "mode",
+                            # Presentation-clock estimate from the
+                            # localize session, kept so the refine
+                            # plan can be expressed in AX presentation
+                            # coordinates (see scan_report).
+                            "pres_t"):
                     if key in record:
                         out[key] = record[key]
                 mapped.append(out)

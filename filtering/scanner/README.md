@@ -33,14 +33,16 @@ exact-asset video (user-provided, offline)          OR live guest playback
   v                                                    v
 keyframe images + timestamps.txt (content-time seconds)   in-memory frames + t
   |                                                    |
-  +----------------->  NudeNetClassifier + SafetyClassifier (ONNX
-  |                    NSFW/NSFL/SFW, recorded per frame)  <------------+
+  +----------------->  NudeNetClassifier  <------------+
+  |                    + SafetyClassifier (live_sample only:
+  |                      ONNX NSFW/NSFL/SFW, recorded per frame)
                       [implemented, local ONNX]
   v
 frame records {t, classifier, safety, verifier, error}
   |
-  |  verifier (localize scan: every scored frame; refinement:
-  |  combined suspects only)                [vlm_verifier.py: Ollama Qwen3-VL]
+  |  verifier (--vlm-on: scan_title localize = always, every
+  |  scored frame; suspect modes/refinement = combined suspects,
+  |  plus periodic audits)     [vlm_verifier.py: Ollama Qwen3-VL]
   v
 rules.build_intervals()                     [implemented, deterministic]
   |
@@ -261,7 +263,7 @@ written. Output lands in gitignored `runs/qa/<episode>/` as JPEGs +
 
 Further episodes/titles are scanned only after a human has watched the edited results and verified the intervals.
 
-## What `detect.py` still needs
+## Status: what `detect.py` has and still needs
 
 1. **Verifier stage**: DONE (2026-12-29) — `vlm_verifier.py`
    (`OllamaVLMVerifier`, local Ollama `qwen3-vl:2b-instruct`) returns

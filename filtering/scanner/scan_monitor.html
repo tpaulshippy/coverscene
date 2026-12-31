@@ -481,7 +481,16 @@
     var changed = slug !== monitoredSlug;
     monitoredSlug = slug;
     storeSlug(slug);
-    if (changed) { clearSafeFrame(); lastSeenSlug = slug; }
+    if (changed) {
+      clearSafeFrame();
+      // The presentation-offset anchor belongs to the previous
+      // asset: carrying it over would shift this scan's displayed
+      // times by the old episode's offset until a fresh /state
+      // pair arrives.
+      lastAbsOffset = null;
+      lastOffsetT = null;
+      lastSeenSlug = slug;
+    }
     currentSlugEl.textContent = slug || '—';
     updateOpControls();
   }
@@ -1001,11 +1010,20 @@
     var uri = frame.data_uri;
     if (typeof uri !== 'string' ||
         uri.indexOf('data:image/jpeg;base64,') !== 0) return;
+    // The caption converts at_t via presentClock(), so the offset
+    // anchor is part of the cache key: a frame first rendered
+    // before any /state offset existed must re-render (caption
+    // only) once the anchor arrives, instead of keeping its
+    // chunk-local timestamp forever.
     var key = String(frame.at_t) + '|' + String(frame.updated_at) +
-      '|' + uri;
+      '|' + uri + '|' + String(lastAbsOffset) + '|' + String(lastOffsetT);
     if (key === shownFrameKey) return;
     shownFrameKey = key;
-    safeFrameImgEl.src = uri;
+    // Caption-only re-renders (anchor changed, same frame) must not
+    // reassign the identical src and flicker the still.
+    if (safeFrameImgEl.getAttribute('src') !== uri) {
+      safeFrameImgEl.src = uri;
+    }
     safeFrameImgEl.alt = 'Latest VLM-cleared safe frame (shot @ ' +
       presentClock(frame.at_t) + ')';
     safeFrameImgEl.classList.remove('hidden');
@@ -1196,6 +1214,10 @@
     scanInFlight = true;
     fetch(CONTROL + '/scan-state?slug=' + encodeURIComponent(slug))
       .then(function (r) {
+        // Guard before ALL status handling (incl. the 404 branch):
+        // a delayed response for the previous slug must not clear
+        // the display after the operator switches slugs.
+        if (currentSlug() !== slug) return null;
         if (r.status === 404) {
           scanPhaseEl.textContent = 'No scan running for this slug yet.';
           scanErrorEl.textContent = '';
@@ -1213,7 +1235,10 @@
         renderScanState(data);
         setControlStatus(true);
       })
-      .catch(function () { setControlStatus(false); })
+      .catch(function () {
+        if (currentSlug() !== slug) return;
+        setControlStatus(false);
+      })
       .then(function () { scanInFlight = false; },
             function () { scanInFlight = false; });
   }

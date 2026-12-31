@@ -261,6 +261,9 @@ python3 filtering/scanner/scan_report.py --frames "$REPORT_FRAMES" --slug "$SLUG
 # seeded from the scan_report windows plan, seeked to just before the
 # first window) + presentation-aligned refine report
 # (summarize_refine.py). AUTO_REFINE=0 disables; peacock stays manual.
+# REFINE_OK tracks the whole auto-refine stage (refine + summary):
+# the refine report is only advertised when both succeed.
+REFINE_OK=0
 if [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ]; then
   # Seek target = first window pres - 50 (clamped >= 0); empty when the
   # windows plan is missing/empty (nothing flagged to refine).
@@ -279,17 +282,33 @@ print(max(0.0, float(first) - 50.0) if first is not None else "")
   else
     write_state refine
     log "auto-refine pass -> $RUNS/$SLUG-refine.log (windows: $RUNS/$SLUG-refine-windows.json)"
-    CDP_PORT="$CDP_PORT" python3 filtering/scanner/refine_window.py \
-      --slug "$SLUG" --attach --seek-start "$SEEK_START" \
+    # --asset-uuid enables refine_window.py's URL guard, so a stale
+    # or autoplayed session cannot produce evidence for the wrong
+    # episode (empty when the URL carried no UUID: guard disabled,
+    # as before).
+    REFINE_OK=1
+    if ! CDP_PORT="$CDP_PORT" python3 filtering/scanner/refine_window.py \
+      --slug "$SLUG" --attach --asset-uuid "$ASSET_ID" \
+      --seek-start "$SEEK_START" \
       --windows-file "$RUNS/$SLUG-refine-windows.json" \
       --cdp-port "$CDP_PORT" \
-      >>"$RUNS/$SLUG-refine.log" 2>&1 \
-      || log "WARNING: auto-refine failed (see $RUNS/$SLUG-refine.log); localize report stands"
-    python3 filtering/scanner/summarize_refine.py --slug "$SLUG" \
-      --runs-dir "$RUNS" --log "$RUNS/$SLUG-refine.log" \
-      --json-out "$RUNS/$SLUG-refine.json" \
-      || log "WARNING: refine summary failed"
-    log "Refine report: $RUNS/$SLUG-refine-report.md (log: $RUNS/$SLUG-refine.log)"
+      >>"$RUNS/$SLUG-refine.log" 2>&1; then
+      REFINE_OK=0
+      log "WARNING: auto-refine failed (see $RUNS/$SLUG-refine.log); localize report stands"
+    fi
+    if [ "$REFINE_OK" = 1 ]; then
+      if ! python3 filtering/scanner/summarize_refine.py --slug "$SLUG" \
+        --runs-dir "$RUNS" --log "$RUNS/$SLUG-refine.log" \
+        --json-out "$RUNS/$SLUG-refine.json"; then
+        REFINE_OK=0
+        log "WARNING: refine summary failed"
+      fi
+    fi
+    if [ "$REFINE_OK" = 1 ]; then
+      log "Refine report: $RUNS/$SLUG-refine-report.md (log: $RUNS/$SLUG-refine.log)"
+    else
+      log "auto-refine failed or skipped; no refine report advertised (localize report stands; see $RUNS/$SLUG-refine.log)"
+    fi
     write_state done
   fi
 fi
@@ -297,9 +316,14 @@ fi
 log "done. Report: $RUNS/$SLUG-report.md"
 log "Asset JSON: $RUNS/$SLUG.asset.json · Fragment: $RUNS/$SLUG.fragment.js"
 log "Filter files: $RUNS/$SLUG.syft.json (+ .skp/.mcf) — import via the extension Options page"
-if [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ]; then
+if [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ] \
+    && [ "$REFINE_OK" = 1 ]; then
   log "Refine report: $RUNS/$SLUG-refine-report.md (auto-refine log: $RUNS/$SLUG-refine.log)"
   log "NEXT: verify windows by watching, THEN promote the filter file. Nothing was applied."
+elif [ "$SERVICE" = disney ] && [ "${AUTO_REFINE:-1}" != "0" ]; then
+  log "auto-refine failed/skipped (see $RUNS/$SLUG-refine.log); no refine report"
+  log "NEXT (manual): refine hit clusters at --step-s 0.5 (see SCAN-TITLE.md),"
+  log "verify windows by watching, THEN promote the filter file. Nothing was applied."
 else
   log "NEXT (manual): refine hit clusters at --step-s 0.5 (see SCAN-TITLE.md),"
   log "verify windows by watching, THEN promote the filter file. Nothing was applied."

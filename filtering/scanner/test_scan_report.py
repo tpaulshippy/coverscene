@@ -229,6 +229,39 @@ class BuildRefineWindowsTest(unittest.TestCase):
             {"intervals": [], "review": []}), [])
         self.assertEqual(scan_report.build_refine_windows({}), [])
 
+    def test_pres_records_convert_plan_to_presentation_coords(self):
+        # C4: content-time plan windows are converted to AX
+        # presentation coordinates via localize pres_t anchors
+        # (content 1000 == pres 1060 in this session), secs
+        # recomputed from the converted span.
+        pres_records = [
+            {"t": 0.0, "pres_t": 0.0},
+            {"t": 1000.0, "pres_t": 1060.0},
+            {"t": 2000.0, "pres_t": 2060.0},
+            {"t": 3000.0, "pres_t": None},  # unanchored: ignored
+        ]
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 1000.0, "end": 1010.0}],
+             "review": []},
+            margin_s=0.0, sample_rate=0.5, pres_records=pres_records)
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(windows[0]["pres"], 1060.0)
+        self.assertEqual(windows[0]["start"], 1060.0)
+        self.assertAlmostEqual(windows[0]["end"], 1070.0)
+        self.assertEqual(windows[0]["secs"], 20)
+        # Beyond the last anchor the nearest offset carries.
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 2100.0, "end": 2110.0}],
+             "review": []},
+            margin_s=0.0, sample_rate=0.5, pres_records=pres_records)
+        self.assertEqual(windows[0]["pres"], 2160.0)
+        # No anchors: plan stays in content coordinates (unchanged).
+        windows = scan_report.build_refine_windows(
+            {"intervals": [{"start": 1000.0, "end": 1010.0}],
+             "review": []},
+            margin_s=0.0, sample_rate=0.5)
+        self.assertEqual(windows[0]["pres"], 1000.0)
+
     def test_secs_ceils_wall_seconds(self):
         windows = scan_report.build_refine_windows(
             {"intervals": [{"start": 100.0, "end": 101.0}], "review": []},

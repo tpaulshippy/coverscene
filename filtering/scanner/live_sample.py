@@ -624,6 +624,32 @@ def episode_end_reached(state) -> bool:
     return pres_now >= pres_max - 5
 
 
+SUSTAINED_ENDED_MIN_TICKS = 60
+SUSTAINED_ENDED_MIN_S = 30.0
+
+
+def sustained_ended_stop(streak, ended_since, now) -> bool:
+    """Pure play-mode sustained-ended fallback decision.
+
+    True only when ``ended`` has held for at least
+    ``SUSTAINED_ENDED_MIN_TICKS`` consecutive ticks *over at least
+    ``SUSTAINED_ENDED_MIN_S`` wall seconds* (``now - ended_since``,
+    both finite via :func:`_finite_number`). The tick count alone is
+    not enough: at ``--interval 0`` (refine sampling) 60 ticks elapse
+    in well under a second of CDP evals, so a transient chunk-end
+    ``ended`` flag would be mistaken for episode termination. The
+    wall-clock floor preserves the old behaviour at normal intervals
+    (60 ticks at 0.5s+ already spans >=30s)."""
+    if isinstance(streak, bool) or not isinstance(streak, (int, float)):
+        return False
+    since_f = _finite_number(ended_since)
+    now_f = _finite_number(now)
+    if since_f is None or now_f is None:
+        return False
+    return (streak >= SUSTAINED_ENDED_MIN_TICKS
+            and now_f - since_f >= SUSTAINED_ENDED_MIN_S)
+
+
 def _asset_uuid_from_url(url) -> str | None:
     """First 36-char UUID in ``url`` (e.g. /play/<uuid>), lowercased.
 
@@ -648,7 +674,10 @@ def episode_transition(prev_url, url, prev_pres_now, pres_now,
     * pres-reset: ``prev_pres_now``/``pres_now``/``pres_max`` are all
       finite (via :func:`_finite_number`), ``prev_pres_now`` was near
       the previous presentation's end (``>= pres_max - 300``), and
-      ``pres_now`` has reset to the start (``< 300``).
+      ``pres_now`` has reset to the start (``< 300``) -- an actual
+      backward reset (``pres_now < prev_pres_now``), so a short
+      presentation (``pres_max < 300``) advancing normally past 300s
+      windows overlapping both bounds is not a transition.
 
     Otherwise False. Non-string/None urls and bool/non-finite pres
     values are handled safely (the uuid rule needs both urls to carry
@@ -664,7 +693,7 @@ def episode_transition(prev_url, url, prev_pres_now, pres_now,
     max_f = _finite_number(pres_max)
     if prev_f is None or now_f is None or max_f is None:
         return False
-    return prev_f >= max_f - 300 and now_f < 300
+    return (now_f < prev_f and prev_f >= max_f - 300 and now_f < 300)
 
 
 # Ad-text patterns ported exactly from AD_TEXT_RE in
@@ -1548,6 +1577,44 @@ def write_scan_state(path, payload) -> None:
     os.replace(tmp, path)
 
 
+def _attach_async_verdict(records, seq, result):
+    """Attach one completed async VLM verdict to ``records[seq]``."""
+    rec = records[seq]
+    rec["vlm"] = result
+    rec["categories"] = (
+        result.get("categories") if isinstance(result, dict) else None)
+
+
+def _queue_or_attach_async_verdict(records, pending, seq, result) -> bool:
+    """Attach ``result`` to ``records[seq]`` if that record exists yet,
+    else queue it in ``pending[seq]`` for the append site to apply.
+
+    A fast worker can complete before the caller appends the record
+    it reserved ``seq`` for; bounds-checking alone would drop the
+    verdict. Callers hold the run's VLM lock around this and around
+    the post-append drain, so check-and-queue is atomic against the
+    append+drain sequence. Returns True iff attached immediately."""
+    if isinstance(seq, int) and not isinstance(seq, bool) \
+            and 0 <= seq < len(records):
+        _attach_async_verdict(records, seq, result)
+        return True
+    pending[seq] = result
+    return False
+
+
+def _drain_pending_async_verdicts(records, pending) -> int:
+    """Attach every queued verdict whose record now exists; return the
+    count applied. Callers hold the run's VLM lock (see
+    :func:`_queue_or_attach_async_verdict`)."""
+    applied = 0
+    for seq in sorted(list(pending)):
+        if isinstance(seq, int) and not isinstance(seq, bool) \
+                and 0 <= seq < len(records):
+            _attach_async_verdict(records, seq, pending.pop(seq))
+            applied += 1
+    return applied
+
+
 async def run(args) -> int:
     from PIL import Image
 
@@ -1649,6 +1716,12 @@ async def run(args) -> int:
     scan_asset_id = getattr(args, "asset_id", None) or None
     scan_started_at = datetime.now(timezone.utc)
     state_records: list = []
+    # Async verdicts that completed before their record was appended
+    # (seq -> result); drained at each append site + at loop end.
+    pending_vlm_verdicts: dict = {}
+    # Last STATE snapshot seen (either loop), for the final
+    # post-drain scan-state rewrite in async mode.
+    last_tick_state = None
     # VLM counters shared with the async audit thread (plain dict +
     # lock; increments are single dict-store ops under the lock).
     vlm_counters = {"calls": 0, "errors": 0}
@@ -1769,11 +1842,15 @@ async def run(args) -> int:
         The completion closure attaches the normalized verdict to the
         record this tick is about to create: its index is
         ``len(state_records)`` right now (records are appended exactly
-        once per scored tick, in order, after this returns), and by
-        completion time (>=1s later) that index exists. A dropped
-        dispatch (worker busy) leaves the record's vlm=None -- the
-        cheap scores are still on it for the rules review queue -- and
-        does NOT reset the audit clock, so the next tick retries.
+        once per scored tick, in order, after this returns). Usually
+        completion lands >=1s later, after the append; if a fast
+        worker beats the append, the verdict is queued in
+        ``pending_vlm_verdicts`` (under ``vlm_lock``, atomic against
+        the append-site drain) instead of being dropped, and drained
+        right after the append. A dropped dispatch (worker busy)
+        leaves the record's vlm=None -- the cheap scores are still
+        on it for the rules review queue -- and does NOT reset the
+        audit clock, so the next tick retries.
         """
         nonlocal last_audit_t
         # Display at_t: presentation when anchored, chunk t otherwise.
@@ -1807,16 +1884,12 @@ async def run(args) -> int:
             def _done(result, _at_t, _seq=seq, _img=copied,
                       _dt=display_t, _ct=float(t)):
                 result = _note_vlm_result(result, _dt)
-                # GIL makes this dict-item assignment safe against the
-                # main thread's appends; bounds-guarded because a
-                # (practically impossible) sub-microsecond completion
-                # could beat the append.
-                if 0 <= _seq < len(state_records):
-                    rec = state_records[_seq]
-                    rec["vlm"] = result
-                    rec["categories"] = (
-                        result.get("categories")
-                        if isinstance(result, dict) else None)
+                # Attach now if the caller's append already happened,
+                # else queue for the append-site drain (vlm_lock makes
+                # check-and-queue atomic against append+drain).
+                with vlm_lock:
+                    _queue_or_attach_async_verdict(
+                        state_records, pending_vlm_verdicts, _seq, result)
                 try:
                     safe_frame_holder.publish(
                         _img, result, _dt, chunk_t=_ct)
@@ -2021,6 +2094,7 @@ async def run(args) -> int:
                         poll_start = time.monotonic()
                         while True:
                             state = json.loads(await cdp.eval(STATE_EXPR))
+                            last_tick_state = state
                             polled_t = _finite_number(state.get("t"))
                             if polled_t is not None:
                                 actual_t = polled_t
@@ -2064,6 +2138,10 @@ async def run(args) -> int:
                             fh.write(json.dumps(record) + "\n")
                             fh.flush()
                         state_records.append(record)
+                        if vlm_async:
+                            with vlm_lock:
+                                _drain_pending_async_verdicts(
+                                    state_records, pending_vlm_verdicts)
                         scored += 1
                         write_state(state)
                         top = (
@@ -2152,6 +2230,7 @@ async def run(args) -> int:
                 # UUID / pres reset stops the scan before it can roll
                 # into (and record) the next episode.
                 ended_streak = 0
+                ended_since = None
                 first_asset_uuid = None
                 prev_url = None
                 prev_pres_now = None
@@ -2165,6 +2244,7 @@ async def run(args) -> int:
                     tick_start = _now
                     is_ad = False
                     state = json.loads(await cdp.eval(STATE_EXPR))
+                    last_tick_state = state
                     asset_uuid = _asset_uuid_from_url(state.get("url"))
                     if first_asset_uuid is None and asset_uuid:
                         first_asset_uuid = asset_uuid
@@ -2187,13 +2267,21 @@ async def run(args) -> int:
                               file=sys.stderr, flush=True)
                         break
                     if state.get("ended"):
+                        if ended_streak == 0:
+                            ended_since = time.monotonic()
                         ended_streak += 1
                     else:
                         ended_streak = 0
-                    if ended_streak >= 60:
+                        ended_since = None
+                    # Wall-clock gated (see sustained_ended_stop):
+                    # 60 ticks at --interval 0 is sub-second, not
+                    # evidence of episode termination.
+                    if sustained_ended_stop(
+                            ended_streak, ended_since, time.monotonic()):
                         print("[sample] episode end reached "
                               "(episode-end-by-sustained-ended: ended "
-                              "for 60 consecutive ticks) -- stopping",
+                              "for 60 consecutive ticks over >=30s) "
+                              "-- stopping",
                               file=sys.stderr, flush=True)
                         break
                     t = state.get("t")
@@ -2271,6 +2359,11 @@ async def run(args) -> int:
                                     fh.write(json.dumps(record) + "\n")
                                     fh.flush()
                                 state_records.append(record)
+                                if vlm_async:
+                                    with vlm_lock:
+                                        _drain_pending_async_verdicts(
+                                            state_records,
+                                            pending_vlm_verdicts)
                                 scored += 1
                                 write_state(state)
                                 top = result["hits"][0]["label"] if result["hits"] else "-"
@@ -2289,12 +2382,15 @@ async def run(args) -> int:
                             time.monotonic(), start_wall,
                             ad_excluded_s) >= args.seconds:
                         break
-                    # Ad ticks floor the sleep at 0.25s even when
-                    # --interval 0 (unbounded refine sampling): at
-                    # interval 0 the probe/state evals would otherwise
-                    # spin at full rate through a whole pod.
+                    # Ad ticks (and sustained-ended ticks awaiting the
+                    # wall-clock fallback) floor the sleep at 0.25s
+                    # even when --interval 0 (unbounded refine
+                    # sampling): at interval 0 the probe/state evals
+                    # would otherwise spin at full rate through a
+                    # whole pod / chunk-end stall.
                     await asyncio.sleep(
-                        max(args.interval, 0.25) if is_ad else args.interval)
+                        max(args.interval, 0.25)
+                        if (is_ad or ended_streak) else args.interval)
             if vlm_async:
                 # Deferred write (async mode only): per-tick writes were
                 # skipped above because verdicts attach to records from
@@ -2306,9 +2402,22 @@ async def run(args) -> int:
                 _worker = desc_holder.thread
                 if _worker is not None:
                     _worker.join(timeout=30)
+                # A verdict may have completed during the join, after
+                # the last append-site drain: attach any queued
+                # verdicts before flushing so they land on disk.
+                with vlm_lock:
+                    _drain_pending_async_verdicts(
+                        state_records, pending_vlm_verdicts)
                 for _record in state_records:
                     fh.write(json.dumps(_record) + "\n")
                 fh.flush()
+                # The worker may also have published the final
+                # safe-frame verdict (and description) during the
+                # join, after the last per-tick write_state: rewrite
+                # scan-state once so the monitor retains the completed
+                # current.frame instead of the pre-verdict snapshot.
+                if last_tick_state is not None:
+                    write_state(last_tick_state)
     print(f"[sample] done: scored={scored} gated={skipped_gate} "
           f"paused-skips={skipped_paused} ads-skipped={skipped_ad} "
           f"-> {out}", file=sys.stderr)

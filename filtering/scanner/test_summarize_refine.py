@@ -6,6 +6,9 @@ Run from the repo root:
     python3 -m unittest filtering.scanner.test_summarize_refine -v
 """
 
+import asyncio
+import contextlib
+import io
 import json
 import sys
 import unittest
@@ -184,6 +187,30 @@ class SummarizeTest(unittest.TestCase):
             self.assertEqual(len(result["review"]), 1)
             self.assertAlmostEqual(result["review"][0]["start"], 2001.0)
 
+    def test_summarize_warns_on_malformed_frames_lines(self):
+        # C9: malformed frames lines are reported to stderr (not
+        # silently dropped) while the valid records still align.
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            path = runs / "myshow-refine-w00.frames.jsonl"
+            path.write_text(
+                json.dumps(rec(10.0, 0.0)) + "\n"
+                "{not json\n"
+                + json.dumps(rec(12.0, 0.0)) + "\n"
+                + json.dumps({"no_t": 1}) + "\n",
+                encoding="utf-8")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                result = summarize_refine.summarize(
+                    "myshow", runs,
+                    "w00: trigger_pres=1000.0 sampling 10s at 0.5x\n")
+            warnings = stderr.getvalue()
+            self.assertIn("warning", warnings)
+            self.assertIn("frames.jsonl:2", warnings)
+            self.assertIn("frames.jsonl:4", warnings)
+            self.assertEqual([r["t"] for r in result["windows"][0]["records"]],
+                             [1000.0, 1002.0])
+
     def test_summarize_no_triggers_and_no_asset_file(self):
         with TemporaryDirectory() as td:
             runs = Path(td)
@@ -282,6 +309,80 @@ class PickSeedPresTest(unittest.TestCase):
             200.0)
 
 
+class SamplingWedgeRecoveryTest(unittest.TestCase):
+    """C3: the sampling loop applies traverse's ~90s AX-wedge
+    recovery (one-shot reload) instead of polling a missing clock
+    through the rest of the episode."""
+
+    def test_due_only_after_full_streak_and_once(self):
+        import refine_window
+        self.assertFalse(refine_window.sampling_wedge_recovery_due(29, False))
+        self.assertTrue(refine_window.sampling_wedge_recovery_due(30, False))
+        self.assertTrue(refine_window.sampling_wedge_recovery_due(45, False))
+        # One-shot: already recovered never re-fires.
+        self.assertFalse(refine_window.sampling_wedge_recovery_due(30, True))
+        self.assertFalse(refine_window.sampling_wedge_recovery_due(0, False))
+        self.assertFalse(
+            refine_window.sampling_wedge_recovery_due("30", False))
+
+    def test_sampling_loop_wires_reload_recover(self):
+        source = (Path(__file__).resolve().parent
+                  / "refine_window.py").read_text(encoding="utf-8")
+        self.assertIn(
+            "sampling_wedge_recovery_due(none_streak, recovered)", source)
+        # traverse + sampling loop both recover.
+        self.assertGreaterEqual(source.count("await reload_recover(cdp)"), 2)
+
+
+class TraverseSeedPresTest(unittest.TestCase):
+    """C13: traverse seeded with a carried live pres reading must
+    not re-seed continuity from the (frozen) slider value."""
+
+    def test_seed_pres_disambiguates_without_slider_seed(self):
+        import refine_window
+
+        class StubCDP:
+            """AX tree offers remaining-time candidates 1362 and
+            1962 (smax 2562); the frozen slider reads 1000. Seeded
+            live at 1900, ax_pres picks 1962 and triggers at once;
+            seeded from the slider it would pick 1362 and loop
+            (stub raises after 3 polls so a regression terminates)."""
+
+            def __init__(self):
+                self.polls = 0
+                self.eval_exprs = []
+
+            async def call(self, method, **kwargs):
+                if method == "Accessibility.getFullAXTree":
+                    self.polls += 1
+                    if self.polls > 3:
+                        raise AssertionError(
+                            "traverse did not trigger: wrong seed")
+                    return {"nodes": [
+                        {"role": {"value": "slider"},
+                         "properties": [{"name": "valuemax",
+                                         "value": {"value": 2562}}],
+                         "value": {"value": 1000}},
+                        {"name": {"value": "10:00"}},
+                        {"name": {"value": "20:00"}},
+                    ]}
+                return {}
+
+            async def eval(self, expr, **kwargs):
+                self.eval_exprs.append(expr)
+                if "role=slider" in expr:
+                    return json.dumps([["1000", "2562"]])
+                return "ok"
+
+        cdp = StubCDP()
+        name, pres = asyncio.run(refine_window.traverse(
+            cdp, [("w00", 1950.0)], "", 2.0, seed_pres=1900.0))
+        self.assertEqual(name, "w00")
+        self.assertEqual(pres, 1962.0)
+        # The slider-seed expression was never evaluated.
+        self.assertFalse(any("role=slider" in e for e in cdp.eval_exprs))
+
+
 class TouchScanStateTest(unittest.TestCase):
     def test_updates_phase_and_updated_at_preserving_other_fields(self):
         import refine_window
@@ -368,6 +469,23 @@ class CliTest(unittest.TestCase):
             self.assertAlmostEqual(data["intervals"][0]["start"], 1001.0)
             self.assertEqual(data["intervals"][0].get("category"), "nudity")
             self.assertEqual(data["review"], [])
+
+    def test_main_exit2_when_frames_exist_but_no_triggers(self):
+        # C10: frame files without trigger lines cannot be aligned;
+        # that is an error (rc 2, no report), not an empty success.
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            (runs / "myshow-refine-w00.frames.jsonl").write_text(
+                json.dumps(rec(5.0, 0.0)) + "\n", encoding="utf-8")
+            (runs / "myshow-refine.log").write_text(
+                "refine crashed before any window\n", encoding="utf-8")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                rc = summarize_refine.main([
+                    "--slug", "myshow", "--runs-dir", str(runs)])
+            self.assertEqual(rc, 2)
+            self.assertIn("error", stderr.getvalue())
+            self.assertFalse((runs / "myshow-refine-report.md").exists())
 
     def test_main_exit2_when_no_triggers_and_no_frames(self):
         with TemporaryDirectory() as td:

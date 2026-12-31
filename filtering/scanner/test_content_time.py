@@ -115,6 +115,16 @@ class TestContentTime(unittest.TestCase):
         self.assertEqual([row["is_ad"] for row in table], [True, True, False])
         self.assertTrue(all(r["classifier"] != 0.28 for r in mapped))
 
+    def test_pres_t_passes_through_to_mapped_records(self):
+        # C4 plumbing: mapped records keep the localize session's
+        # pres_t anchors so scan_report can convert the refine plan
+        # from content time to presentation coordinates.
+        records = [dict(rec(t, 50.0 + t), pres_t=1000.0 + t)
+                   for t in (0, 50, 100)]
+        mapped, _table = reconstruct(records)
+        self.assertEqual([r["pres_t"] for r in mapped],
+                         [1000.0, 1050.0, 1100.0])
+
     def test_constant_long_chunk_is_content(self):
         # Constant dur alone does not make a long chunk an ad.
         records = [rec(t, 600.0) for t in (0, 300, 599)]

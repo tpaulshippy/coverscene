@@ -270,6 +270,31 @@ class PushPromotedTest(unittest.TestCase):
         self.assertFalse(calls["dry_run"])
         self.assertEqual(calls["registry_calls"], 1)
 
+    def test_push_promoted_refuses_empty_intervals_map(self):
+        # C1: a template without playback identifiers yields
+        # intervals_by_asset == {}; pushing it would store an empty
+        # intervalsByAsset map (clearing other guest overrides) yet
+        # report success. _push_promoted must refuse before amain.
+        fake, calls = self._install_fake_update_intervals()
+        flt = make_template()
+        flt["identifiers"] = {}
+        orig = sys.modules.get("update_intervals")
+        sys.modules["update_intervals"] = fake
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr):
+                pushed, registry = promote_filter._push_promoted(flt)
+        finally:
+            if orig is None:
+                sys.modules.pop("update_intervals", None)
+            else:
+                sys.modules["update_intervals"] = orig
+        self.assertFalse(pushed)
+        self.assertFalse(registry)
+        self.assertIsNone(calls["intervals"])  # amain never called
+        self.assertEqual(calls["registry_calls"], 0)
+        self.assertIn("no playback identifiers", stderr.getvalue())
+
     def test_push_promoted_amain_failure_skips_registry(self):
         fake, calls = self._install_fake_update_intervals(amain_result=2)
         orig = sys.modules.get("update_intervals")
@@ -376,6 +401,77 @@ class CliTest(unittest.TestCase):
             self.assertTrue(summary["ok"])
             self.assertTrue(summary["pushed"])
             self.assertTrue(summary["registry"])
+
+    def test_main_apply_zero_segments_still_pushes(self):
+        # C2: promotion producing zero segments must still push the
+        # empty per-asset list ("checked, no cuts"), replacing any
+        # stale intervals stored for the title.
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            (runs / "myshow.asset.json").write_text(json.dumps(
+                asset_with([span(1000.0, 1010.0, "kissing", ["kissing"])])),
+                encoding="utf-8")
+            (runs / "myshow.syft.json").write_text(
+                json.dumps(make_template()), encoding="utf-8")
+            (runs / "myshow-refine.json").write_text(
+                json.dumps(refine_report()), encoding="utf-8")
+            calls = []
+            orig_push = promote_filter._push_promoted
+
+            def fake_push(flt):
+                calls.append(flt)
+                return True, False
+
+            promote_filter._push_promoted = fake_push
+            try:
+                rc, out, _err = self._run_main(
+                    ["--slug", "myshow", "--runs-dir", str(runs), "--apply"])
+            finally:
+                promote_filter._push_promoted = orig_push
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["segments"], [])
+            summary = json.loads(
+                [ln for ln in out.splitlines() if ln.strip()][-1])
+            self.assertTrue(summary["ok"])
+            self.assertEqual(summary["cuts"], 0)
+            self.assertTrue(summary["pushed"])
+
+    def test_main_apply_without_identifiers_exits_2(self):
+        # C1 at CLI level: --apply on an identifiers-less template
+        # must fail (rc 2, ok:false) without ever calling amain.
+        with TemporaryDirectory() as td:
+            runs = Path(td)
+            self._write_inputs(runs)
+            template = json.loads(
+                (runs / "myshow.syft.json").read_text(encoding="utf-8"))
+            template["identifiers"] = {}
+            (runs / "myshow.syft.json").write_text(
+                json.dumps(template), encoding="utf-8")
+            calls = {"intervals": "unset"}
+            fake = types.ModuleType("update_intervals")
+
+            async def amain(intervals, dry_run):
+                calls["intervals"] = intervals
+                return 0
+
+            fake.amain = amain
+            fake.update_library_registry = lambda flt: True
+            orig = sys.modules.get("update_intervals")
+            sys.modules["update_intervals"] = fake
+            try:
+                rc, out, _err = self._run_main(
+                    ["--slug", "myshow", "--runs-dir", str(runs), "--apply"])
+            finally:
+                if orig is None:
+                    sys.modules.pop("update_intervals", None)
+                else:
+                    sys.modules["update_intervals"] = orig
+            self.assertEqual(rc, 2)
+            self.assertEqual(calls["intervals"], "unset")
+            summary = json.loads(
+                [ln for ln in out.splitlines() if ln.strip()][-1])
+            self.assertFalse(summary["ok"])
 
     def test_main_missing_files_exits_2_with_json_error_line(self):
         with TemporaryDirectory() as td:

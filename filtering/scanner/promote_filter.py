@@ -451,6 +451,18 @@ def _push_promoted(flt) -> tuple[bool, bool]:
         update_intervals = _import_module("update_intervals", WINDOWS_VM_DIR)
         filterfile = _import_module("filterfile", FILTER_FILE_DIR)
         intervals = filterfile.intervals_by_asset(flt)
+        if not intervals:
+            # No playback identifiers: intervals_by_asset is {} and
+            # amain would happily store that empty map, silently
+            # clearing every other guest override while reporting
+            # success. Refuse instead. (An identifiers-bearing filter
+            # with zero segments yields {asset: []} -- non-empty, and
+            # pushed as the intentional "checked, no cuts" override.)
+            print("[promote] push refused: filter has no playback "
+                  "identifiers (intervals_by_asset is empty); refusing "
+                  "to overwrite guest overrides with an empty map",
+                  file=sys.stderr, flush=True)
+            return False, False
         # amain logs to stdout; keep stdout for the JSON summary line.
         with contextlib.redirect_stdout(sys.stderr):
             result = asyncio.run(update_intervals.amain(intervals, False))
@@ -597,7 +609,12 @@ def main(argv=None) -> int:
     pushed = False
     registry = False
     segments = promoted_flt.get("segments") or []
-    if args.apply and segments:
+    # Push even when promotion produced zero segments: the empty
+    # per-asset list is the intentional "checked, no cuts" override
+    # and must replace any stale intervals stored for this title.
+    # (_push_promoted refuses the identifiers-less case whose
+    # intervals_by_asset would be an empty map.)
+    if args.apply:
         pushed, registry = _push_promoted(promoted_flt)
         if not pushed:
             return _emit_error(

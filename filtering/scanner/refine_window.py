@@ -323,14 +323,39 @@ async def _seed_pres(cdp):
         return None
 
 
+AX_WEDGE_NONE_POLLS = 30
+
+
+def sampling_wedge_recovery_due(none_streak, recovered) -> bool:
+    """Pure sampling-loop wedge decision (mirrors traverse): True
+    when the AX clock has been absent for ``AX_WEDGE_NONE_POLLS``
+    consecutive polls (~90s at traverse cadence) and the one-shot
+    reload recovery has not fired yet this window. A missing
+    reading during sampling must not run the unlimited sampler
+    through the rest of the episode with the chrome unmounted."""
+    if recovered:
+        return False
+    if isinstance(none_streak, bool) or not isinstance(none_streak, int):
+        return False
+    return none_streak >= AX_WEDGE_NONE_POLLS
+
+
 async def traverse(cdp, targets, asset_uuid, traverse_rate,
-                   state_path=None, heartbeat_s=10.0):
+                   state_path=None, heartbeat_s=10.0, seed_pres=None):
     """Play at traverse_rate until pres reaches targets[0]; return (name, pres).
 
     When ``state_path`` is given, heartbeat the scan-state file (see
     _touch_scan_state) at most every ``heartbeat_s`` seconds so its
-    mtime/updated_at stay fresh across long traverse gaps."""
-    prev = await _seed_pres(cdp) or 0.0
+    mtime/updated_at stay fresh across long traverse gaps.
+
+    ``seed_pres`` carries a live presentation reading forward from
+    the previous window's traverse/sampling: the slider value
+    _seed_pres reads is frozen during playback, so re-seeding from
+    it for later windows can anchor ax_pres continuity on a stale
+    position and pick the wrong remaining-time candidate. Only a
+    cold start (no live reading yet) seeds from the slider."""
+    prev = seed_pres if seed_pres is not None else (
+        await _seed_pres(cdp) or 0.0)
     smax = None
     none_streak = 0
     recovered = False
@@ -346,7 +371,7 @@ async def traverse(cdp, targets, asset_uuid, traverse_rate,
         pres, smax = await poll_pres(cdp, prev, smax)
         if pres is None:
             none_streak += 1
-            if none_streak >= 30 and not recovered:  # ~90s of absent clock
+            if none_streak >= AX_WEDGE_NONE_POLLS and not recovered:  # ~90s of absent clock
                 recovered = True
                 await reload_recover(cdp)
                 none_streak = 0
@@ -477,12 +502,18 @@ async def run(args):
         secs_by_name = {n: s for n, _, s, _e in windows}
         pres_by_name = {n: p for n, p, _, _e in windows}
         end_by_name = {n: e for n, _, _, e in windows}
+        # Last live AX presentation reading, carried into each
+        # traverse as its continuity seed (see traverse): the
+        # slider _seed_pres fallback is frozen during playback.
+        live_pres = None
         while targets:
             name, pres = await traverse(cdp, targets, args.asset_uuid,
                                         args.traverse_rate,
-                                        state_path=state_path)
+                                        state_path=state_path,
+                                        seed_pres=live_pres)
             if name is None:
                 break
+            live_pres = pres
             targets = targets[1:]
             secs = secs_by_name[name]
             try:
@@ -523,6 +554,12 @@ async def run(args):
             prev_pres = pres
             smax = None
             stopped_at_end = False
+            # AX-wedge recovery, same streak discipline as traverse:
+            # ~90s of absent readings means the player chrome stayed
+            # unmounted; reload-recover once (then restore the
+            # sample rate reload_recover's 1x autoplay clobbered).
+            none_streak = 0
+            recovered = False
             while True:
                 rc = proc.poll()
                 if rc is not None:
@@ -530,10 +567,22 @@ async def run(args):
                 polled_pres, smax = await poll_pres(cdp, prev_pres, smax)
                 if polled_pres is not None:
                     prev_pres = polled_pres
+                    none_streak = 0
+                else:
+                    none_streak += 1
+                    if sampling_wedge_recovery_due(none_streak, recovered):
+                        recovered = True
+                        none_streak = 0
+                        await reload_recover(cdp)
+                        try:
+                            post(ctrl, f"/rate?rate={args.sample_rate}")
+                        except Exception as e:
+                            log("sample rate restore post failed:", e)
                 # poll_pres returning None (chrome unmounted during
-                # sampling) is NOT a stop condition: keep waiting.
-                # Only pres >= window end, or the sampler exiting
-                # on its own, ends the window.
+                # sampling) is NOT a stop condition: keep waiting
+                # (with the wedge recovery above). Only pres >=
+                # window end, or the sampler exiting on its own,
+                # ends the window.
                 if reached_window_end(polled_pres, end_pres):
                     rc = proc.poll()
                     if rc is not None:
@@ -552,6 +601,7 @@ async def run(args):
                     stopped_at_end = True
                     break
                 await asyncio.sleep(3)
+            live_pres = prev_pres
             if stopped_at_end:
                 log(f"{name}: sampler stopped at window end (rc={rc})")
             else:
