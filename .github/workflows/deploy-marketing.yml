@@ -1,11 +1,10 @@
 # Required GitHub secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 # (same repo secrets as deploy.yml)
 # Pages project name: coverscene
-# Production branch: filtered-streaming for now (the marketing site lives
-# there); when it merges to main, flip the project's production branch to
-# main in Cloudflare (Pages project settings) — this workflow already
-# deploys both branches. The custom domain coverscene.app is attached
-# to the coverscene project (apex CNAME -> coverscene.pages.dev).
+# Production branch: main (flipped from filtered-streaming after PR #3
+# merged, so pushes to main deploy production; other branches are previews).
+# The custom domain coverscene.app is attached to the coverscene project
+# (apex CNAME -> coverscene.pages.dev).
 name: Deploy CoverScene marketing to Cloudflare Pages
 
 on:
