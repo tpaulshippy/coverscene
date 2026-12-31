@@ -242,7 +242,11 @@ def build_refine_windows(asset, margin_s=25.0, max_content_s=180.0,
     ``pres_records`` carry finite ``pres_t`` anchors, the finished
     windows are converted from content time to AX presentation
     coordinates (see :func:`_pres_anchors`) and ``secs`` recomputed
-    from the converted span. Pure."""
+    from the converted span. Pure. Fail-closed: when ``pres_records``
+    are supplied but carry no usable ``pres_t`` anchors, returns []
+    rather than emitting content-time windows mislabeled as
+    presentation coordinates (``pres_records=None`` keeps the legacy
+    unconverted plan)."""
     margin = _finite(margin_s)
     max_content = _finite(max_content_s)
     rate = _finite(sample_rate)
@@ -292,6 +296,8 @@ def build_refine_windows(asset, margin_s=25.0, max_content_s=180.0,
     # are current-session presentation coordinates for traverse and
     # the /seek start). secs is recomputed from the converted span.
     anchors = _pres_anchors(pres_records)
+    if pres_records is not None and not anchors:
+        return []
     if anchors:
         for w in windows:
             pres = round(float(_content_to_pres(anchors, w["pres"])), 3)
@@ -533,6 +539,23 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     write_json(asset_out, out / f"{args.slug}.asset.json")
     if args.refine_windows_out:
+        # Fail closed: a refine plan without pres_t anchors would be
+        # content time labeled as presentation time (the exact
+        # wrong-scene bug conversion exists to prevent). Refuse to
+        # write it when the chosen plan actually has spans; an empty
+        # plan (nothing to refine) is legitimate.
+        if args.refine_include == "review":
+            plan_spans = asset_out.get("review") or []
+        elif args.refine_include == "confirmed":
+            plan_spans = asset_out.get("intervals") or []
+        else:
+            plan_spans = (asset_out.get("intervals") or []) \
+                + (asset_out.get("review") or [])
+        if plan_spans and not _pres_anchors(shifted):
+            print("error: no usable pres_t anchors in frames; "
+                  "refusing to write a content-time refine plan "
+                  "labeled as presentation time", file=sys.stderr)
+            return 2
         if args.refine_include == "review":
             plan_asset = {"intervals": [],
                           "review": asset_out.get("review") or []}

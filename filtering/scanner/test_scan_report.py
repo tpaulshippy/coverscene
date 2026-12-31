@@ -262,6 +262,23 @@ class BuildRefineWindowsTest(unittest.TestCase):
             margin_s=0.0, sample_rate=0.5)
         self.assertEqual(windows[0]["pres"], 1000.0)
 
+    def test_pres_records_without_anchors_fail_closed(self):
+        # pres_records supplied but none carry a usable pres_t: emitting
+        # the content-time plan labeled as presentation time is the
+        # wrong-scene bug, so the builder returns [] (fail-closed).
+        # (pres_records=None above keeps the legacy unconverted plan.)
+        asset = {"intervals": [{"start": 1000.0, "end": 1010.0}],
+                 "review": []}
+        for records in ([{"t": 0.0, "pres_t": None},
+                         {"t": 1000.0, "pres_t": None}],
+                        [{"t": 0.0}, {"t": 1000.0}],
+                        []):
+            self.assertEqual(
+                scan_report.build_refine_windows(
+                    asset, margin_s=0.0, sample_rate=0.5,
+                    pres_records=records),
+                [])
+
     def test_secs_ceils_wall_seconds(self):
         windows = scan_report.build_refine_windows(
             {"intervals": [{"start": 100.0, "end": 101.0}], "review": []},
