@@ -305,6 +305,10 @@ def build_refine_windows(asset, margin_s=25.0, max_content_s=180.0,
             w["pres"] = pres
             w["start"] = pres
             w["end"] = end
+            # Stamp the coordinate contract refine_window.py enforces:
+            # only converted (presentation-coordinate) windows may be
+            # refined; unconverted content-time plans are refused there.
+            w["coords"] = "presentation"
             if end > pres:
                 w["secs"] = int(math.ceil((end - pres) / rate))
     return windows

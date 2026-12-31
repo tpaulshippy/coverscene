@@ -249,6 +249,9 @@ class BuildRefineWindowsTest(unittest.TestCase):
         self.assertEqual(windows[0]["start"], 1060.0)
         self.assertAlmostEqual(windows[0]["end"], 1070.0)
         self.assertEqual(windows[0]["secs"], 20)
+        # Converted windows carry the coordinate stamp refine_window
+        # enforces before traverse/seek.
+        self.assertEqual(windows[0]["coords"], "presentation")
         # Beyond the last anchor the nearest offset carries.
         windows = scan_report.build_refine_windows(
             {"intervals": [{"start": 2100.0, "end": 2110.0}],

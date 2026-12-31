@@ -227,8 +227,9 @@ class LoadWindowsFileTest(unittest.TestCase):
             path = Path(td) / "windows.json"
             path.write_text(json.dumps([
                 {"name": "w00", "pres": 1000.0, "secs": 90,
-                 "start": 1000.0, "end": 1045.0},
-                {"name": "w01", "pres": 2000, "secs": 120},
+                 "start": 1000.0, "end": 1045.0, "coords": "presentation"},
+                {"name": "w01", "pres": 2000, "secs": 120,
+                 "coords": "presentation"},
             ]), encoding="utf-8")
             self.assertEqual(
                 refine_window.load_windows_file(path),
@@ -245,6 +246,9 @@ class LoadWindowsFileTest(unittest.TestCase):
             [{"name": "w00", "pres": 1.0, "secs": 90,
               "end": "soon"}],                                  # bad end
             ["w00:1:90"],                                      # not an object
+            [{"name": "w00", "pres": 1.0, "secs": 90}],          # unstamped coords
+            [{"name": "w00", "pres": 1.0, "secs": 90,
+              "coords": "content"}],                           # content-time plan
         ]
         with TemporaryDirectory() as td:
             for idx, payload in enumerate(bad_payloads):
@@ -252,6 +256,20 @@ class LoadWindowsFileTest(unittest.TestCase):
                 path.write_text(json.dumps(payload), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     refine_window.load_windows_file(path)
+
+    def test_allow_content_accepts_unstamped_entries(self):
+        import refine_window
+        with TemporaryDirectory() as td:
+            path = Path(td) / "windows.json"
+            path.write_text(json.dumps([
+                {"name": "w00", "pres": 1000.0, "secs": 90,
+                 "coords": "content"},
+            ]), encoding="utf-8")
+            self.assertEqual(
+                refine_window.load_windows_file(path, allow_content=True),
+                [("w00", 1000.0, 90, None)])
+            with self.assertRaises(ValueError):
+                refine_window.load_windows_file(path)
 
 
 class WindowEndPresTest(unittest.TestCase):

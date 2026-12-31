@@ -63,7 +63,13 @@ Usage:
 Automatic refinement (scan_title.sh, Disney): --windows-file takes a
 scan_report.py --refine-windows-out plan and --seek-start seeks before
 the first window and verifies the presentation clock is still before
-it (aborts rather than sampling the wrong content).
+it (aborts rather than sampling the wrong content). Plan entries must
+be presentation coordinates: scan_report stamps converted windows
+"coords": "presentation" (converting content time via pres_t anchors
+at generation), and load_windows_file refuses unmarked/content-time
+plans (--allow-content-windows overrides for legacy manual plans) --
+treating a content-time plan as presentation time would move every
+traverse//seek target by the ad/chunk offset to a different scene.
 
 Windows are processed in presentation order in ONE session. Outputs:
 runs/<slug>-refine-<name>.frames.jsonl (skipped if already present).
@@ -93,14 +99,23 @@ def log(*a):
     print(f"[{time.strftime('%H:%M:%S')}]", *a, flush=True)
 
 
-def load_windows_file(path) -> list:
+def load_windows_file(path, allow_content=False) -> list:
     """Load a refine-windows JSON plan (scan_report.py
     --refine-windows-out) as [(name, pres, secs, end_or_None), ...] in
     file order. Entries are {"name", "pres", "secs"} dicts, optionally
     carrying an explicit presentation "end" (the plan's span end --
     used as the sampling stop when present, since "secs" is sized at
     the plan's sample rate); types validated loosely like --window
-    parsing (name str, pres/end finite floats, secs int)."""
+    parsing (name str, pres/end finite floats, secs int).
+
+    Coordinate contract: every entry must be stamped
+    "coords": "presentation" (scan_report stamps converted windows;
+    conversion from content time happens there via pres_t anchors, at
+    generation time in the same session --attach reuses). Unmarked or
+    "content" entries are refused unless allow_content (--allow-
+    content-windows): traverse and /seek operate in presentation
+    coordinates, so a content-time plan would target wrong scenes by
+    the ad/chunk offset."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, list):
@@ -109,6 +124,14 @@ def load_windows_file(path) -> list:
     for idx, entry in enumerate(data):
         if not isinstance(entry, dict):
             raise ValueError(f"windows file {path}: entry {idx} not an object")
+        coords = entry.get("coords")
+        if coords != "presentation" and not allow_content:
+            raise ValueError(
+                f"windows file {path}: entry {idx} coords={coords!r}, "
+                "expected 'presentation' (content-time plans would "
+                "refine the wrong scenes; regenerate via scan_report.py "
+                "--refine-windows-out, or pass --allow-content-windows "
+                "for a legacy manual plan)")
         name = entry.get("name")
         if not isinstance(name, str) or not name:
             raise ValueError(f"windows file {path}: entry {idx} bad name")
@@ -419,7 +442,9 @@ async def run(args):
         name, pres, secs = w.split(":")
         windows.append((name, float(pres), int(secs), None))
     if getattr(args, "windows_file", None):
-        windows.extend(load_windows_file(args.windows_file))
+        windows.extend(load_windows_file(
+            args.windows_file,
+            allow_content=getattr(args, "allow_content_windows", False)))
     windows.sort(key=lambda x: x[1])
 
     if not args.attach:
@@ -650,7 +675,13 @@ def main():
                     metavar="PATH",
                     help="JSON refine-window plan (scan_report.py "
                          "--refine-windows-out); entries append to "
-                         "--window windows")
+                         "--window windows; entries must be stamped "
+                         "coords=presentation (see --allow-content-windows)")
+    ap.add_argument("--allow-content-windows", action="store_true",
+                    help="accept windows-file entries not stamped "
+                         "coords=presentation (legacy content-time plans); "
+                         "traverse//seek will then treat content times as "
+                         "presentation times and may refine wrong scenes")
     ap.add_argument("--seek-start", type=float, default=None, metavar="PRES",
                     help="seek to this presentation time before traversing "
                          "and verify pres is still before the first "
