@@ -32,6 +32,16 @@
       "url": "https://www.disneyplus.com/play/d4875a4b-b073-409d-a490-7b5afa0ad467"
     },
     {
+      "service": "disneyplus",
+      "asset_id": "efc8250c-aeed-4ab7-a492-07064c826bc1",
+      "title": "Die Hard",
+      "season": null,
+      "episode": null,
+      "year": 1988,
+      "cuts": 4,
+      "url": "https://www.disneyplus.com/play/efc8250c-aeed-4ab7-a492-07064c826bc1"
+    },
+    {
       "service": "peacock",
       "asset_id": "602fd345-3ad6-33fd-a70d-a0e059b8d38a",
       "title": "Oppenheimer",

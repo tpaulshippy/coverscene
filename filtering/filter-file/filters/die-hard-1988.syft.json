@@ -1,0 +1,49 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "Die Hard",
+  "segments": [
+    {
+      "start": 1404.93,
+      "end": 1424.34,
+      "category": "sex",
+      "level": 3,
+      "action": "skip",
+      "note": "",
+      "source": "videoskip"
+    },
+    {
+      "start": 2536.57,
+      "end": 2555.07,
+      "category": "sex",
+      "level": 2,
+      "action": "skip",
+      "note": "",
+      "source": "videoskip"
+    },
+    {
+      "start": 2879.91,
+      "end": 2886.68,
+      "category": "sex",
+      "level": 2,
+      "action": "skip",
+      "note": "",
+      "source": "videoskip"
+    },
+    {
+      "start": 7089.73,
+      "end": 7096.41,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "",
+      "source": "videoskip"
+    }
+  ],
+  "offsets": {},
+  "anchors": [],
+  "year": 1988,
+  "identifiers": {
+    "disneyplus": "efc8250c-aeed-4ab7-a492-07064c826bc1"
+  }
+}

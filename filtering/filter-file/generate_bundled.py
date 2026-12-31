@@ -105,6 +105,16 @@ ASSET_COMMENTS = {
         ],
         "before_segment": {},
     },
+    "efc8250c-aeed-4ab7-a492-07064c826bc1": {  # Die Hard, canonical: filters/die-hard-1988.syft.json
+        "pre": [
+            "Die Hard (1988) (Disney+, imported VideoSkip .skp applied to this",
+            "playback asset; profanity segment's action set to mute in the",
+            "creator panel). Source: filtering/filter-file/filters/die-hard-1988.syft.json.",
+            "Content-time seconds as supplied by the .skp (no offsets in file);",
+            "content.js adds +/-1.0s PAD.",
+        ],
+        "before_segment": {},
+    },
 }
 
 HEADER = [

@@ -49,6 +49,17 @@ globalThis.BLOODCLONE_INTERVALS = {
   "d4875a4b-b073-409d-a490-7b5afa0ad467": [
     { "start": 1137.81, "end": 1151.55, "action": "blank", "tags": ["kissing"] }
   ],
+  // Die Hard (1988) (Disney+, imported VideoSkip .skp applied to this
+  // playback asset; profanity segment's action set to mute in the
+  // creator panel). Source: filtering/filter-file/filters/die-hard-1988.syft.json.
+  // Content-time seconds as supplied by the .skp (no offsets in file);
+  // content.js adds +/-1.0s PAD.
+  "efc8250c-aeed-4ab7-a492-07064c826bc1": [
+    { "start": 1404.93, "end": 1424.34, "action": "skip" },
+    { "start": 2536.57, "end": 2555.07, "action": "skip" },
+    { "start": 2879.91, "end": 2886.68, "action": "skip" },
+    { "start": 7089.73, "end": 7096.41, "action": "mute" }
+  ],
   // Oppenheimer (2023) (BluRay) (asset id from the Peacock URL).
   // Supplied as sequential parts; even-numbered parts are the nudity
   // segments to black out. Cumulative content-time derived from part
