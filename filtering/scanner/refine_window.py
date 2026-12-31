@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Refine one or more hit windows on Disney+ by play-through sampling.
 
-Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
+Proven path (a Disney+ series episode, 2026-12-29; see SCAN-TITLE.md
+"Disney+ refinement"):
 
 * One continuous playback session. Traverse at --traverse-rate (default 2x;
   TRANSIT ONLY, not scanning -- re-applied per poll because Disney resets
@@ -51,12 +52,13 @@ Proven path (Rivals S1E1, 2026-12-29; see SCAN-TITLE.md "Disney+ refinement"):
   to align refine records: pres(t) ~= pres_first + (t - t_first) in-chunk.
 
 Usage:
-  refine_window.py --slug rivals-s1e1 --asset-uuid <uuid> \
+  refine_window.py --slug <slug> --asset-uuid <uuid> \
     --browse-url 'https://www.disneyplus.com/browse/entity-<uuid>' \
-    --episode-needle 'Declan joins' \
-    --window tennis:1300:250 --window bed:3050:380
-  refine_window.py --slug rivals-s1e1 --asset-uuid <uuid> --attach \
-    --window bed:3050:380
+    --episode-needle '<episode-row synopsis text>' \
+    --window <name>:<pres-start>:<secs> \
+    --window <name2>:<pres-start>:<secs>
+  refine_window.py --slug <slug> --asset-uuid <uuid> --attach \
+    --window <name>:<pres-start>:<secs>
 
 Automatic refinement (scan_title.sh, Disney): --windows-file takes a
 scan_report.py --refine-windows-out plan and --seek-start seeks before

@@ -629,14 +629,14 @@ class ControlPerfTestBase(unittest.TestCase):
         orig_load = cs._load_library
         cs._load_library = lambda: {"schema": 1, "entries": [
             {"service": "disneyplus", "asset_id": EP2_UUID,
-             "title": "Rivals", "season": 1, "episode": 2,
+             "title": "Some Show", "season": 1, "episode": 2,
              "year": 2022, "cuts": 0,
              "url": f"https://www.disneyplus.com/play/{EP2_UUID}"},
             {"service": "peacock", "asset_id": PEACOCK_UUID,
              "title": "Oppenheimer", "season": None, "episode": None,
              "year": 2023, "cuts": 3, "url": PEACOCK_URL},
             {"service": "disneyplus", "asset_id": EP1_UUID,
-             "title": "Rivals", "season": 1, "episode": 1,
+             "title": "Some Show", "season": 1, "episode": 1,
              "year": 2022, "cuts": 1, "url": EP1},
         ]}
         try:
@@ -647,7 +647,7 @@ class ControlPerfTestBase(unittest.TestCase):
         self.assertTrue(r["body"]["ok"])
         entries = r["body"]["entries"]
         self.assertEqual([e["title"] for e in entries],
-                         ["Oppenheimer", "Rivals", "Rivals"])
+                         ["Oppenheimer", "Some Show", "Some Show"])
         self.assertEqual([e["episode"] for e in entries], [None, 1, 2])
         self.assertEqual([e["status"] for e in entries],
                          ["filtered", "filtered", "checked"])
@@ -685,7 +685,7 @@ class ControlPerfTestBase(unittest.TestCase):
 
         cs._goto_url_and_apply = fake_goto
         cs._load_library = lambda: {"schema": 1, "entries": [
-            {"asset_id": EP1_UUID, "title": "Rivals", "url": EP1},
+            {"asset_id": EP1_UUID, "title": "Some Show", "url": EP1},
             {"asset_id": PEACOCK_UUID, "title": "Oppenheimer",
              "url": PEACOCK_URL},
         ]}

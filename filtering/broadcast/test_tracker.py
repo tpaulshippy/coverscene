@@ -582,8 +582,8 @@ class TestJustWatchHelpers(unittest.TestCase):
             cs._clean_show_title("Agents of S.H.I.E.L.D. | Disney+"),
             "Agents of S.H.I.E.L.D.")
         self.assertEqual(
-            cs._clean_show_title("Watch Rivals - Disney+"),
-            "Rivals")
+            cs._clean_show_title("Watch Example - Disney+"),
+            "Example")
         self.assertEqual(cs._clean_show_title("Some Show - Peacock"),
                          "Some Show")
         self.assertEqual(cs._clean_show_title("watch the bear | Hulu"),
@@ -660,7 +660,7 @@ class TestJustWatchHelpers(unittest.TestCase):
                      "package": {"packageId": 8, "shortName": "nfx"}}]),
                 # Hulu-on-Disney+ bundle: dnp offer is the series entity
                 # (no play UUID) but the Hulu watch UUID is the guest's
-                # disneyplus.com/play/ UUID (Rivals shape, verified
+                # disneyplus.com/play/ UUID (bundle shape, verified
                 # live against JW).
                 ep("Ep5 HuluBundle", 1, 5, 45,
                    [offer(deeplinkURL="https://www.disneyplus.com/browse/"
@@ -873,7 +873,7 @@ class TestLibrary(unittest.TestCase):
 
     def test_load_library_tmp_path_missing_and_corrupt(self):
         entries = [{"service": "disneyplus", "asset_id": EP1_UUID,
-                    "title": "Rivals", "season": 1, "episode": 1,
+                    "title": "Some Show", "season": 1, "episode": 1,
                     "cuts": 1, "url": EP1}]
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "library.json"
@@ -944,7 +944,7 @@ class TestLibrary(unittest.TestCase):
         ids = {e["asset_id"] for e in data["entries"]}
         self.assertEqual(ids, {
             "602fd345-3ad6-33fd-a70d-a0e059b8d38a",
-            "c2548fd7-95c1-47bd-8cda-b4fe1bfa3803",
+            "97e1a3fe-f313-44c7-978c-23537db1bab9",
         })
         for uuid in ids:
             self.assertTrue(cs._is_playable_asset(uuid))

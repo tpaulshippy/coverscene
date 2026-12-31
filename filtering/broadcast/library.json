@@ -13,16 +13,6 @@
     },
     {
       "service": "disneyplus",
-      "asset_id": "c2548fd7-95c1-47bd-8cda-b4fe1bfa3803",
-      "title": "Rivals",
-      "season": 1,
-      "episode": 1,
-      "year": 2024,
-      "cuts": 2,
-      "url": "https://www.disneyplus.com/play/c2548fd7-95c1-47bd-8cda-b4fe1bfa3803"
-    },
-    {
-      "service": "disneyplus",
       "asset_id": "97e1a3fe-f313-44c7-978c-23537db1bab9",
       "title": "24",
       "season": null,

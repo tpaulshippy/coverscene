@@ -1145,7 +1145,7 @@ def _offer_play_uuid(offer):
     """Play UUID from one JW offer, if it is a Disney+ (dnp) offer with a
     /play/ UUID, or a Hulu (hlu) offer with a /watch/ UUID.
 
-    Hulu-on-Disney+ bundle titles (e.g. Rivals) list their Disney+
+    Hulu-on-Disney+ bundle titles list their Disney+
     offer as the *series entity* URL for every episode (no per-episode
     play UUID), but the Hulu offer's /watch/<uuid> is exactly the UUID
     the guest plays at disneyplus.com/play/<same uuid> (verified live).
@@ -1291,8 +1291,9 @@ def _jw_fetch_catalogue(cleaned_title):
 
     # Disney+-package search first (disambiguates same-name shows);
     # fall back to an unfiltered search for Hulu-on-Disney-bundle-only
-    # titles (e.g. Rivals: no dnp package on JW US, but its Hulu episode
-    # UUIDs are the guest's disneyplus.com/play/ UUIDs — verified live).
+    # titles (no dnp package on JW US for some such shows, but their
+    # Hulu episode UUIDs are the guest's disneyplus.com/play/ UUIDs —
+    # verified live).
     node_id = _jw_pick_show(_search(["dnp"]), title)
     if not node_id:
         node_id = _jw_pick_show(_search(None), title)

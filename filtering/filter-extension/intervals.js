@@ -78,12 +78,4 @@ globalThis.BLOODCLONE_INTERVALS = {
     { "start": 1652.0, "end": 1680.0 },
     { "start": 2054.0, "end": 2078.0 }
   ],
-  // Rivals S1E1 (Disney+, scanner cuts; spot-checks noted in source file
-  // as pending at promotion time). Source:
-  // filtering/scanner/runs/rivals-s1e1.syft.json; registry entry in
-  // filtering/broadcast/library.json. Content-time seconds.
-  "c2548fd7-95c1-47bd-8cda-b4fe1bfa3803": [
-    { "start": 1349.0, "end": 1389.0 },
-    { "start": 3030.0, "end": 3084.0 }
-  ],
 };
