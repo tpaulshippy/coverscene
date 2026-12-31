@@ -17,6 +17,7 @@ filtering/windows-vm/update_intervals.py:library_entry -- keep them in sync.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -168,6 +169,39 @@ def _library_url(service, asset_id):
     return None
 
 
+def _validate_canonical_segments(path, raw):
+    """Abort if normalization would drop any canonical segment.
+
+    normalize_filter silently skips segments that are not objects or
+    have missing/non-numeric/non-finite times, end <= start, or a
+    negative start; in the canonical source of truth that must fail the
+    build (with filename + segment index) instead of shipping a filter
+    with silently missing coverage.
+    """
+    segments = raw.get("segments") if isinstance(raw, dict) else None
+    if not isinstance(segments, list):
+        raise SystemExit(f"error: {path.name}: no segments array")
+    for idx, seg in enumerate(segments):
+        where = f"{path.name}: segment {idx}"
+        if not isinstance(seg, dict):
+            raise SystemExit(f"error: {where}: not an object")
+        try:
+            start_raw, end_raw = seg.get("start"), seg.get("end")
+            if isinstance(start_raw, bool) or isinstance(end_raw, bool):
+                raise TypeError("boolean start/end")
+            start, end = float(start_raw), float(end_raw)
+        except (TypeError, ValueError):
+            raise SystemExit(
+                f"error: {where}: invalid start/end "
+                f"({seg.get('start')!r}..{seg.get('end')!r})")
+        if not (math.isfinite(start) and math.isfinite(end)):
+            raise SystemExit(f"error: {where}: non-finite start/end")
+        if start < 0 or end <= start:
+            raise SystemExit(
+                f"error: {where}: invalid range {start}..{end} "
+                f"(need 0 <= start < end)")
+
+
 def _load_canonical():
     """[(stem, filter_dict, service, asset_id), ...] sorted by filename."""
     files = sorted(FILTERS_DIR.glob("*.syft.json"), key=lambda p: p.name)
@@ -176,7 +210,18 @@ def _load_canonical():
     loaded = []
     seen = {}
     for path in files:
-        flt = parse_filter_text(path.read_text(encoding="utf-8"), path.name)
+        text = path.read_text(encoding="utf-8")
+        try:
+            raw = json.loads(text)
+        except ValueError as exc:
+            raise SystemExit(f"error: {path.name}: invalid JSON: {exc}")
+        _validate_canonical_segments(path, raw)
+        flt = parse_filter_text(text, path.name)
+        if len(flt.get("segments") or []) != len(raw.get("segments") or []):
+            raise SystemExit(
+                f"error: {path.name}: normalization dropped segment(s) "
+                f"({len(raw.get('segments') or [])} raw -> "
+                f"{len(flt.get('segments') or [])} kept)")
         identifiers = flt.get("identifiers") or {}
         if len(identifiers) != 1:
             raise SystemExit(

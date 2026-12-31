@@ -89,17 +89,25 @@ test('exports SCANNER_TAGS in canonical order, ACTIONS, and full SCANNER_CATEGOR
   ]);
   assert.deepStrictEqual(FF.ACTIONS, ['skip', 'mute', 'blank', 'blur', 'fast']);
   assert.strictEqual(Object.keys(FF.SCANNER_CATEGORY_MAP).length, 17);
-  const spots = {
+  assert.deepStrictEqual(FF.SCANNER_CATEGORY_MAP, {
+    nudity: 'sex',
+    sexual_activity: 'sex',
     kissing: 'sex',
     immodesty: 'sex',
+    sex: 'sex',
+    violence: 'violence',
+    gore: 'violence',
     substance_use: 'substance',
     medical_body_process: 'other',
     vulgar_gesture: 'other',
     frightening_disturbing: 'intense',
-  };
-  for (const [tag, cat] of Object.entries(spots)) {
-    assert.strictEqual(FF.SCANNER_CATEGORY_MAP[tag], cat, `SCANNER_CATEGORY_MAP.${tag}`);
-  }
+    language: 'language',
+    profanity: 'language',
+    substance: 'substance',
+    drugs: 'substance',
+    intense: 'intense',
+    other: 'other',
+  });
 });
 
 test('normalizeFilter preserves string tags, drops junk/non-list tags, maps scanner categories', () => {
@@ -143,6 +151,87 @@ test('serializeFilter skp/mcf append tags suffix; no tags means no suffix', () =
   };
   assert.ok(!FF.serializeFilter(untagged, 'skp').includes('tags:'));
   assert.ok(!FF.serializeFilter(untagged, 'mcf').includes('tags:'));
+});
+
+test('serializeSkp/parseSkp round-trip every action (table-driven)', () => {
+  const expectedLabel = {
+    skip: 'sex 2', mute: 'sex audio 2', blank: 'sex video 2',
+    blur: 'sex blur 2', fast: 'sex fast 2',
+  };
+  for (const action of FF.ACTIONS) {
+    const flt = FF.normalizeFilter({
+      title: 'Example',
+      segments: [{ start: 61.5, end: 64, category: 'sex', level: 2, action, note: 'hit' }],
+    });
+    const text = FF.serializeSkp(flt);
+    assert.ok(text.includes(expectedLabel[action] + ' (hit)'), `${action}: ${text}`);
+    const back = FF.parseSkp(text, 'Example.skp');
+    assert.deepStrictEqual(triples(back), triples(flt), action);
+    assert.strictEqual(back.segments[0].action, action, action);
+  }
+  // The CMN word for substance must survive SKP too (categorize() alone
+  // cannot map the bare word "substance").
+  const sub = FF.normalizeFilter({
+    title: 'Example',
+    segments: [{ start: 1, end: 2, category: 'substance', level: 2, action: 'mute', note: '' }],
+  });
+  const subBack = FF.parseSkp(FF.serializeSkp(sub), 'Example.skp');
+  assert.deepStrictEqual(triples(subBack), triples(sub));
+  assert.strictEqual(subBack.segments[0].action, 'mute');
+});
+
+test('MCF round-trip preserves identifiers and every action', () => {
+  const flt = FF.normalizeFilter({
+    title: 'Example',
+    identifiers: { disneyplus: '11111111-2222-3333-4444-555555555555' },
+    segments: [
+      { start: 1, end: 2, category: 'sex', level: 3, action: 'skip', note: '' },
+      { start: 3, end: 4, category: 'language', level: 3, action: 'mute', note: 'profanity' },
+      { start: 5, end: 6, category: 'sex', level: 2, action: 'blank', note: 'hit' },
+      { start: 7, end: 8, category: 'substance', level: 2, action: 'blur', note: '' },
+      { start: 9, end: 10, category: 'violence', level: 1, action: 'fast', note: '' },
+    ],
+  });
+  const text = FF.serializeFilter(flt, 'mcf');
+  assert.ok(text.includes('NOTE DISNEYPLUS 11111111-2222-3333-4444-555555555555'), text);
+  const back = FF.parseMcf(text);
+  assert.deepStrictEqual(back.identifiers, flt.identifiers);
+  assert.deepStrictEqual(back.segments.map((s) => s.action), flt.segments.map((s) => s.action));
+  assertTriplesClose(triples(back), triples(flt), 'mcf actions round-trip');
+  assert.deepStrictEqual(Object.keys(FF.intervalsByAsset(back)), ['11111111-2222-3333-4444-555555555555']);
+});
+
+test('parseMcf: service NOTE identifiers, language audio mute, underscore scanner categories', () => {
+  const text = [
+    'WEBVTT MovieContentFilter 1.1.0', 'NOTE', 'TITLE Example', 'YEAR 2000', 'TYPE movie',
+    'NOTE DISNEYPLUS efc8250c-aeed-4ab7-a492-07064c826bc1', '',
+    '0:00:01.00 --> 0:00:02.00', 'language audio 3', '',
+    '0:00:03.00 --> 0:00:04.00', 'substance_use=high', '',
+    '0:00:05.00 --> 0:00:06.00', 'medical_body_process=high', '',
+    '0:00:07.00 --> 0:00:08.00', 'vulgar_gesture=medium', '',
+  ].join('\n');
+  const flt = FF.parseMcf(text);
+  assert.deepStrictEqual(flt.identifiers,
+    { disneyplus: 'efc8250c-aeed-4ab7-a492-07064c826bc1' });
+  assert.deepStrictEqual(flt.segments.map((s) => [s.category, s.level, s.action]), [
+    ['language', 3, 'mute'],
+    ['substance', 3, 'blank'],
+    ['other', 3, 'blank'],
+    ['other', 2, 'blank'],
+  ]);
+});
+
+test('every example .mcf carries the JSON identifiers and actions', () => {
+  const jsons = fs.readdirSync(EXAMPLES).filter((f) => f.endsWith('.syft.json'));
+  assert.ok(jsons.length >= 1, 'examples missing; run filtering/filter-file/generate_bundled.py');
+  for (const jf of jsons) {
+    const base = jf.replace(/\.syft\.json$/, '');
+    const fromJson = FF.parseFilterText(fs.readFileSync(path.join(EXAMPLES, jf), 'utf8'), jf);
+    const back = FF.parseFilterText(fs.readFileSync(path.join(EXAMPLES, `${base}.mcf`), 'utf8'), `${base}.mcf`);
+    assert.deepStrictEqual(back.identifiers || {}, fromJson.identifiers || {}, `${base}.mcf identifiers`);
+    assert.deepStrictEqual(back.segments.map((s) => s.action),
+      fromJson.segments.map((s) => s.action), `${base}.mcf actions`);
+  }
 });
 
 test('intervalsByAsset includes action only when valid, legacy shape otherwise', () => {

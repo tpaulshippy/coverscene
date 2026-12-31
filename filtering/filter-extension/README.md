@@ -1,4 +1,4 @@
-# Syft Watching Filter (product 1)
+# CoverScene (product 1)
 
 Chrome MV3 extension that filters streaming video per segment
 `action` (blank/blur the picture, mute audio only, skip the
@@ -74,14 +74,16 @@ marking; closing the panel resumes filtering immediately.
 
 - **Scan aids:** Play/Pause toggle and ±1s / ±5s step buttons.
 - **Marking:** `Mark start` / `Mark end` buttons, or `[` / `]` while
-  scanning (`,``/`.`` step ∓1s; keys are inactive while typing in a
+  scanning (`,`/`.` step ∓1s; keys are inactive while typing in a
   field). Marks capture the **mapped content time** — the same
   clock intervals are tested against, ad pods already accounted
   for — never raw `video.currentTime`, so chunked Disney+ playback
   and ad breaks can't skew the stamps.
 - **Editing:** the panel loads the segments currently in effect for
   the asset (full segments from a matching imported filter, else the
-  bundled/storage intervals seeded as `sex`/2/`blank`), each with
+  bundled/storage intervals seeded from those intervals themselves —
+  `action`/`tags` preserved, with `sex`/2/`blank` only as defaults
+  where an interval carries none), each with
   editable start/end (`h:mm:ss.cc`), category, level, action, and
   note, plus Jump-to-start and Delete (with Undo). The category
   picker uses the **scanner taxonomy** (`nudity`, `sexual_activity`,
@@ -106,9 +108,13 @@ marking; closing the panel resumes filtering immediately.
 Notes: playback honors the per-segment `action` picked here (see
 "Filter files" above), and the same field round-trips on export
 for other players.
-Jump seeks to `start + mapper offset` in player time and is
-best-effort on chunked players (Disney+), where slider seeding
-corrects the landing position.
+Jump seeks to `start + mapper offset` in player time, clamped
+against the full presentation duration (never the chunk-local
+`videoEl.duration`); on chunked players (Disney+) a target outside
+the current chunk instead seeks via the Timeline slider's
+presentation position (best-effort — some slider builds may ignore
+synthetic pointer events), with slider seeding correcting the
+landing position.
 
 ## Test mode (verify the mechanism anywhere)
 
@@ -168,19 +174,22 @@ per-player calibration as players change.
   ended restores everything.
 - **Creator mode is the one deliberate exception:** while the panel
   is open, real filtering effects are suspended so the maker can
-  see the scene being marked — but a segment matching the playhead
-  still shows a translucent **gray indicator overlay** labeled
-  with its would-be action and time range (e.g. `SKIP · 0:23:25 →
-  0:23:44`), and the corresponding editor row is highlighted.
-  Close the panel to preview the real effect.
+  see the scene being marked — but a segment in the **current
+  editor model** (unsaved edits and newly marked segments included)
+  matching the playhead still shows a translucent **gray indicator
+  overlay** labeled with its would-be action and time range
+  (e.g. `SKIP · 0:23:25 → 0:23:44`), and the corresponding editor
+  row is highlighted. Close the panel to preview the real effect.
 - Text tracks are hidden during any active action and restored
   after. Disney+ renders captions as DOM (Hive subtitle renderer
   inside the player UI's shadow DOM, `textTracks` empty): the
   extension pierces the shadow roots, sets the wrapper/cue boxes
-  to `display:none` while an action is active, and restores them
-  after — verified live on Disney+ (2026-12-31). Other players'
-  DOM caption structures may differ and fall back to the bounded
-  whole-document search.
+  to `display:none` while an action is active (reasserted every
+  maintenance pass), and restores them after — verified live on
+  Disney+ (2026-12-31). The finder is targeted (Disney player
+  shadow roots + Hive-class queries, with negative searches backed
+  off); other players' captions are handled by the text-track path
+  above.
 
 ## Known limitations
 

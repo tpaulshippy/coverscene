@@ -42,6 +42,11 @@
   var SKP_ACTION_WORD = { skip: '', mute: ' audio', blank: ' video', blur: ' blur', fast: ' fast' };
   var MCF_LEVEL_WORD = { 1: 'low', 2: 'medium', 3: 'high' };
   var MCF_LEVEL_FROM_WORD = { low: 1, medium: 2, high: 3 };
+  // Service NOTE lines in .mcf headers carry identifiers (the serializer
+  // emits "NOTE <SERVICE> <uuid>"); a NOTE line counts as an identifier
+  // when its service is known or its value is a playback UUID.
+  var MCF_IDENTIFIER_SERVICES = { peacock: true, disneyplus: true, hulu: true };
+  var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   var ARROW_RE = /^\s*((?:\d+:)?\d{1,2}:\d{2}(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*-+>\s*((?:\d+:)?\d{1,2}:\d{2}(?:[.,]\d+)?|\d+(?:[.,]\d+)?)/;
 
@@ -69,6 +74,15 @@
     if (/fri|sca|int|horror|jump/.test(l)) return 'intense';
     if (/oth|bor/.test(l)) return 'other';
     return null;
+  }
+
+  // Category for a label whose first token is the category word: exact
+  // scanner-map hit wins (underscore names like substance_use), then the
+  // free-text categorize over the whole label / the token. Covers the
+  // bare CMN word "substance", which categorize() alone cannot map.
+  function categoryFromLabel(core) {
+    var first = String(core || '').trim().split(/\s+/)[0] || '';
+    return SCANNER_CATEGORY_MAP[first.toLowerCase()] || categorize(core) || categorize(first);
   }
 
   function actionFromLabel(label) {
@@ -189,7 +203,7 @@
       var label = labelLines.join(' ').trim();
       if (!label || label.indexOf('//') >= 0) continue;
       var core = label.replace(/\(.*?\)/g, '').replace(/\[.*?\]/g, '');
-      var cat = categorize(core);
+      var cat = categoryFromLabel(core);
       if (!cat) continue;
       var lvl = /\d/.exec(core);
       var noteM = /\((.*)\)/.exec(label);
@@ -233,15 +247,15 @@
   // ---- .mcf (MovieContentFilter) -------------------------------------------
   function parseMcfPayload(payload, m) {
     var cat, level, note, action;
-    var kv = /^([A-Za-z]+)\s*=\s*([A-Za-z0-9]+)\s*(.*)$/.exec(payload);
+    var kv = /^([A-Za-z_]+)\s*=\s*([A-Za-z0-9]+)\s*(.*)$/.exec(payload);
     if (kv) {
-      cat = categorize(kv[1]) || SCANNER_CATEGORY_MAP[kv[1].toLowerCase()] || 'other';
+      cat = SCANNER_CATEGORY_MAP[kv[1].toLowerCase()] || categorize(kv[1]) || 'other';
       level = MCF_LEVEL_FROM_WORD[kv[2].toLowerCase()] || 2;
       note = kv[3].trim();
       action = 'blank';
     } else {
       var core = payload.replace(/\(.*?\)/g, '');
-      cat = categorize(core);
+      cat = categoryFromLabel(core);
       if (!cat) return null;
       var lvl = /\d/.exec(core);
       level = lvl ? clampLevel(lvl[0]) : 2;
@@ -257,7 +271,7 @@
 
   function parseMcf(text) {
     var lines = String(text).replace(/\r\n?/g, '\n').split('\n');
-    var meta = {}, segments = [], inNote = false;
+    var meta = {}, segments = [], identifiers = {}, inNote = false;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       if (/^\s*WEBVTT/i.test(line)) continue;
@@ -274,11 +288,17 @@
         continue;
       }
       if (inNote && line.trim()) {
+        var idm = /^NOTE\s+([A-Za-z][A-Za-z0-9_-]*)\s+(\S+)\s*$/i.exec(line.trim());
+        if (idm && (MCF_IDENTIFIER_SERVICES[idm[1].toLowerCase()] || UUID_RE.test(idm[2]))) {
+          identifiers[idm[1].toLowerCase()] = idm[2];
+          continue;
+        }
         var kv = /^([A-Za-z]+)\s+(.+)$/.exec(line.trim());
         if (kv) meta[kv[1].toUpperCase()] = kv[2].trim();
       }
     }
     var flt = { title: meta.TITLE || '', segments: segments };
+    if (Object.keys(identifiers).length) flt.identifiers = identifiers;
     if (/^\d+$/.test(meta.YEAR || '')) flt.year = parseInt(meta.YEAR, 10);
     return normalizeFilter(flt);
   }
@@ -295,10 +315,26 @@
     out.push('');
     flt.segments.forEach(function (s) {
       out.push(formatClock(s.start) + ' --> ' + formatClock(s.end));
-      var line = (s.category || 'other') + '=' + (MCF_LEVEL_WORD[s.level] || 'medium');
-      if (s.note) line += ' ' + String(s.note).replace(/[()]/g, '');
-      // Lossy interchange, as in .skp: tags appended to the note text.
-      line += tagsSuffix(s.tags);
+      var line;
+      if (!s.action || s.action === 'blank') {
+        line = (s.category || 'other') + '=' + (MCF_LEVEL_WORD[s.level] || 'medium');
+        if (s.note) line += ' ' + String(s.note).replace(/[()]/g, '');
+        // Lossy interchange, as in .skp: tags appended to the note text.
+        line += tagsSuffix(s.tags);
+      } else {
+        // Non-blank actions ride the action-bearing cue form the parser
+        // also accepts ("<category-word>[ action] <level> [(note)]",
+        // e.g. "profanity audio 3"): the category=level form would force
+        // every cue back to blank on import. Tags ride the note parens,
+        // as in .skp.
+        var noteText = String(s.note || '').replace(/[()]/g, '');
+        var suffix = tagsSuffix(s.tags);
+        if (suffix) noteText = noteText ? noteText + suffix : suffix.trim().slice(1, -1);
+        var actWord = (SKP_ACTION_WORD[s.action] || '').trim();
+        line = (SKP_CATEGORY_WORD[s.category] || s.category || 'other') +
+          (actWord ? ' ' + actWord : '') + ' ' + (s.level || 2) +
+          (noteText ? ' (' + noteText + ')' : '');
+      }
       out.push(line, '');
     });
     return out.join('\n');

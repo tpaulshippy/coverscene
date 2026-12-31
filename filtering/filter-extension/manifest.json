@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "CoverScene",
   "version": "0.5.0",
-  "description": "Filters streaming scenes on Peacock, Disney+ and Hulu with per-segment actions (blank, blur, mute, skip, fast-forward) from bundled or imported filter files. Includes a creator panel for marking your own segments.",
+  "description": "Filters Peacock, Disney+, and Hulu scenes with blank, blur, mute, skip, or fast-forward actions and a creator panel.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://www.peacocktv.com/*",

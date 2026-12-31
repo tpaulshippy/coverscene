@@ -141,10 +141,18 @@ sex=high nudity, BluRay part 2 extended for measured Peacock offset
 ```
 
 Cue payload `category=low|medium|high note` (parser also accepts
-`category level (note)` and scanner category names). Logger-style
-NOTE lines keep title/year and, as extra NOTE lines, our identifiers.
-As with `.skp`, segment `tags` are appended to the cue note as
-`(tags: a,b)` (lossy; `.syft.json` is lossless).
+`category level (note)` and scanner category names, including
+underscore names such as `substance_use=high`). `blank` segments use
+the `category=level` form; non-blank actions use the action-bearing
+form `category-word[ audio| blur| fast] level [(note)]` (e.g.
+`profanity audio 3` for a `mute` language segment, bare `sex 3` for
+`skip`), so actions survive an MCF round-trip instead of collapsing
+to `blank`. Logger-style NOTE lines keep title/year and, as extra
+NOTE lines (`NOTE PEACOCK <uuid>`), our identifiers — importers
+populate `identifiers` from those service NOTE lines, so an imported
+`.mcf` auto-applies to the matching playback asset. As with `.skp`,
+segment `tags` are appended to the cue note as `(tags: a,b)`
+(lossy; `.syft.json` is lossless).
 
 ## Who produces / consumes what
 
@@ -158,7 +166,7 @@ As with `.skp`, segment `tags` are appended to the cue note as
 ## Examples
 
 Canonical filters live in `filters/` — one committed `.syft.json` per
-asset (`24-s1e1`, `24-s1e2`, `24-s1e3`, `oppenheimer-2023`). They are
+asset (`24-s1e1`, `24-s1e2`, `24-s1e3`, `die-hard-1988`, `oppenheimer-2023`). They are
 the single source of truth: `generate_bundled.py` derives everything
 else from them — `examples/<stem>.{syft.json,.skp,.mcf}` triples
 (regression fixtures, tested against all three syntaxes),

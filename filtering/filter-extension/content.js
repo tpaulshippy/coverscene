@@ -64,6 +64,7 @@
   var savedTrackModes = null; // [{track, mode}] while we hide text tracks
   var ccHiddenEls = []; // [{el, priorDisplay}] DOM-caption elements we set display:none on
   var ccLastSearchMs = 0; // performance.now() of the last DOM-caption finder run (maintain throttle)
+  var ccLastSearchFound = false; // last finder run matched any caption el (negative-search backoff)
 
   // Creator mode (manual scan + mark panel, see creator section below).
   // creatorOpen also suspends filtering in tick() so the scene being
@@ -418,12 +419,14 @@
       parts.indexOf('hive-subtitle-renderer-cue-positioning-box') >= 0;
   }
 
-  // Shadow-piercing finder. Efficient seeding first: shadow roots of
-  // <disney-web-player-ui> hosts (BFS through nested shadow roots), plus
-  // the document light DOM. Only if that finds nothing, fall back to a
-  // bounded whole-document BFS. Root and element-scan counts are capped
-  // so a surprise player DOM cannot turn a frame into a full-page walk
-  // (findSlider's roots walk is the unbounded cousin of this).
+  // Shadow-piercing finder. Targeted seeding only: shadow roots of
+  // <disney-web-player-ui> hosts (BFS through nested shadow roots inside
+  // that player subtree, capped) plus a targeted Hive-class query of
+  // the document light DOM. There is deliberately no whole-document '*'
+  // scan: on players without Hive DOM captions (Peacock/Hulu, where the
+  // textTracks path above is primary) that scan found nothing every
+  // time, and maintainActionEffects now also backs negative searches
+  // off (see ccLastSearchFound) instead of repeating them at 2Hz.
   function findDomCaptionEls() {
     var matched = [];
     var seen = [];
@@ -462,8 +465,18 @@
         }
       } catch (e) { /* ignore */ }
       if (seedRoots.length) scanQueue(seedRoots, 50, 30000, true);
-      scanQueue([document], 1, 30000, false); // light DOM only (no expansion)
-      if (!matched.length) scanQueue([document], 200, 100000, true); // whole-document BFS fallback
+      // Light DOM: targeted class query only (no '*' materialization).
+      try {
+        var lightEls = document.querySelectorAll(
+          '.hive-subtitle-renderer-wrapper,.hive-subtitle-renderer-cue-positioning-box');
+        for (var li = 0; li < lightEls.length; li++) {
+          var lel = lightEls[li];
+          if (lel && ccHasCaptionClass(lel) && seen.indexOf(lel) < 0) {
+            seen.push(lel);
+            matched.push(lel);
+          }
+        }
+      } catch (e) { /* ignore */ }
     } catch (e) { /* finder is best-effort */ }
     return matched;
   }
@@ -472,6 +485,7 @@
     try {
       ccLastSearchMs = ccNowMs(); // every finder run re-arms the maintain throttle
       var els = findDomCaptionEls();
+      ccLastSearchFound = els.length > 0;
       for (var i = 0; i < els.length; i++) {
         var el = els[i];
         var already = false;
@@ -637,17 +651,22 @@
 
   // Matched segment at content time t (with PAD), or null. Prefers
   // CORE.activeSegmentAt (overlap precedence lives in core); the local
-  // fallback is first-match in list order.
-  function activeSegmentAt(t) {
+  // fallback is first-match in list order. `list` defaults to the saved
+  // playback intervals; the creator indicator passes creatorSegments so
+  // its preview reflects unsaved edits/new marks (what will be saved).
+  function activeSegmentAt(t, list) {
+    var pool = Array.isArray(list) ? list : intervals;
     if (CORE && typeof CORE.activeSegmentAt === 'function') {
       try {
-        var matched = CORE.activeSegmentAt(t, intervals, PAD);
+        var matched = CORE.activeSegmentAt(t, pool, PAD);
         return (matched && typeof matched === 'object') ? matched : null;
       } catch (e) { /* fall through to the local matcher */ }
     }
-    for (var i = 0; i < intervals.length; i++) {
-      var iv = intervals[i];
-      if (iv && t >= iv.start - PAD && t <= iv.end + PAD) return iv;
+    for (var i = 0; i < pool.length; i++) {
+      var iv = pool[i];
+      if (!iv || typeof iv.start !== 'number' || typeof iv.end !== 'number' ||
+          !isFinite(iv.start) || !isFinite(iv.end) || iv.end < iv.start) continue;
+      if (t >= iv.start - PAD && t <= iv.end + PAD) return iv;
     }
     return null;
   }
@@ -704,10 +723,11 @@
     } else if (action === 'mute') {
       hideOverlay();
       try {
-        if (!videoEl.muted) {
-          savedMuted = videoEl.muted; // false
-          videoEl.muted = true;
-        }
+        // Always save the prior boolean (even when already muted) so
+        // maintainActionEffects can reapply mute if the player unmutes
+        // itself mid-segment; teardown restores the saved value.
+        if (savedMuted === null) savedMuted = videoEl.muted;
+        videoEl.muted = true;
       } catch (e) { /* ignore */ }
     } else if (action === 'fast') {
       hideOverlay();
@@ -745,19 +765,31 @@
   function maintainActionEffects() {
     if (!videoEl || !currentAction) return;
     try { hideTextTracks(); } catch (e) { /* ignore */ }
-    // DOM captions: re-search only when nothing is cached+connected
-    // (player recreated its cue DOM mid-segment), throttled to 2Hz.
-    // Cached+connected targets are never re-searched per frame.
+    // DOM captions: reassert display:none on every cached+connected
+    // node each pass (the player may rewrite inline display mid-segment),
+    // and re-search only when nothing is cached+connected (player
+    // recreated its cue DOM mid-segment). Searches throttle to 2Hz, and
+    // negative searches (nothing found, nothing cached) back off to
+    // 5s so caption-less players don't re-scan repeatedly. Cached+
+    // connected targets are never re-searched per frame.
     try {
+      for (var ci = 0; ci < ccHiddenEls.length; ci++) {
+        try {
+          if (ccHiddenEls[ci].el && ccHiddenEls[ci].el.isConnected) {
+            ccHiddenEls[ci].el.style.display = 'none';
+          }
+        } catch (e) { /* ignore */ }
+      }
       var ccNeedsSearch = ccHiddenEls.length === 0;
       if (!ccNeedsSearch) {
         var anyConnected = false;
-        for (var ci = 0; ci < ccHiddenEls.length; ci++) {
-          if (ccHiddenEls[ci].el && ccHiddenEls[ci].el.isConnected) { anyConnected = true; break; }
+        for (var ci2 = 0; ci2 < ccHiddenEls.length; ci2++) {
+          if (ccHiddenEls[ci2].el && ccHiddenEls[ci2].el.isConnected) { anyConnected = true; break; }
         }
         ccNeedsSearch = !anyConnected;
       }
-      if (ccNeedsSearch && ccNowMs() - ccLastSearchMs >= 500) hideDomCaptions();
+      var ccMinSearchMs = (!ccHiddenEls.length && !ccLastSearchFound && ccLastSearchMs) ? 5000 : 500;
+      if (ccNeedsSearch && ccNowMs() - ccLastSearchMs >= ccMinSearchMs) hideDomCaptions();
     } catch (e) { /* ignore */ }
     try {
       if (currentAction === 'blank' || currentAction === 'skip') {
@@ -819,13 +851,13 @@
       var label = '';
       var unknown = typeof contentT !== 'number' || !isFinite(contentT);
       if (unknown) {
-        if (intervals.length > 0) {
+        if (creatorSegments.length > 0) {
           action = 'blank';
           key = 'blank|unknown';
           label = 'BLANK';
         }
       } else {
-        matched = activeSegmentAt(contentT);
+        matched = activeSegmentAt(contentT, creatorSegments);
         if (matched) {
           action = normalizedPlaybackAction(matched.action);
           key = action + '|' + matched.start + '|' + matched.end;
@@ -1175,6 +1207,52 @@
     } catch (e) { creatorSetStatus('Could not step playback.', 'error'); }
   }
 
+  // Best-effort presentation-timeline seek for chunked players (Disney+):
+  // clicking the Timeline slider at the target's fraction of the full
+  // presentation duration. Only used when the target lies outside the
+  // current chunk (where assigning chunk-local videoEl.currentTime is
+  // known-wrong); returns false when no usable slider exists so the
+  // caller falls back to a direct currentTime assign. Unverified live
+  // against every player build -- synthetic pointer events may be
+  // ignored by some slider implementations.
+  function creatorSeekPresentation(presentationT) {
+    try {
+      if (!sliderEl || !sliderEl.isConnected) sliderEl = findSlider();
+      if (!sliderEl || typeof sliderEl.dispatchEvent !== 'function') return false;
+      var max = parseFloat(sliderEl.getAttribute('aria-valuemax'));
+      if (!isFinite(max) || max <= 0) max = creatorPresentationDuration;
+      if (!isFinite(max) || max <= 0 || presentationT < 0 || presentationT > max) return false;
+      var rect = (typeof sliderEl.getBoundingClientRect === 'function')
+        ? sliderEl.getBoundingClientRect() : null;
+      if (!rect || !(rect.width > 0)) return false;
+      var ratio = Math.min(1, Math.max(0, presentationT / max));
+      var x = rect.left + ratio * rect.width;
+      var y = rect.top + rect.height / 2;
+      var down = null;
+      if (typeof PointerEvent === 'function') {
+        down = new PointerEvent('pointerdown', {
+          bubbles: true, clientX: x, clientY: y,
+          pointerId: 1, pointerType: 'mouse', isPrimary: true
+        });
+      } else if (typeof MouseEvent === 'function') {
+        down = new MouseEvent('pointerdown', { bubbles: true, clientX: x, clientY: y });
+      }
+      if (!down) return false;
+      sliderEl.dispatchEvent(down);
+      try {
+        var up = (typeof PointerEvent === 'function')
+          ? new PointerEvent('pointerup', {
+              bubbles: true, clientX: x, clientY: y,
+              pointerId: 1, pointerType: 'mouse', isPrimary: true
+            })
+          : new MouseEvent('pointerup', { bubbles: true, clientX: x, clientY: y });
+        sliderEl.dispatchEvent(up);
+      } catch (e) { /* pointerdown alone may already have sought */ }
+      return true;
+    } catch (e) { /* fall back to currentTime */ }
+    return false;
+  }
+
   function creatorTogglePlay() {
     try {
       if (!videoEl) { creatorSetStatus('No video found yet — start playback first.', 'error'); return; }
@@ -1403,9 +1481,10 @@
     // current ~44s chunk, so correct content-time marks (e.g. past
     // 1:58:00) would be flagged "past the end of the title". Until a
     // slider has been seen this stays NaN and the bound checks below
-    // (and creatorCoreValid) are skipped entirely. Step/Jump clamping
-    // deliberately still uses videoEl.duration -- those operate in
-    // player time, where the chunk duration is the right clamp.
+    // (and creatorCoreValid) are skipped entirely. Step clamping still
+    // uses videoEl.duration (relative steps in player time); Jump now
+    // clamps against this presentation duration instead (see the Jump
+    // handler / creatorSeekPresentation).
     var duration = (typeof creatorPresentationDuration === 'number' && isFinite(creatorPresentationDuration) && creatorPresentationDuration > 0)
       ? creatorPresentationDuration : NaN;
 
@@ -1534,10 +1613,27 @@
           return;
         }
         try {
+          if (!videoEl) return;
           var off = (mapper && typeof mapper.offset === 'function') ? mapper.offset() : 0;
-          var dur = (videoEl && typeof videoEl.duration === 'number' && isFinite(videoEl.duration) && videoEl.duration > 0)
+          if (typeof off !== 'number' || !isFinite(off)) off = 0;
+          var chunkDur = (typeof videoEl.duration === 'number' && isFinite(videoEl.duration) && videoEl.duration > 0)
             ? videoEl.duration : Infinity;
-          if (videoEl) videoEl.currentTime = Math.min(dur, Math.max(0, current.start + off));
+          var presDur = (typeof creatorPresentationDuration === 'number' && isFinite(creatorPresentationDuration) && creatorPresentationDuration > 0)
+            ? creatorPresentationDuration : NaN;
+          var rawTarget = current.start + off;
+          // Clamp to the presentation end (translated to player time),
+          // NOT to the chunk-local duration: on chunked players
+          // videoEl.duration is only the current ~44s chunk, so the old
+          // clamp sent out-of-chunk targets to 0 or the chunk end.
+          // Without any presentation duration known, keep the old
+          // chunk-local clamp as the safe bound.
+          var maxPlayer = isFinite(presDur) ? Math.max(0, presDur + off) : chunkDur;
+          var targetPlayer = Math.min(maxPlayer, Math.max(0, rawTarget));
+          var chunked = isFinite(presDur) && isFinite(chunkDur) && presDur > chunkDur + 1;
+          var outOfChunk = rawTarget < 0 || rawTarget > chunkDur;
+          if (!(chunked && outOfChunk && creatorSeekPresentation(current.start))) {
+            videoEl.currentTime = targetPlayer;
+          }
         } catch (e) { creatorSetStatus('Could not jump to that segment.', 'error'); }
       });
 
@@ -1686,11 +1782,11 @@
 
   function creatorSeedFromBase(sourceList) {
     creatorBaseFilter = null;
+    // Seed from iv itself: bundled/storage intervals carry action/tags
+    // (+ possibly full segment fields), and forcing blank nudity here
+    // would convert skip/mute cuts to blank on save.
     creatorSegments = sane(sourceList).map(function (iv) {
-      return creatorCloneSegment({
-        start: iv.start, end: iv.end,
-        category: 'sex', tags: ['nudity'], level: 2, action: 'blank', note: '', source: 'syft-manual'
-      }, true);
+      return creatorCloneSegment(iv, true);
     });
   }
 

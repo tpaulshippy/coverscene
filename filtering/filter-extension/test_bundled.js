@@ -22,13 +22,49 @@ require('./intervals.js');
 const bundled = globalThis.BLOODCLONE_INTERVALS;
 assert.ok(bundled && typeof bundled === 'object', 'intervals.js must set BLOODCLONE_INTERVALS');
 
-test('manifest loads intervals.js as a content script before content.js', () => {
+test('manifest loads intervals.js before content.js within the same content_scripts block', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
-  const scripts = (manifest.content_scripts || []).flatMap(cs => cs.js || []);
-  const at = name => scripts.indexOf(name);
-  assert.ok(at('intervals.js') >= 0, 'manifest content_scripts must include intervals.js');
-  assert.ok(at('core.js') >= 0 && at('core.js') < at('content.js'), 'core.js loads before content.js');
-  assert.ok(at('intervals.js') < at('content.js'), 'intervals.js loads before content.js');
+  assert.ok((manifest.description || '').length <= 132,
+    'manifest description exceeds Chrome\'s 132-character limit');
+  const blocks = manifest.content_scripts || [];
+  const contentBlocks = blocks.filter(cs => (cs.js || []).includes('content.js'));
+  assert.ok(contentBlocks.length > 0, 'manifest must inject content.js');
+  for (const block of contentBlocks) {
+    const at = name => block.js.indexOf(name);
+    assert.ok(at('intervals.js') >= 0 && at('intervals.js') < at('content.js'),
+      'intervals.js must load before content.js in the same block: ' + JSON.stringify(block.matches || []));
+    assert.ok(at('core.js') >= 0 && at('core.js') < at('content.js'),
+      'core.js must load before content.js in the same block: ' + JSON.stringify(block.matches || []));
+  }
+});
+
+// content.js has no node harness (it needs a live player DOM + chrome.*),
+// so guard its regression-prone one-liners at the source level here, in the
+// same spirit as the manifest guard above.
+test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump guards', () => {
+  const src = fs.readFileSync(path.join(EXT_DIR, 'content.js'), 'utf8');
+  // A4: the creator indicator matches the unsaved editor model, not the
+  // saved intervals list the tick loop uses for real playback.
+  assert.match(src, /matched = activeSegmentAt\(contentT, creatorSegments\)/);
+  // A5: connected cached caption nodes are re-hidden every maintenance pass.
+  assert.match(src, /ccHiddenEls\[ci\]\.el\.style\.display = 'none'/);
+  // A12: no repeated whole-document BFS in the caption finder; targeted
+  // Hive-class selector instead, with a negative-search backoff.
+  assert.doesNotMatch(src, /scanQueue\(\[document\], 200, 100000, true\)/);
+  assert.match(src, /\.hive-subtitle-renderer-wrapper/);
+  assert.match(src, /ccLastSearchFound/);
+  // A6: the fallback creator seed round-trips iv (action/tags preserved),
+  // instead of forcing blank nudity over every bundled interval.
+  assert.match(src, /return creatorCloneSegment\(iv, true\)/);
+  const seedBlock = src.match(/function creatorSeedFromBase[\s\S]*?\n  \}/);
+  assert.ok(seedBlock && !seedBlock[0].includes("action: 'blank'"),
+    'creatorSeedFromBase must not hardcode blank actions');
+  // A13: entering a mute segment always saves the prior muted boolean so
+  // maintainActionEffects can reapply mute if the player unmutes itself.
+  assert.match(src, /if \(savedMuted === null\) savedMuted = videoEl\.muted;/);
+  // A14: Jump must not clamp its presentation-time target to the
+  // chunk-local videoEl.duration.
+  assert.doesNotMatch(src, /Math\.min\(dur, Math\.max\(0, current\.start \+ off\)\)/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {
