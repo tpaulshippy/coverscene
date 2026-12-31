@@ -29,7 +29,7 @@ framebuffer and the whole frame is converted BGRA→RGB24 and written
 to ffmpeg's stdin (`rawvideo rgb24 -s WxH -r fps`), encoded exactly
 like the Python reference: libx264 ultrafast + zerolatency,
 yuv420p/high, GOP = 2·fps with `sc_threshold 0`, 1500k, HLS
-`hls_time 2`, `hls_list_size 3`, `delete_segments+append_list`.
+`hls_time 2`, `hls_list_size 8`, `delete_segments+append_list`.
 When tart stalls a refresh reply (static guest screen), the last
 frame is re-sent at the tick rate — the same keep-last-frame
 behavior as the Python thread.
@@ -103,10 +103,18 @@ Blood toolchain or binary is unavailable, run it directly.
 ## Guardrails & limitations
 
 - **Live broadcast only, nothing recorded.** ffmpeg keeps only the
-  last 3 rolling segments (`delete_segments`) and `stream.sh` deletes
+  last 8 rolling segments (`delete_segments`) and `stream.sh` deletes
   the segment buffer on exit. Do not archive segments or playlists.
-- **No audio.** The guest has no sound device yet; the stream is
-  video-only (`-an`), muted by necessity.
+- **Audio (optional).** With the QEMU guest (Intel HDA), guest sound
+  reaches the host via CoreAudio. Set the host default output to the
+  Background Music virtual device (sound keeps playing through the
+  speakers via its pass-through), then pass `--audio-device
+  "Background Music"`: ffmpeg captures it via avfoundation
+  (`none:<name>` — a bare name fails to open) and muxes AAC into the
+  same segments. Without `--audio-device` the stream is video-only
+  (`-an`). Capture needs the Microphone TCC grant for the app running
+  `stream.sh`. The phone player starts muted (autoplay policy) and
+  unmutes on the first tap.
 - **Fixed geometry.** ffmpeg's rawvideo input is sized from ServerInit;
   a guest resolution change aborts the capture (restart the stream).
 - **Secret hygiene.** The VNC password lives only in the tart log and

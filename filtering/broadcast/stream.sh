@@ -5,7 +5,7 @@
 #
 # Open http://<tailscale-ip>:8080/ in iPhone Safari: a normal <video>
 # stream (HLS), not a remote desktop. Nothing is recorded: ffmpeg keeps
-# only the last 3 segments (rolling window) and this script deletes the
+# only the last 8 segments (rolling window) and this script deletes the
 # segment buffer on exit.
 #
 # Audio: guest sound comes from tart's virtio-sound pass-through (needs
@@ -54,14 +54,22 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 AUDIO_DEVICE="${AUDIO_DEVICE-Background Music}"
+# Capture rate: 20fps default (10fps looks like freeze-step judder in
+# motion). The capture loop ticks anchored at this rate and ffmpeg
+# stamps frames by count at the same rate, so delivery must keep up;
+# verified 20fps holds 2.00s segment cadence. FPS= to override.
+FPS="${FPS-20}"
 # Crop the broadcast to the streaming video area only (not the whole guest
 # desktop). Computes the rect over CDP at startup; on any failure it
 # falls back to full-frame. CROP=0 disables. Restart this script after
 # moving/resizing/maximizing the guest Chrome window.
 CROP_FILE="$SERVE_DIR/crop.json"
 rm -f "$CROP_FILE"
+# CDP goes over the SSH tunnel on 9224 (ssh -N -L 9224:127.0.0.1:9222 to the
+# guest, as scan_title.sh sets up) -- the QEMU hostfwd on 9223 wedges and
+# accepts connections it never answers. CDP_PORT env overrides.
 if [ "${CROP:-1}" != "0" ]; then
-  if CDP_PORT="${CDP_PORT:-9223}" python3 "$HERE/crop_rect.py" --out "$CROP_FILE" 2>/dev/null; then
+  if CDP_PORT="${CDP_PORT:-9224}" python3 "$HERE/crop_rect.py" --out "$CROP_FILE" 2>/dev/null; then
     echo "crop: $(cat "$CROP_FILE")"
   else
     echo "crop: rect unavailable, streaming full frame" >&2
@@ -75,7 +83,7 @@ fi
 # Skipped if one is already running (e.g. started by scan_title.sh);
 # a pre-existing guard is left running on our exit, not killed.
 if [ "${TAB_GUARD:-1}" != "0" ] && ! pgrep -f "tab_guard.py" >/dev/null 2>&1; then
-  CDP_PORT="${CDP_PORT:-9223}" python3 "$HERE/../windows-vm/tab_guard.py" \
+  CDP_PORT="${CDP_PORT:-9224}" python3 "$HERE/../windows-vm/tab_guard.py" \
     --vnc-port "$VNC_PORT" --vnc-password-file "$TART_LOG" &
   GUARD_PID=$!
 fi
@@ -84,5 +92,6 @@ echo "stream: http://$TS_IP:$HTTP_PORT/  (iPhone Safari, live broadcast only)"
 # No exec: the EXIT trap must run to stop the server and drop segments.
 set -- --vnc-port "$VNC_PORT" --password-file "$TART_LOG" --hls-dir "$SERVE_DIR/hls"
 [ -n "$AUDIO_DEVICE" ] && set -- "$@" --audio-device "$AUDIO_DEVICE"
+[ -n "$FPS" ] && set -- "$@" --fps "$FPS"
 [ -f "$CROP_FILE" ] && set -- "$@" --crop-file "$CROP_FILE"
 "$BLOOD_BIN" "$@"

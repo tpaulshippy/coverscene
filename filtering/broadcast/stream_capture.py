@@ -48,7 +48,7 @@ def ffmpeg_cmd(width, height, fps, hls_dir):
         "-pix_fmt", "yuv420p", "-profile:v", "high",
         "-g", str(fps * 2), "-keyint_min", str(fps * 2), "-sc_threshold", "0",
         "-b:v", "1500k", "-maxrate", "1500k", "-bufsize", "3000k",
-        "-f", "hls", "-hls_time", "2", "-hls_list_size", "3",
+        "-f", "hls", "-hls_time", "2", "-hls_list_size", "8",
         "-hls_flags", "delete_segments+append_list",
         "-hls_segment_filename", seg_pattern,
         playlist,

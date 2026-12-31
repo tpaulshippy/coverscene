@@ -14,7 +14,8 @@ the guest Chrome shows. Load the filter extension
 `../windows-vm/cdp_load_ext.py`) and the broadcast is filtered;
 without it, it's a plain restream.
 
-**Live broadcast only.** Segments roll-delete (last 3 kept), nothing
+**Live broadcast only.** Segments roll-delete (last 8 kept — a
+16-second rolling window so phone players don't race deletion), nothing
 is recorded or retained. Verification/cropping prefers CDP state
 probes over screenshots (see `../windows-vm/POC` notes).
 
@@ -34,7 +35,9 @@ grant exists).
 sh filtering/broadcast/stream.sh [vnc-port] [tart-log]
 #    -> prints http://<tailscale-ip>:8080/  (phone player page + HLS)
 # 3. Playback remote (play/pause/seek/episode/rate) on :8081:
-CDP_PORT=9223 python3 filtering/broadcast/control_server.py --bind <tailscale-ip>
+CDP_PORT=9224 python3 filtering/broadcast/control_server.py --bind <tailscale-ip>
+# (CDP rides the SSH tunnel on 9224 -- `ssh -N -L 9224:127.0.0.1:9222`
+# to the guest, as `scan_title.sh` sets up; the QEMU hostfwd on 9223 wedges.)
 ```
 
 `stream.sh` also starts `../windows-vm/tab_guard.py` (unless
@@ -60,9 +63,14 @@ fronted and closes spare blank tabs.
 
 QEMU/UTM guest (Intel HDA inbox driver) is the audio-capable VM —
 tart's virtio-sound path wedges Chrome unmuted (see
-`../DECISION.md`). Host-side, `stream.sh --audio-device
-"Background Music"` (default; `AUDIO_DEVICE=` for video-only) muxes
-live AAC once the Microphone TCC grant exists.
+`../DECISION.md`). Host-side setup, verified live 2026-12-30:
+set the macOS default output device to **Background Music** (the
+running QEMU follows the default-output switch; sound still passes
+through to the speakers), grant the launching app Microphone
+permission, then `stream.sh` muxes live AAC by default
+(`AUDIO_DEVICE=` for video-only; the capture opens the device as
+avfoundation `none:<name>`). `player.html` starts muted (Safari
+autoplay policy) and unmutes on the first tap.
 
 ## Tests
 

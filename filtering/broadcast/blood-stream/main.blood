@@ -5,7 +5,7 @@
 // RFB client (security type 2, VNC DES auth) -> persistent framebuffer
 // -> BGRA->RGB24 -> ffmpeg stdin pipe (libx264, rolling 2s HLS).
 //
-// GUARDRAIL: live broadcast only -- ffmpeg keeps the last 3 segments
+// GUARDRAIL: live broadcast only -- ffmpeg keeps the last 8 segments
 // (delete_segments) and nothing is archived. The VNC password is read
 // from --password-file at runtime and never printed.
 
@@ -353,17 +353,28 @@ priv fn ffmpeg_args(cfg: Config, width: u64, height: u64) -> Vec<str> {
     args.push("${width}x${height}".clone())
     args.push("-r".clone())
     args.push("${cfg.fps}".clone())
+    // NOTE: no wallclock timestamps here -- the rawvideo demuxer
+    // ignores -use_wallclock_as_timestamps and stamps frames by
+    // count at cfg.fps. The capture loop therefore ticks anchored
+    // at exactly cfg.fps so video PTS stay on the audio clock.
     args.push("-i".clone())
     args.push("-".clone())
     if cfg.audio_device.is_empty() {
         args.push("-an".clone())
     } else {
-        // Optional host audio (tart pass-through captured via a virtual
-        // device such as Background Music) muxed into the same segments.
+        // Optional host audio (guest sound via QEMU CoreAudio into a
+        // virtual device such as Background Music) muxed into the same
+        // segments. avfoundation wants "[video]:[audio]" -- a bare
+        // device name fails ("Input/output error"), so force the
+        // audio-only form "none:<name>". Deep input queue so the audio
+        // demux thread survives muxing stalls instead of dropping
+        // device frames (default queue is only a few packets).
+        args.push("-thread_queue_size".clone())
+        args.push("512".clone())
         args.push("-f".clone())
         args.push("avfoundation".clone())
         args.push("-i".clone())
-        args.push(cfg.audio_device.clone())
+        args.push("none:${cfg.audio_device}".clone())
         args.push("-map".clone())
         args.push("0:v".clone())
         args.push("-map".clone())
@@ -376,6 +387,13 @@ priv fn ffmpeg_args(cfg: Config, width: u64, height: u64) -> Vec<str> {
         args.push("2".clone())
         args.push("-ar".clone())
         args.push("48000".clone())
+        // Conceal capture dropouts: the avfoundation/BGM source drops
+        // 1-3 AAC frames (21-64ms holes) a few times per second under
+        // host load, and each timestamp hole makes Safari stutter.
+        // async timestamp compensation fills holes with silence so
+        // the output packet stream is perfectly uniform.
+        args.push("-af".clone())
+        args.push("aresample=async=1:first_pts=0".clone())
     }
     if cfg.crop_w > 0u64 && cfg.crop_h > 0u64 {
         args.push("-vf".clone())
@@ -408,7 +426,10 @@ priv fn ffmpeg_args(cfg: Config, width: u64, height: u64) -> Vec<str> {
     args.push("-hls_time".clone())
     args.push("2".clone())
     args.push("-hls_list_size".clone())
-    args.push("3".clone())
+    // 8 segments (16s rolling window): Safari at the live edge with
+    // only 3 kept races segment deletion (404s) and starves its
+    // buffer on any WiFi jitter -> picture freezes. Still ephemeral.
+    args.push("8".clone())
     args.push("-hls_flags".clone())
     args.push("delete_segments+append_list".clone())
     args.push("-hls_segment_filename".clone())
@@ -481,8 +502,21 @@ priv fn stream_with_fd(fd: std.os.Fd, mut cfg: Config, password: [u8]) -> u8 nee
     let have_frame: bool = false
     while !failed && (cfg.max_frames == 0u64 || sent < cfg.max_frames) {
         next_tick = next_tick + interval_ns
+        // The capture wait is the REST of this tick's budget, not a
+        // fresh interval, and ticks stay anchored to the start time
+        // (never reset to now). ffmpeg timestamps piped rawvideo by
+        // frame count at cfg.fps (the wallclock option is ignored by
+        // the rawvideo demuxer), so delivery must average exactly
+        // cfg.fps: with a fresh-interval wait + reset, a static guest
+        // screen drifts to ~9.3fps and the wall-clock audio input
+        // races ahead, making the muxer drop audio in ~0.5s bursts.
+        let now0: u64 = std.sys.Clock.now()
+        let wait_ns: u64 = 0u64
+        if next_tick > now0 {
+            wait_ns = next_tick - now0
+        }
         let ok: bool = try {
-            let updated: bool = capture_one_frame(fd, mut rx, mut fb, mut scratch, width, height, have_frame, interval_ns)?
+            let updated: bool = capture_one_frame(fd, mut rx, mut fb, mut scratch, width, height, have_frame, wait_ns)?
             let rgb: Vec<u8> = bgra_to_rgb24(fb.view_of())
             std.sys.PipeChild.write_all(mut child, rgb.view_of())?
             let _ = updated
@@ -497,9 +531,11 @@ priv fn stream_with_fd(fd: std.os.Fd, mut cfg: Config, password: [u8]) -> u8 nee
             let now: u64 = std.sys.Clock.now()
             if next_tick > now {
                 std.sys.Clock.sleep(std.time.nanos(next_tick - now))
-            } else {
-                next_tick = now
             }
+            // Behind schedule: do nothing -- the increment at the top
+            // of the next iteration keeps the anchor (phase preserved
+            // without double-advancing), and wait_ns there shrinks
+            // to whatever budget remains.
         } else {
             failed = true
         }
@@ -605,7 +641,9 @@ test "ffmpeg args with audio device mux aac" {
     let cfg: Config = Config { host: "127.0.0.1".clone(), port: 57679u64, password_file: "log".clone(), hls_dir: "hls-out".clone(), fps: 10u64, max_frames: 0u64, audio_device: "Background Music".clone(), crop_file: "".clone(), crop_x: 0u64, crop_y: 0u64, crop_w: 0u64, crop_h: 0u64 }
     let args: Vec<str> = ffmpeg_args(cfg, 1024u64, 768u64)
     assert args.contains("avfoundation")
-    assert args.contains("Background Music")
+    assert args.contains("-thread_queue_size")
+    assert args.contains("aresample=async=1:first_pts=0")
+    assert args.contains("none:Background Music")
     assert args.contains("aac")
     assert args.contains("1:a")
     assert !args.contains("-an")

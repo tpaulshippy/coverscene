@@ -444,6 +444,9 @@
     if (wasBlocked) { v.style.opacity = '0'; return; }
     v.play().catch(function () { /* tap video if autoplay is refused */ });
   }
+  // Autoplay starts muted (Safari sound-autoplay policy); the first
+  // tap anywhere on the page is a user gesture, so unmute then.
+  document.addEventListener('pointerdown', function () { v.muted = false; }, { passive: true });
   v.addEventListener('playing', function () { setConnState('connected'); if (!wasBlocked) v.style.opacity = ''; refreshState(); if (!userChromeHidden) showChrome(); });
   v.addEventListener('error', function () {
     setConnState('disconnected');
