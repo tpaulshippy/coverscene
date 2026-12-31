@@ -265,6 +265,7 @@ class PushPromotedTest(unittest.TestCase):
         self.assertTrue(registry)
         self.assertEqual(calls["intervals"],
                          {"asset-uuid-1": [{"start": 10.0, "end": 20.0,
+                                             "action": "blank",
                                              "tags": ["kissing"]}]})
         self.assertFalse(calls["dry_run"])
         self.assertEqual(calls["registry_calls"], 1)
