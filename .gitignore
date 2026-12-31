@@ -1,4 +1,8 @@
 node_modules/
+# Locally built extension zips (sideload + Chrome Web Store) — never commit
+/coverscene-store.zip
+/coverscene-*.zip
+/coverscene.zip
 .wrangler/
 .dev.vars
 wrangler.toml

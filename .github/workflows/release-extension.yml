@@ -1,10 +1,14 @@
 # Automated CoverScene extension releases.
 #
-# On any push touching the extension (or this workflow), cut a GitHub
-# release tagged filter-v<version> with:
+# On any push touching the extension runtime (manifest, shipped JS/HTML,
+# icons), cut a GitHub release tagged filter-v<version> with:
+# Test-, README-, and build-script-only changes do not release;
+# force one anytime with workflow_dispatch.
 #   coverscene-<version>.zip  (folder coverscene-<version>/, manifest rewritten to <version>)
 #   coverscene.zip            (same file, stable name — the install page
 #                              links releases/latest/download/coverscene.zip)
+#   coverscene-store.zip      (flat Chrome Web Store upload zip, manifest at
+#                              the zip root — built by build-store-zip.sh)
 # Version resolution: start from manifest.json's version; while a release
 # tag filter-v<version> already exists, bump the patch component. The repo
 # manifest is never rewritten by the workflow.
@@ -12,10 +16,16 @@ name: Release CoverScene extension
 
 on:
   push:
-    branches: [filtered-streaming, main]
+    branches: [main]
     paths:
-      - "filtering/filter-extension/**"
-      - ".github/workflows/release-extension.yml"
+      - "filtering/filter-extension/manifest.json"
+      - "filtering/filter-extension/core.js"
+      - "filtering/filter-extension/filterfile.js"
+      - "filtering/filter-extension/intervals.js"
+      - "filtering/filter-extension/content.js"
+      - "filtering/filter-extension/options.html"
+      - "filtering/filter-extension/options.js"
+      - "filtering/filter-extension/icons/**"
   workflow_dispatch:
 
 permissions:
@@ -58,12 +68,19 @@ jobs:
           cp "coverscene-$ver.zip" coverscene.zip
           ls -la coverscene*.zip
 
+      # Chrome Web Store zip: flat layout (manifest.json at the zip root),
+      # built by the extension's own script so CI and local builds match.
+      - name: Build Chrome Web Store zip
+        run: |
+          bash filtering/filter-extension/build-store-zip.sh
+          ls -la coverscene-store.zip
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ver="${{ steps.ver.outputs.version }}"
-          gh release create "filter-v$ver" "coverscene-$ver.zip" coverscene.zip \
+          gh release create "filter-v$ver" "coverscene-$ver.zip" coverscene.zip coverscene-store.zip \
             --repo "$GITHUB_REPOSITORY" \
             --title "CoverScene v$ver" \
             --target "$GITHUB_SHA" \

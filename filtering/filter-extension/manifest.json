@@ -1,8 +1,21 @@
 {
   "manifest_version": 3,
   "name": "CoverScene",
-  "version": "0.5.0",
+  "version": "0.5.5",
   "description": "Filters Peacock, Disney+, and Hulu scenes with blank, blur, mute, skip, or fast-forward actions and a creator panel.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "CoverScene",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
   "permissions": ["storage"],
   "host_permissions": [
     "https://www.peacocktv.com/*",

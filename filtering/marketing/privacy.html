@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — CoverScene</title>
+<meta name="description" content="How CoverScene handles your data: what it accesses on playback pages, what stays in local browser storage on your device, and what it does not do.">
+<link rel="canonical" href="https://coverscene.app/privacy.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="CoverScene">
+<meta property="og:title" content="Privacy Policy — CoverScene">
+<meta property="og:description" content="How CoverScene handles your data: what it accesses on playback pages, what stays in local browser storage on your device, and what it does not do.">
+<meta property="og:url" content="https://coverscene.app/privacy.html">
+<meta name="theme-color" content="#05070e">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/x-icon" href="/favicon.ico">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  /* ============ CoverScene privacy page — standalone, same system as install.html ============ */
+  :root{
+    --bg:#05070e;
+    --line:rgba(255,255,255,.09);
+    --line-soft:rgba(255,255,255,.06);
+    --ink:#f4f6fb;
+    --muted:#a7b0c4;
+    --faint:#6e7890;
+    --blue:#2f7bff;
+    --blue-bright:#6ea8ff;
+    --blue-soft:rgba(47,123,255,.14);
+    --cyan:#7dd3ff;
+    --green:#3ddc97;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --serif:Georgia,"Times New Roman",serif;
+    --mono:ui-monospace,"SF Mono",SFMonaco,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    font-family:var(--font);
+    /* no background on html/body: the host theme shows through;
+       the .page wrapper below carries the dark treatment */
+    color:var(--ink);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+    overflow-x:hidden;
+  }
+  .page{
+    position:relative;
+    border-radius:20px;
+    overflow-x:clip;
+    background:
+      radial-gradient(900px 520px at 88% -6%, rgba(47,123,255,.20), transparent 62%),
+      radial-gradient(760px 520px at -8% 108%, rgba(88,60,220,.14), transparent 60%),
+      radial-gradient(520px 300px at 55% 42%, rgba(32,80,180,.07), transparent 70%),
+      var(--bg);
+  }
+  .page::before{
+    content:"";position:absolute;inset:0;pointer-events:none;z-index:0;
+    background-image:radial-gradient(rgba(255,255,255,.055) 1px, transparent 1px);
+    background-size:26px 26px;
+    -webkit-mask-image:linear-gradient(to bottom, black 0%, transparent 46%);
+            mask-image:linear-gradient(to bottom, black 0%, transparent 46%);
+  }
+  a{color:inherit;text-decoration:none}
+  :focus-visible{outline:2px solid var(--blue-bright);outline-offset:3px;border-radius:6px}
+  .wrap{width:min(760px,calc(100% - 48px));margin:0 auto;position:relative;z-index:1}
+
+  /* ================= Header (matches install.html) ================= */
+  header{
+    position:sticky;top:0;z-index:50;
+    background:rgba(5,7,14,.74);
+    -webkit-backdrop-filter:blur(16px) saturate(140%);backdrop-filter:blur(16px) saturate(140%);
+    border-bottom:1px solid var(--line-soft);
+  }
+  .header-in{display:flex;align-items:center;gap:18px;height:68px}
+  .logo{display:flex;align-items:center;gap:11px;flex:none}
+  .logo-mark{
+    width:37px;height:37px;border-radius:11px;flex:none;
+    background:linear-gradient(150deg,#123a86,#0a1f4d 55%,#071230);
+    border:1px solid rgba(125,180,255,.45);
+    box-shadow:0 6px 18px rgba(30,100,255,.35), inset 0 1px 0 rgba(255,255,255,.18);
+    display:grid;place-items:center;
+  }
+  .wordmark{font-size:20px;font-weight:850;letter-spacing:-.028em;line-height:1}
+  .wordmark em{font-style:normal;color:var(--blue-bright)}
+  .wordmark small{display:block;font-size:9.5px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--faint);margin-top:3px}
+  .header-actions{display:flex;align-items:center;gap:10px;flex:none;margin-left:auto}
+  .mit-pill{
+    font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.08em;
+    color:#8fe6bd;border:1px solid rgba(61,220,151,.35);background:rgba(61,220,151,.08);
+    padding:5px 9px;border-radius:999px;
+  }
+  .back-link{
+    display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:620;color:var(--muted);
+    padding:8px 12px;border-radius:10px;border:1px solid transparent;transition:.18s;
+  }
+  .back-link:hover{color:#fff;border-color:var(--line);background:rgba(255,255,255,.04)}
+
+  /* ================= Document ================= */
+  .doc{padding:28px 0 10px}
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:9px;
+    font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--blue-bright);background:var(--blue-soft);border:1px solid rgba(110,168,255,.32);
+    padding:7px 13px;border-radius:999px;margin-bottom:14px;
+  }
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(61,220,151,.55);animation:pulse 2.2s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(61,220,151,.5)}70%{box-shadow:0 0 0 7px rgba(61,220,151,0)}100%{box-shadow:0 0 0 0 rgba(61,220,151,0)}}
+  h1{font-size:clamp(38px,5vw,52px);line-height:1.02;font-weight:900;letter-spacing:-.033em}
+  h1 .grad{background:linear-gradient(92deg,var(--blue-bright),#3f8bff 45%,var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .updated{font-family:var(--mono);font-size:11.5px;color:var(--faint);letter-spacing:.02em;margin-top:12px}
+  .lede{font-size:16px;line-height:1.55;color:var(--muted);margin-top:12px;max-width:640px}
+  code{
+    font-family:var(--mono);font-size:.88em;color:#bcd6ff;background:rgba(255,255,255,.05);
+    border:1px solid var(--line-soft);border-radius:6px;padding:1px 6px;white-space:nowrap;
+  }
+  .sect{margin-top:20px;border-top:1px solid var(--line-soft);padding-top:15px}
+  .sect h2{font-size:20px;font-weight:800;letter-spacing:-.02em;margin-bottom:10px}
+  .sect h2 .n{font-family:var(--mono);font-size:12px;font-weight:700;color:var(--blue-bright);vertical-align:3px;margin-right:8px}
+  .sect p{font-size:14.5px;line-height:1.55;color:var(--muted)}
+  .sect p + p{margin-top:8px}
+  .sect p a{color:var(--blue-bright);text-decoration:underline;text-underline-offset:3px}
+  .sect p a:hover{color:#fff}
+  .sect p b{color:#e8edf8;font-weight:680}
+
+  .affil{
+    font-size:13.5px;line-height:1.55;color:#ccd6ea;margin-top:16px;max-width:640px;
+    background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);border-left:3px solid var(--blue);
+    border-radius:12px;padding:12px 15px;
+  }
+  .doc-foot{padding:16px 0 24px;text-align:center;font-family:var(--mono);font-size:10.5px;color:#49536b;letter-spacing:.03em;position:relative;z-index:1}
+
+  .reveal{animation:rise .6s cubic-bezier(.2,.7,.25,1) both}
+  .reveal-d1{animation-delay:.08s}
+  @keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+
+  @media (max-width:640px){
+    .wrap{width:calc(100% - 32px)}
+    .doc{padding-top:34px}
+    h1{font-size:38px}
+    .wordmark{font-size:18px}
+    .wordmark small{display:none}
+    .mit-pill{display:none}
+    .back-link .back-text{display:none}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}
+    html{scroll-behavior:auto}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<!-- ===================== HEADER ===================== -->
+<header>
+  <div class="wrap header-in">
+    <a class="logo" href="index.html" aria-label="CoverScene home">
+      <span class="logo-mark" aria-hidden="true">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2.5" y="4.5" width="19" height="15" rx="3" stroke="#bcd6ff" stroke-width="1.8"/>
+          <path d="M10 9.2v5.6c0 .6.66.97 1.17.65l4.7-2.8a.78.78 0 0 0 0-1.3l-4.7-2.8c-.51-.31-1.17.06-1.17.65Z" fill="#fff"/>
+          <rect x="2.5" y="15.4" width="19" height="4.1" rx="1.6" fill="#2f7bff"/>
+        </svg>
+      </span>
+      <span class="wordmark">Cover<em>Scene</em><small>Black Screen On Demand</small></span>
+    </a>
+    <div class="header-actions">
+      <span class="mit-pill" title="MIT licensed">MIT</span>
+      <a class="back-link" href="index.html" aria-label="Back to CoverScene">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m0 0 6-6m-6 6 6 6"/></svg>
+        <span class="back-text">Back to CoverScene</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<!-- ===================== PRIVACY POLICY ===================== -->
+<main class="doc">
+  <div class="wrap">
+    <div class="reveal">
+      <span class="eyebrow"><span class="dot"></span> Free &amp; open source · MIT licensed</span>
+      <h1>Privacy <span class="grad">Policy</span></h1>
+      <p class="updated">Last updated: December 31, 2026</p>
+      <p class="lede">CoverScene is a free, open-source (MIT) Chrome extension that applies per-scene actions (blank, blur, mute, skip, fast-forward) during playback on Peacock, Disney+, and Hulu, using timestamp files you import or create.</p>
+      <p class="affil">CoverScene is an independent project and is not affiliated with, endorsed by, or sponsored by Peacock, Disney+, Hulu, or their parent companies.</p>
+    </div>
+
+    <section class="sect reveal reveal-d1">
+      <h2><span class="n">01</span>What CoverScene accesses</h2>
+      <p>Its content script runs only on peacocktv.com, disneyplus.com, and hulu.com playback pages. There it reads the current playback address and title identifier, the video element and playback position, and the player&rsquo;s caption elements — solely to apply the segment actions you configured and to provide the creator panel.</p>
+    </section>
+
+    <section class="sect">
+      <h2><span class="n">02</span>What stays on your device</h2>
+      <p>Filter files you import, segments you mark in creator mode, and related settings are stored only in your browser&rsquo;s local extension storage (<code>chrome.storage.local</code>) on your device. They are not synced to any server.</p>
+    </section>
+
+    <section class="sect">
+      <h2><span class="n">03</span>What CoverScene does not do</h2>
+      <p>It makes no network requests. It does not collect, transmit, sell, or share personal data; has no accounts, analytics, advertising, or tracking; does not see your passwords or payment information; and does not download, copy, or modify the video stream itself.</p>
+    </section>
+
+    <section class="sect">
+      <h2><span class="n">04</span>Your controls</h2>
+      <p>Remove individual filters or all imported filters from the extension&rsquo;s Options page, or uninstall the extension to delete everything it stored locally.</p>
+    </section>
+
+    <section class="sect">
+      <h2><span class="n">05</span>Changes and contact</h2>
+      <p>If this policy changes, the updated version will be posted on this page. Questions or reports: via the project&rsquo;s GitHub repository (<a href="https://github.com/tpaulshippy/syft-watching">github.com/tpaulshippy/syft-watching</a>).</p>
+    </section>
+  </div>
+</main>
+
+<footer class="doc-foot wrap">CoverScene · Black Screen On Demand · Free &amp; open source under the MIT License</footer>
+</div><!-- /.page -->
+
+</body>
+</html>
