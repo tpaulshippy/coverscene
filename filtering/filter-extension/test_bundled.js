@@ -120,6 +120,16 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   const skipBlock = src.match(/else if \(action === 'skip'\) \{[\s\S]*?\n    \}\n  \}/);
   assert.ok(skipBlock && skipBlock[0].includes('savedMuted === null') && skipBlock[0].includes('attemptSkipSeek'),
     'skip branch must mute while seeking and attempt the seek');
+  // A22: category filter-settings panel (Ctrl/Cmd+Shift+F) -- storage key,
+  // panel builder, CORE category filtering in the playback recompute
+  // path, and prefs changes reloading intervals.
+  assert.match(src, /function buildFilterPanel/);
+  assert.match(src, /categoryFilterPrefs/);
+  assert.match(src, /resolveCategoryDisabled|filterSegmentsByCategory/);
+  assert.match(src, /key === 'f'[\s\S]*?toggleFilterPanel\(\)/);
+  assert.match(src, /changes\.categoryFilterPrefs/);
+  assert.match(src, /enrichSegmentCategories/);
+  assert.match(src, /refreshCategoryPlaybackState/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

@@ -22,7 +22,12 @@
   var assetId = null;
   var baseIntervals = []; // bundled or storage-override intervals for assetId
   var hasFilterList = false; // a list exists for assetId (bundled and/or storage), even if empty
-  var intervals = [];     // baseIntervals + optional one-off test interval
+  var intervals = [];     // enabledBase + optional one-off test interval
+  var enabledBase = [];   // baseIntervals after category prefs (see refreshCategoryPlaybackState)
+  var categoryPrefs = { disabled: [], byAsset: {} }; // storage shape, normalized defensively on load
+  var filterEffectiveDisabled = []; // disabled keys resolved for the current asset
+  var filterHasOverride = false;    // current asset has its own per-title prefs entry
+  var filterStatusOverride = null;  // warning text shown in the filter panel footer instead of counts
   var testInterval = null;
   var testCreated = false; // guard: create the test interval only once per page load
 
@@ -85,6 +90,12 @@
   var FF = globalThis.BLOODCLONE_FILTERFILE || null; // filterfile.js, loaded before this script
   var creatorOpen = false;
   var creatorPanel = null;
+  // Filter settings panel (Ctrl/Cmd+Shift+F): unlike creator mode, opening
+  // it does NOT suspend filtering -- playback keeps applying current
+  // segment actions while categories are toggled.
+  var filterOpen = false;
+  var filterPanel = null;
+  var filterEls = {};       // named panel elements, filled by buildFilterPanel()
   var creatorEls = {};        // named panel elements, filled by buildCreatorPanel()
   var creatorSegments = [];   // editor model, kept in sync from the row DOM
   var creatorBaseFilter = null; // matching importedFilters entry at load time (metadata for save/export)
@@ -155,7 +166,7 @@
   }
 
   function recomputeIntervals() {
-    intervals = testInterval ? baseIntervals.concat([testInterval]) : baseIntervals.slice();
+    intervals = testInterval ? enabledBase.concat([testInterval]) : enabledBase.slice();
   }
 
   // ---- intervals: bundled, with storage override -------------------------
@@ -174,43 +185,320 @@
       document.documentElement.dataset.bloodcloneFilter = JSON.stringify({
         asset: assetId,
         status: status,
-        count: count
+        count: count,
+        activeCount: enabledBase.length
       });
     } catch (e) { /* never throw into the page */ }
+  }
+
+  // ---- category prefs (core.js helpers, with local fallbacks) -------------
+  // CORE.FILTER_CATEGORY_ORDER / FILTER_CATEGORY_LABELS and the
+  // segmentCategoryKeys / summarizeCategories / normalizeDisabledCategoryList
+  // / isCategorySegmentEnabled / filterSegmentsByCategory /
+  // countFilteredSegments / withCategoryToggled / resolveCategoryDisabled /
+  // enrichSegmentCategories helpers are used when present (loaded before
+  // this script), with try/catch fallbacks like the creator panel uses.
+  var FILTER_CATEGORY_ORDER_FALLBACK = ['nudity', 'sexual_activity', 'kissing', 'immodesty', 'sex', 'violence', 'gore', 'substance_use', 'language', 'frightening_disturbing', 'medical_body_process', 'vulgar_gesture', 'other'];
+  var FILTER_CATEGORY_LABELS_FALLBACK = {
+    nudity: 'Nudity', sexual_activity: 'Sexual activity', kissing: 'Kissing',
+    immodesty: 'Immodesty', sex: 'Sex', violence: 'Violence', gore: 'Gore',
+    substance_use: 'Substance use', language: 'Language',
+    frightening_disturbing: 'Frightening / disturbing',
+    medical_body_process: 'Medical / body process',
+    vulgar_gesture: 'Vulgar gesture', other: 'Other'
+  };
+
+  function filterCategoryOrder() {
+    if (CORE && Array.isArray(CORE.FILTER_CATEGORY_ORDER) && CORE.FILTER_CATEGORY_ORDER.length) {
+      var out = [];
+      for (var i = 0; i < CORE.FILTER_CATEGORY_ORDER.length; i++) {
+        if (typeof CORE.FILTER_CATEGORY_ORDER[i] === 'string' && CORE.FILTER_CATEGORY_ORDER[i] &&
+            out.indexOf(CORE.FILTER_CATEGORY_ORDER[i]) < 0) out.push(CORE.FILTER_CATEGORY_ORDER[i]);
+      }
+      if (out.length) return out;
+    }
+    return FILTER_CATEGORY_ORDER_FALLBACK.slice();
+  }
+
+  function filterCategoryLabel(key) {
+    if (CORE && CORE.FILTER_CATEGORY_LABELS && typeof CORE.FILTER_CATEGORY_LABELS === 'object' &&
+        typeof CORE.FILTER_CATEGORY_LABELS[key] === 'string' && CORE.FILTER_CATEGORY_LABELS[key]) {
+      return CORE.FILTER_CATEGORY_LABELS[key];
+    }
+    return FILTER_CATEGORY_LABELS_FALLBACK[key] || String(key || '');
+  }
+
+  function filterSanitizeKeys(keys) {
+    var order = filterCategoryOrder();
+    var out = [];
+    if (!Array.isArray(keys)) return out;
+    for (var i = 0; i < keys.length; i++) {
+      if (typeof keys[i] === 'string' && order.indexOf(keys[i]) >= 0 && out.indexOf(keys[i]) < 0) {
+        out.push(keys[i]);
+      }
+    }
+    out.sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
+    return out;
+  }
+
+  function filterNormalizeDisabled(list) {
+    var source = list;
+    if (CORE && typeof CORE.normalizeDisabledCategoryList === 'function') {
+      try {
+        var normalized = CORE.normalizeDisabledCategoryList(Array.isArray(list) ? list.slice() : list);
+        if (Array.isArray(normalized)) source = normalized;
+      } catch (e) { source = list; }
+    }
+    return filterSanitizeKeys(source);
+  }
+
+  function filterNormalizePrefs(raw) {
+    var out = { disabled: [], byAsset: {} };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    out.disabled = filterNormalizeDisabled(raw.disabled);
+    if (raw.byAsset && typeof raw.byAsset === 'object' && !Array.isArray(raw.byAsset)) {
+      Object.keys(raw.byAsset).forEach(function (id) {
+        if (id) out.byAsset[id] = filterNormalizeDisabled(raw.byAsset[id]);
+      });
+    }
+    return out;
+  }
+
+  function filterResolveDisabled() {
+    if (!assetId) {
+      return { disabled: filterNormalizeDisabled(categoryPrefs.disabled), hasAssetOverride: false };
+    }
+    if (CORE && typeof CORE.resolveCategoryDisabled === 'function') {
+      try {
+        var resolved = CORE.resolveCategoryDisabled(filterNormalizePrefs(categoryPrefs), assetId);
+        if (resolved && typeof resolved === 'object') {
+          return {
+            disabled: filterNormalizeDisabled(resolved.disabled),
+            hasAssetOverride: !!resolved.hasAssetOverride
+          };
+        }
+      } catch (e) { /* fall through to the manual resolve below */ }
+    }
+    if (categoryPrefs && categoryPrefs.byAsset &&
+        Object.prototype.hasOwnProperty.call(categoryPrefs.byAsset, assetId)) {
+      return {
+        disabled: filterNormalizeDisabled(categoryPrefs.byAsset[assetId]),
+        hasAssetOverride: true
+      };
+    }
+    return {
+      disabled: filterNormalizeDisabled(categoryPrefs && categoryPrefs.disabled),
+      hasAssetOverride: false
+    };
+  }
+
+  function filterSegmentCategoryKeys(seg) {
+    if (!seg || typeof seg !== 'object') return [];
+    if (CORE && typeof CORE.segmentCategoryKeys === 'function') {
+      try {
+        var keys = CORE.segmentCategoryKeys(seg);
+        if (Array.isArray(keys)) return filterSanitizeKeys(keys);
+      } catch (e) { /* fall through to the local derivation */ }
+    }
+    var order = filterCategoryOrder();
+    var out = [];
+    function addKey(k) {
+      if (typeof k === 'string' && order.indexOf(k) >= 0 && out.indexOf(k) < 0) out.push(k);
+    }
+    addKey(seg.category);
+    if (Array.isArray(seg.tags)) {
+      for (var i = 0; i < seg.tags.length; i++) {
+        var tag = seg.tags[i];
+        if (typeof tag !== 'string') continue;
+        if (/^profanity:/i.test(tag)) addKey('language');
+        else addKey(tag);
+      }
+    }
+    out.sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
+    return out;
+  }
+
+  function filterSummarizeCategories(list) {
+    var pool = Array.isArray(list) ? list : [];
+    if (CORE && typeof CORE.summarizeCategories === 'function') {
+      try {
+        var summary = CORE.summarizeCategories(pool.slice());
+        if (Array.isArray(summary)) {
+          var order0 = filterCategoryOrder();
+          var out0 = [];
+          for (var s0 = 0; s0 < summary.length; s0++) {
+            var entry = summary[s0];
+            if (!entry || typeof entry.key !== 'string' || order0.indexOf(entry.key) < 0) continue;
+            var n0 = Number(entry.count);
+            if (!isFinite(n0) || n0 <= 0) continue;
+            var seen0 = false;
+            for (var d0 = 0; d0 < out0.length; d0++) if (out0[d0].key === entry.key) { seen0 = true; break; }
+            if (seen0) continue;
+            out0.push({
+              key: entry.key,
+              label: (typeof entry.label === 'string' && entry.label) ? entry.label : filterCategoryLabel(entry.key),
+              count: Math.floor(n0)
+            });
+          }
+          out0.sort(function (a, b) { return order0.indexOf(a.key) - order0.indexOf(b.key); });
+          return out0;
+        }
+      } catch (e) { /* fall through to the local summary */ }
+    }
+    var counts = {};
+    pool.forEach(function (seg) {
+      filterSegmentCategoryKeys(seg).forEach(function (k) {
+        counts[k] = (counts[k] || 0) + 1;
+      });
+    });
+    return filterCategoryOrder().filter(function (k) {
+      return counts[k] > 0;
+    }).map(function (k) {
+      return { key: k, label: filterCategoryLabel(k), count: counts[k] };
+    });
+  }
+
+  function filterWithCategoryToggled(list, key, enabled) {
+    if (CORE && typeof CORE.withCategoryToggled === 'function') {
+      try {
+        var toggled = CORE.withCategoryToggled(
+          Array.isArray(list) ? list.slice() : list, key, !!enabled);
+        if (Array.isArray(toggled)) return filterNormalizeDisabled(toggled);
+      } catch (e) { /* fall through to the local toggle */ }
+    }
+    var out = filterNormalizeDisabled(list);
+    var idx = out.indexOf(key);
+    if (enabled) {
+      if (idx >= 0) out.splice(idx, 1);
+    } else if (idx < 0 && filterCategoryOrder().indexOf(key) >= 0) {
+      out.push(key);
+    }
+    return filterNormalizeDisabled(out);
+  }
+
+  function filterByCategoryFallback(list, disabled) {
+    var pool = Array.isArray(list) ? list : [];
+    var off = filterNormalizeDisabled(disabled);
+    if (!off.length) return pool.slice();
+    return pool.filter(function (seg) {
+      var keys = filterSegmentCategoryKeys(seg);
+      if (!keys.length) return true; // uncategorized: stays filtered (fail-closed)
+      if (CORE && typeof CORE.isCategorySegmentEnabled === 'function') {
+        try { return !!CORE.isCategorySegmentEnabled(seg, off.slice()); } catch (e) { /* local check below */ }
+      }
+      for (var i = 0; i < keys.length; i++) {
+        if (off.indexOf(keys[i]) < 0) return true; // any-enabled semantics
+      }
+      return false;
+    });
+  }
+
+  function filterActiveCount() {
+    if (CORE && typeof CORE.countFilteredSegments === 'function') {
+      try {
+        var n = CORE.countFilteredSegments(baseIntervals, filterEffectiveDisabled.slice());
+        if (typeof n === 'number' && isFinite(n) && n >= 0) return Math.floor(n);
+      } catch (e) { /* fall through to the enabled list length */ }
+    }
+    return enabledBase.length;
+  }
+
+  // Recompute everything playback-related from baseIntervals + the current
+  // category prefs: the enabled interval list, the title-wide caption
+  // guard (over ENABLED intervals only -- disabling Language turns the
+  // guard off), the live intervals list, and the published status.
+  function refreshCategoryPlaybackState() {
+    var resolved = filterResolveDisabled();
+    filterEffectiveDisabled = filterNormalizeDisabled(resolved.disabled);
+    filterHasOverride = !!resolved.hasAssetOverride;
+    var filtered = null;
+    if (CORE && typeof CORE.filterSegmentsByCategory === 'function') {
+      try {
+        var result = CORE.filterSegmentsByCategory(baseIntervals, filterEffectiveDisabled.slice());
+        if (Array.isArray(result)) filtered = result;
+      } catch (e) { filtered = null; }
+    }
+    if (!Array.isArray(filtered)) {
+      filtered = filterByCategoryFallback(baseIntervals, filterEffectiveDisabled);
+    }
+    enabledBase = filtered;
+    try { ccGuardWords = computeCcGuardWords(enabledBase); } catch (e) { ccGuardWords = null; }
+    recomputeIntervals();
+    publishFilterStatus();
   }
 
   function loadIntervals(done) {
     var bundledRaw = lookupAsset(globalThis.BLOODCLONE_INTERVALS, assetId);
     var bundledHit = bundledRaw !== undefined;
     var bundled = sane(bundledRaw);
-    function apply(storageList) {
+    function apply(storageList, importedList, prefsRaw) {
+      // prefsRaw undefined = keep the previous in-memory prefs (a failed
+      // or keyless storage read must not wipe a per-title override made
+      // earlier in this tab); anything else is normalized defensively.
+      if (prefsRaw !== undefined) {
+        categoryPrefs = filterNormalizePrefs(prefsRaw);
+      }
       var storedHit = storageList !== undefined;
       var hasList = bundledHit || storedHit;
       var stored = sane(storageList);
-      baseIntervals = storedHit ? stored : bundled;
+      var built = storedHit ? stored : bundled;
+      // Fill in category/tags where missing: imported metadata first
+      // (full segments for this asset), bundled segments second.
+      var importedSegs = null;
+      try {
+        if (Array.isArray(importedList) && assetId) {
+          var importedIdx = creatorFindImportedIndex(importedList, assetId);
+          if (importedIdx >= 0 && importedList[importedIdx]) {
+            importedSegs = importedList[importedIdx].segments;
+          }
+        }
+      } catch (e) { importedSegs = null; }
+      if (CORE && typeof CORE.enrichSegmentCategories === 'function') {
+        if (Array.isArray(importedSegs) && importedSegs.length) {
+          try {
+            var enrichedImported = CORE.enrichSegmentCategories(built, importedSegs);
+            if (Array.isArray(enrichedImported)) built = enrichedImported;
+          } catch (e) { /* keep the unenriched list */ }
+        }
+        if (Array.isArray(bundledRaw) && bundledRaw.length) {
+          try {
+            var enrichedBundled = CORE.enrichSegmentCategories(built, bundledRaw);
+            if (Array.isArray(enrichedBundled)) built = enrichedBundled;
+          } catch (e) { /* keep the current list */ }
+        }
+      }
+      baseIntervals = sane(built);
       hasFilterList = hasList;
-      recomputeIntervals();
-      // Title-wide guard words over ALL base intervals (see
-      // computeCcGuardWords). Recomputed on every apply -- storage
-      // edits that add/remove tags flip the guard on the next tick.
-      try { ccGuardWords = computeCcGuardWords(baseIntervals); } catch (e) { ccGuardWords = null; }
+      // Enabled intervals + caption guard (over enabled intervals only)
+      // + live intervals list + published status, from the category
+      // prefs. Creator seeding keeps reading the full baseIntervals.
+      refreshCategoryPlaybackState();
       log('intervals loaded', {
         assetId: assetId,
         count: baseIntervals.length,
+        activeCount: enabledBase.length,
+        disabledCategories: filterEffectiveDisabled.slice(),
         intervals: baseIntervals,
         source: storedHit ? 'storage' : 'bundled'
       });
-      publishFilterStatus();
+      if (filterOpen) {
+        try { filterSyncPanel(true); } catch (e) { /* panel sync is best-effort */ }
+      }
       if (done) done();
     }
     try {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        chrome.storage.local.get('intervalsByAsset', function (result) {
+        chrome.storage.local.get(['intervalsByAsset', 'importedFilters', 'categoryFilterPrefs'], function (result) {
           if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) {
             apply(undefined);
             return;
           }
-          apply(result ? lookupAsset(result.intervalsByAsset, assetId) : undefined);
+          result = result || {};
+          apply(
+            lookupAsset(result.intervalsByAsset, assetId),
+            Array.isArray(result.importedFilters) ? result.importedFilters : undefined,
+            result.categoryFilterPrefs
+          );
         });
       } else {
         apply(undefined);
@@ -2725,6 +3013,7 @@
           byAsset[assetId] = normalized.segments.map(function (s) {
             var item = { start: s.start, end: s.end };
             if (Array.isArray(s.tags) && s.tags.length) item.tags = s.tags.slice();
+            if (creatorCmnCategories().indexOf(s.category) >= 0) item.category = s.category;
             if (isValidPlaybackAction(s.action)) item.action = s.action;
             if (typeof s.pad === 'number' && isFinite(s.pad) && s.pad >= 0 && s.pad <= 5) {
               item.pad = Math.round(s.pad * 1000) / 1000;
@@ -2836,6 +3125,7 @@
       if (!parent) parent = document.body;
       if (!parent) return;
       if (creatorPanel && creatorPanel.parentElement !== parent) parent.appendChild(creatorPanel);
+      if (filterPanel && filterPanel.parentElement !== parent) parent.appendChild(filterPanel);
     } catch (e) { /* re-parenting is best-effort */ }
   }
 
@@ -3021,6 +3311,7 @@
 
   function openCreatorPanel() {
     try {
+      closeFilterPanel(); // opening either panel closes the other
       creatorOpen = true;
       buildCreatorPanel();
       if (creatorEls.asset) {
@@ -3091,6 +3382,7 @@
       if (creatorEls.title) creatorEls.title.value = '';
     } catch (e) { /* ignore */ }
     closeCreatorPanel();
+    closeFilterPanel(); // filter rows are per-title; never show a stale title's switches
     try { creatorRenderSegments(); } catch (e) { /* ignore */ }
   }
 
@@ -3107,9 +3399,19 @@
   function creatorOnKeyDown(e) {
     try {
       var key = e && e.key ? String(e.key) : '';
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (key === 'f' || key === 'F')) {
+        e.preventDefault();
+        toggleFilterPanel();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (key === 'm' || key === 'M')) {
         e.preventDefault();
         toggleCreatorPanel();
+        return;
+      }
+      if (key === 'Escape' && filterOpen) {
+        e.preventDefault();
+        closeFilterPanel();
         return;
       }
       if (!creatorOpen || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -3130,6 +3432,367 @@
         document.addEventListener('keydown', creatorOnKeyDown, false);
       } catch (e) { /* ignore */ }
     }
+  }
+
+  // ---- filter settings panel: per-title category switches -----------------
+  // Shortcut-only (Ctrl/Cmd+Shift+F toggles it; nothing floats over the
+  // video). Unlike creator mode, opening this panel does NOT suspend
+  // filtering: playback keeps applying the current segment actions while
+  // categories are toggled, and each toggle takes effect immediately.
+  // The first toggle on a title snapshots the inherited all-titles list
+  // into a per-title override (see filterToggleCategory).
+  var FILTER_CSS = [
+    '.bloodclone-filters-panel,.bloodclone-filters-panel *{box-sizing:border-box;}',
+    '.bloodclone-filters-panel{position:fixed;right:16px;bottom:16px;z-index:2147483647;width:min(360px,calc(100vw - 24px));max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden;border-radius:16px;border:1px solid rgba(255,255,255,.14);background:#121218;color:#f5f1e8;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 24px 60px rgba(0,0,0,.65),0 4px 16px rgba(0,0,0,.5);color-scheme:dark;}',
+    '.bloodclone-filters-panel[hidden],.bloodclone-filters-panel [hidden]{display:none!important;}',
+    '.bloodclone-filters-head{display:flex;align-items:flex-start;gap:10px;padding:14px 16px 10px;border-bottom:1px solid rgba(255,255,255,.09);}',
+    '.bloodclone-filters-head-title{font-size:16px;font-weight:700;letter-spacing:.01em;}',
+    '.bloodclone-filters-head-sub{margin-top:2px;font-size:11px;color:#a39e93;word-break:break-all;}',
+    '.bloodclone-filters-close{margin-left:auto;flex:0 0 auto;width:36px;height:36px;border-radius:9px;border:1px solid rgba(255,255,255,.12);background:#1b1b23;color:#f5f1e8;font-size:18px;line-height:1;cursor:pointer;}',
+    '.bloodclone-filters-close:hover{background:#262632;}',
+    '.bloodclone-filters-body{overflow-y:auto;padding:12px 16px 14px;flex:1 1 auto;min-height:0;}',
+    '.bloodclone-filters-foot{flex:0 0 auto;padding:10px 16px 14px;border-top:1px solid rgba(255,255,255,.09);background:#16161e;}',
+    '.bloodclone-filters-hint{margin:0 0 8px;font-size:12px;line-height:1.5;color:#a39e93;}',
+    '.bloodclone-filters-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.07);}',
+    '.bloodclone-filters-row:last-child{border-bottom:none;}',
+    '.bloodclone-filters-row-text{display:flex;flex-direction:column;min-width:0;cursor:pointer;}',
+    '.bloodclone-filters-row.is-off .bloodclone-filters-row-text{opacity:.55;}',
+    '.bloodclone-filters-row-label{font-size:14px;font-weight:600;line-height:1.3;}',
+    '.bloodclone-filters-row-count{font-size:12px;color:#a39e93;line-height:1.35;}',
+    '.bloodclone-filters-switch{appearance:none;-webkit-appearance:none;flex:0 0 auto;width:44px;height:26px;margin:0;border-radius:999px;border:1px solid #454556;background:#34343f;position:relative;cursor:pointer;transition:background .15s ease,border-color .15s ease;}',
+    '.bloodclone-filters-switch::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .15s ease;}',
+    '.bloodclone-filters-switch:checked{background:#ffb224;border-color:#ffb224;}',
+    '.bloodclone-filters-switch:checked::after{transform:translateX(18px);}',
+    '.bloodclone-filters-switch:disabled{opacity:.45;cursor:not-allowed;}',
+    '.bloodclone-filters-empty{margin-top:4px;padding:12px;border-radius:10px;border:1px dashed #34343f;color:#a39e93;font-size:12.5px;line-height:1.5;}',
+    '.bloodclone-filters-status{min-height:1.4em;margin-bottom:10px;font-size:12.5px;line-height:1.45;color:#c9c3b2;}',
+    '.bloodclone-filters-status:empty{display:none;}',
+    '.bloodclone-filters-reset{width:100%;min-height:38px;padding:8px 12px;border-radius:9px;border:1px solid rgba(255,178,36,.55);background:transparent;color:#ffb224;font:600 13px system-ui,sans-serif;cursor:pointer;transition:background .12s ease;}',
+    '.bloodclone-filters-reset:hover{background:rgba(255,178,36,.12);}',
+    '.bloodclone-filters-panel .bloodclone-filters-switch:focus-visible,.bloodclone-filters-panel .bloodclone-filters-reset:focus-visible,.bloodclone-filters-panel .bloodclone-filters-close:focus-visible{outline:3px solid #ffb224;outline-offset:2px;}',
+    '.bloodclone-filters-panel:focus{outline:none;}',
+    '.bloodclone-filters-panel:focus-visible{outline:2px solid #ffb224;outline-offset:-2px;}',
+    '@media (max-width:480px){.bloodclone-filters-panel{right:8px;left:8px;bottom:8px;width:auto;max-height:calc(100vh - 16px);}}',
+    '@media (max-height:560px){.bloodclone-filters-panel{max-height:calc(100vh - 16px);}}'
+  ].join('\n');
+
+  function ensureFilterStyles() {
+    try {
+      if (document.getElementById('bloodclone-filters-styles')) return;
+      var style = creatorEl('style');
+      style.id = 'bloodclone-filters-styles';
+      style.textContent = FILTER_CSS;
+      (document.head || document.documentElement).appendChild(style);
+    } catch (e) { /* styles are best-effort */ }
+  }
+
+  function filterSceneCountText(n) {
+    var count = (typeof n === 'number' && isFinite(n)) ? Math.floor(n) : 0;
+    return count + (count === 1 ? ' scene' : ' scenes');
+  }
+
+  function filterSubtitleText() {
+    if (!assetId) return 'No title detected on this page.';
+    return filterHasOverride
+      ? 'This title only \u00b7 this title has its own setting'
+      : 'This title only \u00b7 using your all-titles setting';
+  }
+
+  function filterRefreshEffective() {
+    var resolved = filterResolveDisabled();
+    filterEffectiveDisabled = filterNormalizeDisabled(resolved.disabled);
+    filterHasOverride = !!resolved.hasAssetOverride;
+  }
+
+  function filterSyncFooter() {
+    if (filterEls.sub) filterEls.sub.textContent = filterSubtitleText();
+    if (filterEls.status) {
+      if (filterStatusOverride) {
+        filterEls.status.textContent = filterStatusOverride;
+      } else {
+        var total = baseIntervals.length;
+        var active = Math.min(total, filterActiveCount());
+        if (total === 0) active = 0;
+        filterEls.status.textContent = 'Filtering ' + active + ' of ' + total +
+          (total === 1 ? ' scene' : ' scenes');
+      }
+    }
+    if (filterEls.resetBtn) {
+      filterEls.resetBtn.hidden = !(assetId && filterHasOverride);
+    }
+  }
+
+  function filterFindRowCheckbox(key) {
+    try {
+      if (!filterEls.rows) return null;
+      var rows = filterEls.rows.querySelectorAll('.bloodclone-filters-row');
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute('data-cat') === key) {
+          return rows[i].querySelector('input[type="checkbox"]');
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  // (Re)build the category rows from the categories present on this title.
+  // Only called on open / when the present-set changes underneath an open
+  // panel -- ordinary toggles sync the existing row DOM (no rebuild, so
+  // focus on the switch being toggled is never lost).
+  function filterRenderRows() {
+    if (!filterEls.rows) return;
+    filterRefreshEffective();
+    var rowsEl = filterEls.rows;
+    rowsEl.textContent = '';
+    var summary = [];
+    try { summary = filterSummarizeCategories(baseIntervals); } catch (e) { summary = []; }
+    function showEmpty(text) {
+      var empty = creatorEl('div', 'bloodclone-filters-empty', text);
+      rowsEl.appendChild(empty);
+    }
+    if (!assetId) {
+      showEmpty('No title detected on this page \u2014 open a title on Peacock, Disney+, or Hulu during playback.');
+    } else if (!baseIntervals.length) {
+      showEmpty('No filtered scenes found for this title.');
+    } else if (!summary.length) {
+      showEmpty('No categories found for this title.');
+    } else {
+      summary.forEach(function (entry) {
+        var key = entry.key;
+        var label = entry.label || filterCategoryLabel(key);
+        var isOff = filterEffectiveDisabled.indexOf(key) >= 0;
+        var row = creatorEl('div', 'bloodclone-filters-row' + (isOff ? ' is-off' : ''));
+        row.setAttribute('data-cat', key);
+        var input = creatorEl('input', 'bloodclone-filters-switch');
+        input.type = 'checkbox';
+        input.id = 'bloodclone-filters-cat-' + key;
+        input.checked = !isOff;
+        input.setAttribute('data-cat', key);
+        input.setAttribute('aria-label', 'Filter ' + String(label).toLowerCase() + ' scenes');
+        input.addEventListener('change', (function (k) {
+          return function () { filterToggleCategory(k, !!input.checked); };
+        }(key)));
+        row.appendChild(input);
+        var textEl = creatorEl('label', 'bloodclone-filters-row-text');
+        textEl.setAttribute('for', input.id);
+        textEl.appendChild(creatorEl('span', 'bloodclone-filters-row-label', label));
+        textEl.appendChild(creatorEl('span', 'bloodclone-filters-row-count', filterSceneCountText(entry.count)));
+        row.appendChild(textEl);
+        rowsEl.appendChild(row);
+      });
+    }
+    filterSyncFooter();
+  }
+
+  // Sync the open panel from current prefs/playback state. With
+  // allowRebuild, a changed present-category set rebuilds the rows (and
+  // restores focus to the same category switch when there was one);
+  // otherwise only checkbox states, row dimming, counts, and the footer
+  // are updated in place.
+  function filterSyncPanel(allowRebuild) {
+    if (!filterPanel || !filterEls.rows) return;
+    filterRefreshEffective();
+    var summary = [];
+    try { summary = filterSummarizeCategories(baseIntervals); } catch (e) { summary = []; }
+    var desiredKeys = (assetId && baseIntervals.length) ? summary.map(function (e2) { return e2.key; }) : [];
+    var currentKeys = [];
+    try {
+      var rowNodes = filterEls.rows.querySelectorAll('.bloodclone-filters-row');
+      for (var i = 0; i < rowNodes.length; i++) currentKeys.push(rowNodes[i].getAttribute('data-cat'));
+    } catch (e) { currentKeys = []; }
+    var sameKeys = currentKeys.length === desiredKeys.length &&
+      currentKeys.every(function (k, idx) { return k === desiredKeys[idx]; });
+    if (!sameKeys && allowRebuild) {
+      var focusKey = null;
+      try {
+        var ae = document.activeElement;
+        if (ae && ae.getAttribute && filterPanel.contains(ae)) focusKey = ae.getAttribute('data-cat');
+      } catch (e) { /* ignore */ }
+      filterRenderRows();
+      if (focusKey) {
+        try {
+          var restored = filterFindRowCheckbox(focusKey);
+          if (restored && restored.focus) restored.focus();
+        } catch (e) { /* ignore */ }
+      }
+      return;
+    }
+    try {
+      var rows2 = filterEls.rows.querySelectorAll('.bloodclone-filters-row');
+      for (var r = 0; r < rows2.length; r++) {
+        var row = rows2[r];
+        var key = row.getAttribute('data-cat');
+        var isOff = filterEffectiveDisabled.indexOf(key) >= 0;
+        var cb = row.querySelector('input[type="checkbox"]');
+        if (cb) cb.checked = !isOff;
+        if (isOff) row.classList.add('is-off');
+        else row.classList.remove('is-off');
+        for (var s = 0; s < summary.length; s++) {
+          if (summary[s].key === key) {
+            var countEl = row.querySelector('.bloodclone-filters-row-count');
+            if (countEl) countEl.textContent = filterSceneCountText(summary[s].count);
+            break;
+          }
+        }
+      }
+    } catch (e) { /* row sync is best-effort */ }
+    filterSyncFooter();
+  }
+
+  // Persist categoryFilterPrefs, warning in the footer status line when
+  // storage is unavailable or the write reports an error. Local state
+  // (already applied by the caller) always stays.
+  function filterPersistPrefs(prefsToStore) {
+    if (!creatorStorageAvailable()) {
+      filterStatusOverride = 'Storage unavailable \u2014 this applies for this tab only.';
+      filterSyncPanel(false);
+      return;
+    }
+    try {
+      chrome.storage.local.set({ categoryFilterPrefs: prefsToStore }, function () {
+        try {
+          if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) {
+            filterStatusOverride = 'Couldn\u2019t save that setting.';
+            filterSyncPanel(false);
+          }
+        } catch (e) {
+          filterStatusOverride = 'Couldn\u2019t save that setting.';
+          try { filterSyncPanel(false); } catch (ignored) { /* ignore */ }
+        }
+      });
+    } catch (e) {
+      filterStatusOverride = 'Storage unavailable \u2014 this applies for this tab only.';
+      filterSyncPanel(false);
+    }
+  }
+
+  function filterToggleCategory(key, enabled) {
+    if (!assetId) return;
+    var effective = filterResolveDisabled();
+    var newDisabled = filterWithCategoryToggled(effective.disabled, key, enabled);
+    var byAssetCopy = {};
+    Object.keys(categoryPrefs.byAsset || {}).forEach(function (id) {
+      byAssetCopy[id] = (categoryPrefs.byAsset[id] || []).slice();
+    });
+    byAssetCopy[assetId] = newDisabled.slice();
+    var newPrefs = { disabled: (categoryPrefs.disabled || []).slice(), byAsset: byAssetCopy };
+    var prefsToStore = filterNormalizePrefs(newPrefs);
+    // Apply locally right away (playback keeps running on these prefs),
+    // then persist. The first toggle snapshots the inherited all-titles
+    // list into this title's own entry.
+    filterStatusOverride = null;
+    categoryPrefs = filterNormalizePrefs(newPrefs);
+    refreshCategoryPlaybackState();
+    filterSyncPanel(false);
+    filterPersistPrefs(prefsToStore);
+    log('category toggled', { assetId: assetId, key: key, enabled: !!enabled, disabled: filterEffectiveDisabled.slice() });
+  }
+
+  function filterResetTitle() {
+    if (!assetId) return;
+    var byAssetCopy = {};
+    Object.keys(categoryPrefs.byAsset || {}).forEach(function (id) {
+      if (id !== assetId) byAssetCopy[id] = (categoryPrefs.byAsset[id] || []).slice();
+    });
+    var newPrefs = { disabled: (categoryPrefs.disabled || []).slice(), byAsset: byAssetCopy };
+    var prefsToStore = filterNormalizePrefs(newPrefs);
+    filterStatusOverride = null;
+    categoryPrefs = filterNormalizePrefs(newPrefs);
+    refreshCategoryPlaybackState();
+    // Sync without rebuilding row DOM nodes; the Reset button itself
+    // hides once the override is gone, so move keyboard focus to the
+    // panel rather than dropping it to the page when it had focus.
+    filterSyncPanel(false);
+    try {
+      if (filterEls.resetBtn && filterPanel && document.activeElement === filterEls.resetBtn) {
+        filterPanel.focus();
+      }
+    } catch (e) { /* ignore */ }
+    filterPersistPrefs(prefsToStore);
+    log('category prefs reset for title', { assetId: assetId });
+  }
+
+  function buildFilterPanel() {
+    if (filterPanel) return filterPanel;
+    ensureFilterStyles();
+
+    var panel = creatorEl('div', 'bloodclone-filters-panel');
+    panel.hidden = true;
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Filter settings');
+    panel.setAttribute('tabindex', '-1');
+
+    var head = creatorEl('div', 'bloodclone-filters-head');
+    var headLeft = creatorEl('div');
+    headLeft.appendChild(creatorEl('div', 'bloodclone-filters-head-title', 'Filter settings'));
+    var subLine = creatorEl('div', 'bloodclone-filters-head-sub');
+    subLine.textContent = filterSubtitleText();
+    headLeft.appendChild(subLine);
+    head.appendChild(headLeft);
+    var closeBtn = creatorEl('button', 'bloodclone-filters-close', '\u00d7');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close filter settings');
+    closeBtn.addEventListener('click', function () { closeFilterPanel(); });
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+
+    var body = creatorEl('div', 'bloodclone-filters-body');
+    body.appendChild(creatorEl('p', 'bloodclone-filters-hint',
+      'Choose what CoverScene filters. Turn a category off and its scenes play unfiltered. Changes apply right away.'));
+    var rowsEl = creatorEl('div');
+    body.appendChild(rowsEl);
+    panel.appendChild(body);
+
+    var foot = creatorEl('div', 'bloodclone-filters-foot');
+    var statusEl = creatorEl('div', 'bloodclone-filters-status');
+    statusEl.setAttribute('aria-live', 'polite');
+    statusEl.setAttribute('aria-atomic', 'true');
+    foot.appendChild(statusEl);
+    var resetBtn = creatorEl('button', 'bloodclone-filters-reset', 'Reset this title');
+    resetBtn.type = 'button';
+    resetBtn.hidden = true;
+    resetBtn.setAttribute('aria-label', 'Reset this title to your all-titles setting');
+    resetBtn.addEventListener('click', function () { filterResetTitle(); });
+    foot.appendChild(resetBtn);
+    panel.appendChild(foot);
+
+    filterPanel = panel;
+    filterEls = { sub: subLine, rows: rowsEl, status: statusEl, resetBtn: resetBtn, closeBtn: closeBtn };
+    return panel;
+  }
+
+  function openFilterPanel() {
+    try {
+      closeCreatorPanel(); // opening either panel closes the other
+      filterOpen = true;
+      buildFilterPanel();
+      if (filterPanel) filterPanel.hidden = false;
+      reparentCreatorNodes();
+      filterRenderRows();
+      try { if (filterPanel) filterPanel.focus(); } catch (e) { /* ignore */ }
+      log('filter settings panel opened', { assetId: assetId });
+    } catch (e) { log('filter settings panel open failed', e); }
+  }
+
+  function closeFilterPanel() {
+    var hadFocusInside = false;
+    try {
+      hadFocusInside = !!(filterPanel && document.activeElement &&
+        filterPanel.contains(document.activeElement));
+    } catch (e) { /* ignore */ }
+    filterOpen = false;
+    try {
+      if (hadFocusInside && document.activeElement && document.activeElement.blur) {
+        try { document.activeElement.blur(); } catch (e) { /* ignore */ }
+      }
+      if (filterPanel) filterPanel.hidden = true;
+      reparentCreatorNodes();
+    } catch (e) { /* ignore */ }
+  }
+
+  function toggleFilterPanel() {
+    if (filterOpen) closeFilterPanel();
+    else openFilterPanel();
   }
 
   // ---------------------------------------------------------------- test mode ---------------------------------------------------------
@@ -3366,6 +4029,7 @@
   // location.href once a second and re-resolve asset + video on change.
   function resetForNavigation() {
     resetCreatorForNavigation(); // panel closes cleanly
+    closeFilterPanel(); // per-title rows must never survive into the next title
     teardownActionEffects(); // restore muted/filter/rate/tracks on the old element before dropping it
     videoEl = null;
     pendingSeek = false;
@@ -3381,6 +4045,7 @@
     lastRemainText = null;
     if (mapper) mapper.reset(); // ad offset is per-asset/playback session
     ccGuardWords = null; // recomputed by loadIntervals for the new asset (teardown above already ended the guard)
+    enabledBase = []; // category-enabled intervals for the new asset; set by loadIntervals
     testInterval = null; // old test window is meaningless for a new asset;
     // testCreated stays true: the test interval is created once per page load
     recomputeIntervals();
@@ -3407,7 +4072,7 @@
   try {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener(function (changes, areaName) {
-        if (areaName === 'local' && changes && changes.intervalsByAsset) {
+        if (areaName === 'local' && changes && (changes.intervalsByAsset || changes.categoryFilterPrefs)) {
           loadIntervals();
         }
       });

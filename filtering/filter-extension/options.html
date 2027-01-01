@@ -14,6 +14,8 @@
   .filter .meta { color: #555; font-size: .9rem; }
   button { margin-right: .4rem; }
   label { display: block; margin-top: 1rem; }
+  .cat-pref { display: flex; align-items: center; gap: .5rem; margin: .35rem 0; }
+  .cat-pref input { margin: 0; }
 </style>
 </head>
 <body>
@@ -24,6 +26,10 @@
   automatically on that title in Peacock / Disney+ / Hulu; all imported files are
   kept in the library below and can be re-exported in any format.
 </p>
+
+<h2>Categories to filter (all titles)</h2>
+<p class="hint">Defaults for every title. During playback, Ctrl/Cmd+Shift+F opens a per-title panel that overrides these for the title you&rsquo;re watching. Titles with no setting of their own use these.</p>
+<div id="categoryPrefs"></div>
 
 <label>Filter file
   <input type="file" id="file" accept=".json,.syft.json,.skp,.mcf,text/plain,application/json">
@@ -37,6 +43,7 @@
 <div id="library"><p class="hint">None imported yet.</p></div>
 <button id="clearAll" type="button">Remove all imported filters</button>
 
+<script src="core.js"></script>
 <script src="filterfile.js"></script>
 <script src="options.js"></script>
 </body>

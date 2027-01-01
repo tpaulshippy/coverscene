@@ -12,6 +12,16 @@
   'use strict';
 
   var FF = globalThis.BLOODCLONE_FILTERFILE;
+  var CORE = globalThis.BLOODCLONE_CORE || null; // core.js, loaded before this script
+  var CATEGORY_ORDER_FALLBACK = ['nudity', 'sexual_activity', 'kissing', 'immodesty', 'sex', 'violence', 'gore', 'substance_use', 'language', 'frightening_disturbing', 'medical_body_process', 'vulgar_gesture', 'other'];
+  var CATEGORY_LABELS_FALLBACK = {
+    nudity: 'Nudity', sexual_activity: 'Sexual activity', kissing: 'Kissing',
+    immodesty: 'Immodesty', sex: 'Sex', violence: 'Violence', gore: 'Gore',
+    substance_use: 'Substance use', language: 'Language',
+    frightening_disturbing: 'Frightening / disturbing',
+    medical_body_process: 'Medical / body process',
+    vulgar_gesture: 'Vulgar gesture', other: 'Other'
+  };
   var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
   var statusEl = document.getElementById('status');
   var libraryEl = document.getElementById('library');
@@ -29,6 +39,134 @@
 
   function storageSet(obj) {
     return new Promise(function (resolve) { chrome.storage.local.set(obj, resolve); });
+  }
+
+  // Like storageSet, but rejects when the write reports an error.
+  function storageSetChecked(obj) {
+    return new Promise(function (resolve, reject) {
+      try {
+        chrome.storage.local.set(obj, function () {
+          try {
+            if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message || 'storage error'));
+              return;
+            }
+          } catch (e) { /* fall through to resolve */ }
+          resolve();
+        });
+      } catch (e) { reject(e); }
+    });
+  }
+
+  // ---- category prefs (all-titles defaults) -------------------------------
+  // Storage shape: { disabled: [...global], byAsset: {assetId: [...]} }.
+  // CORE helpers win when present, with local fallbacks.
+  function categoryOrder() {
+    if (CORE && Array.isArray(CORE.FILTER_CATEGORY_ORDER) && CORE.FILTER_CATEGORY_ORDER.length) {
+      var out = [];
+      CORE.FILTER_CATEGORY_ORDER.forEach(function (k) {
+        if (typeof k === 'string' && k && out.indexOf(k) < 0) out.push(k);
+      });
+      if (out.length) return out;
+    }
+    return CATEGORY_ORDER_FALLBACK.slice();
+  }
+
+  function categoryLabel(key) {
+    if (CORE && CORE.FILTER_CATEGORY_LABELS &&
+        typeof CORE.FILTER_CATEGORY_LABELS[key] === 'string' && CORE.FILTER_CATEGORY_LABELS[key]) {
+      return CORE.FILTER_CATEGORY_LABELS[key];
+    }
+    return CATEGORY_LABELS_FALLBACK[key] || String(key || '');
+  }
+
+  function normalizeDisabledCategoryList(list) {
+    var source = list;
+    if (CORE && typeof CORE.normalizeDisabledCategoryList === 'function') {
+      try {
+        var normalized = CORE.normalizeDisabledCategoryList(Array.isArray(list) ? list.slice() : list);
+        if (Array.isArray(normalized)) source = normalized;
+      } catch (e) { source = list; }
+    }
+    var order = categoryOrder();
+    var out = [];
+    if (Array.isArray(source)) {
+      source.forEach(function (k) {
+        if (typeof k === 'string' && order.indexOf(k) >= 0 && out.indexOf(k) < 0) out.push(k);
+      });
+    }
+    out.sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
+    return out;
+  }
+
+  function normalizeCategoryPrefs(raw) {
+    var prefs = { disabled: [], byAsset: {} };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return prefs;
+    prefs.disabled = normalizeDisabledCategoryList(raw.disabled);
+    if (raw.byAsset && typeof raw.byAsset === 'object' && !Array.isArray(raw.byAsset)) {
+      Object.keys(raw.byAsset).forEach(function (id) {
+        if (id) prefs.byAsset[id] = normalizeDisabledCategoryList(raw.byAsset[id]);
+      });
+    }
+    return prefs;
+  }
+
+  function withCategoryToggled(list, key, enabled) {
+    if (CORE && typeof CORE.withCategoryToggled === 'function') {
+      try {
+        var toggled = CORE.withCategoryToggled(Array.isArray(list) ? list.slice() : list, key, !!enabled);
+        if (Array.isArray(toggled)) return normalizeDisabledCategoryList(toggled);
+      } catch (e) { /* fall through to the local toggle */ }
+    }
+    var out = normalizeDisabledCategoryList(list);
+    var idx = out.indexOf(key);
+    if (enabled) {
+      if (idx >= 0) out.splice(idx, 1);
+    } else if (idx < 0 && categoryOrder().indexOf(key) >= 0) {
+      out.push(key);
+    }
+    return normalizeDisabledCategoryList(out);
+  }
+
+  function renderCategoryPrefs(prefs) {
+    var container = document.getElementById('categoryPrefs');
+    if (!container) return;
+    var disabled = normalizeDisabledCategoryList(prefs && prefs.disabled);
+    container.textContent = '';
+    categoryOrder().forEach(function (key) {
+      var label = categoryLabel(key);
+      var row = document.createElement('label');
+      row.className = 'cat-pref';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = disabled.indexOf(key) < 0;
+      cb.setAttribute('aria-label', 'Filter ' + String(label).toLowerCase() + ' scenes');
+      cb.addEventListener('change', function () {
+        onCategoryToggle(key, !!cb.checked, cb).catch(function (e) {
+          setStatus('Couldn\u2019t save that setting: ' + (e && e.message ? e.message : e), true);
+        });
+      });
+      row.appendChild(cb);
+      var span = document.createElement('span');
+      span.textContent = label;
+      row.appendChild(span);
+      container.appendChild(row);
+    });
+  }
+
+  async function onCategoryToggle(key, checked, cb) {
+    try {
+      var r = await storageGet(['categoryFilterPrefs']);
+      var prefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
+      var newDisabled = withCategoryToggled(prefs.disabled, key, checked);
+      var newPrefs = { disabled: newDisabled, byAsset: prefs.byAsset };
+      await storageSetChecked({ categoryFilterPrefs: newPrefs });
+      renderCategoryPrefs(newPrefs);
+      setStatus('Saved. Applies to all titles without their own setting.');
+    } catch (e) {
+      if (cb) cb.checked = !checked; // revert to the pre-toggle state
+      throw e;
+    }
   }
 
   function filterKey(flt) {
@@ -85,14 +223,18 @@
       del.type = 'button';
       del.textContent = 'Remove';
       del.addEventListener('click', async function () {
-        var r = await storageGet(['importedFilters', 'intervalsByAsset']);
+        var r = await storageGet(['importedFilters', 'intervalsByAsset', 'categoryFilterPrefs']);
         var list = (r.importedFilters || []).filter(function (_f, i) { return i !== idx; });
         var byAsset = r.intervalsByAsset || {};
+        var catPrefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
         var removed = (r.importedFilters || [])[idx];
         if (removed) {
-          Object.keys(FF.intervalsByAsset(removed)).forEach(function (id) { delete byAsset[id]; });
+          Object.keys(FF.intervalsByAsset(removed)).forEach(function (id) {
+            delete byAsset[id];
+            delete catPrefs.byAsset[id]; // prune this title's category override too
+          });
         }
-        await storageSet({ importedFilters: list, intervalsByAsset: byAsset });
+        await storageSet({ importedFilters: list, intervalsByAsset: byAsset, categoryFilterPrefs: catPrefs });
         renderLibrary(list);
         setStatus('Removed.');
       });
@@ -138,17 +280,20 @@
   });
 
   document.getElementById('clearAll').addEventListener('click', async function () {
-    var r = await storageGet(['importedFilters']);
+    var r = await storageGet(['importedFilters', 'categoryFilterPrefs']);
     var byAsset = {};
     (r.importedFilters || []).forEach(function (flt) {
       Object.assign(byAsset, FF.intervalsByAsset(flt));
     });
-    await storageSet({ importedFilters: [], intervalsByAsset: {} });
+    var catPrefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
+    catPrefs.byAsset = {}; // drop every per-title override; keep the all-titles defaults
+    await storageSet({ importedFilters: [], intervalsByAsset: {}, categoryFilterPrefs: catPrefs });
     renderLibrary([]);
     setStatus('Removed all imported filters' + (Object.keys(byAsset).length ? ' (bundled intervals still apply).' : '.'));
   });
 
-  storageGet(['importedFilters']).then(function (r) {
+  storageGet(['importedFilters', 'categoryFilterPrefs']).then(function (r) {
     renderLibrary(r.importedFilters || []);
+    renderCategoryPrefs(normalizeCategoryPrefs(r.categoryFilterPrefs));
   }).catch(function (e) { setStatus('Storage unavailable: ' + e, true); });
 })();

@@ -633,6 +633,266 @@
     return merged;
   }
 
+  // ---- playback filter-settings categories ---------------------------------
+  // Pure logic for the per-category enable/disable settings panel: each
+  // segment maps to one or more category keys (scanner tags win over the
+  // CMN-bucket category), and a segment stays enabled when at least one
+  // of its keys is not disabled. Keys, labels and the field map follow
+  // the Lane A contract exactly (designer lane codes against these).
+  var FILTER_CATEGORY_ORDER = ['nudity', 'sexual_activity', 'kissing', 'immodesty', 'sex', 'violence', 'gore', 'substance_use', 'language', 'frightening_disturbing', 'medical_body_process', 'vulgar_gesture', 'other'];
+
+  var FILTER_CATEGORY_LABELS = {
+    nudity: 'Nudity',
+    sexual_activity: 'Sexual activity',
+    kissing: 'Kissing',
+    immodesty: 'Immodesty',
+    sex: 'Sex',
+    violence: 'Violence',
+    gore: 'Gore',
+    substance_use: 'Substance use',
+    language: 'Language',
+    frightening_disturbing: 'Frightening / disturbing',
+    medical_body_process: 'Medical / body process',
+    vulgar_gesture: 'Vulgar gesture',
+    other: 'Other'
+  };
+
+  // The 10 scanner tags (identity in the field map below).
+  var FILTER_SCANNER_TAGS = ['nudity', 'sexual_activity', 'kissing', 'immodesty', 'violence', 'gore', 'substance_use', 'medical_body_process', 'vulgar_gesture', 'frightening_disturbing'];
+
+  // Field map: CMN category values (and unknown-tag fallback) -> panel
+  // keys, with identity for the 10 scanner tags.
+  var FILTER_CATEGORY_FIELD_MAP = {
+    sex: 'sex',
+    violence: 'violence',
+    language: 'language',
+    substance: 'substance_use',
+    intense: 'frightening_disturbing',
+    other: 'other',
+    profanity: 'language',
+    drugs: 'substance_use',
+    nudity: 'nudity',
+    sexual_activity: 'sexual_activity',
+    kissing: 'kissing',
+    immodesty: 'immodesty',
+    gore: 'gore',
+    substance_use: 'substance_use',
+    medical_body_process: 'medical_body_process',
+    vulgar_gesture: 'vulgar_gesture',
+    frightening_disturbing: 'frightening_disturbing'
+  };
+
+  function mapFilterCategoryField(raw) {
+    if (typeof raw !== 'string') return null;
+    var key = raw.trim().toLowerCase();
+    if (!key) return null;
+    return Object.prototype.hasOwnProperty.call(FILTER_CATEGORY_FIELD_MAP, key)
+      ? FILTER_CATEGORY_FIELD_MAP[key] : null;
+  }
+
+  // segmentCategoryKeys(seg) -> deduped category keys in canonical order.
+  // Tags win over seg.category when they yield at least one key; otherwise
+  // seg.category through the field map, else ['other']. Null/non-object
+  // seg -> [].
+  function segmentCategoryKeys(seg) {
+    if (!seg || typeof seg !== 'object') return [];
+    var found = [];
+    if (Array.isArray(seg.tags)) {
+      for (var i = 0; i < seg.tags.length; i++) {
+        var rawTag = seg.tags[i];
+        if (typeof rawTag !== 'string') continue;
+        var tag = rawTag.trim().toLowerCase();
+        if (!tag) continue;
+        var key = null;
+        if (tag.indexOf('profanity:') === 0 && tag.length > 'profanity:'.length) {
+          key = 'language';
+        } else if (FILTER_SCANNER_TAGS.indexOf(tag) >= 0) {
+          key = tag;
+        } else {
+          key = mapFilterCategoryField(tag);
+        }
+        if (key && found.indexOf(key) < 0) found.push(key);
+      }
+    }
+    if (found.length) {
+      return FILTER_CATEGORY_ORDER.filter(function (k) { return found.indexOf(k) >= 0; });
+    }
+    var fromCategory = mapFilterCategoryField(seg.category);
+    return [fromCategory || 'other'];
+  }
+
+  // summarizeCategories(list) -> [{key,label,count}] for categories
+  // present on sane segments only, in canonical order. Multi-key
+  // segments count once in each key. Non-array -> [].
+  function summarizeCategories(list) {
+    if (!Array.isArray(list)) return [];
+    var counts = {};
+    var sane = saneIntervals(list);
+    for (var i = 0; i < sane.length; i++) {
+      var keys = segmentCategoryKeys(sane[i]);
+      for (var j = 0; j < keys.length; j++) {
+        counts[keys[j]] = (counts[keys[j]] || 0) + 1;
+      }
+    }
+    var out = [];
+    for (var k = 0; k < FILTER_CATEGORY_ORDER.length; k++) {
+      var key = FILTER_CATEGORY_ORDER[k];
+      if (counts[key]) {
+        out.push({ key: key, label: FILTER_CATEGORY_LABELS[key], count: counts[key] });
+      }
+    }
+    return out;
+  }
+
+  // normalizeDisabledCategoryList(list) -> deduped valid keys in
+  // canonical order. Accepts array or Set; drops non-strings/unknown
+  // keys; junk -> [].
+  function normalizeDisabledCategoryList(list) {
+    var items = null;
+    if (Array.isArray(list)) items = list;
+    else if (list instanceof Set) items = Array.from(list);
+    else return [];
+    var seen = new Set();
+    for (var i = 0; i < items.length; i++) {
+      var raw = items[i];
+      if (typeof raw !== 'string') continue;
+      var key = raw.trim().toLowerCase();
+      if (FILTER_CATEGORY_ORDER.indexOf(key) >= 0) seen.add(key);
+    }
+    return FILTER_CATEGORY_ORDER.filter(function (k) { return seen.has(k); });
+  }
+
+  // isCategorySegmentEnabled(seg, disabled) -> enabled iff at least one
+  // of the segment's keys is not disabled (any-enabled union). Empty
+  // keys (null/non-object seg) -> true, fail-closed filtering of junk is
+  // left to saneIntervals callers. Disabled may be array or Set.
+  function isCategorySegmentEnabled(seg, disabled) {
+    var keys = segmentCategoryKeys(seg);
+    if (!keys.length) return true;
+    var normalized = normalizeDisabledCategoryList(disabled);
+    for (var i = 0; i < keys.length; i++) {
+      if (normalized.indexOf(keys[i]) < 0) return true;
+    }
+    return false;
+  }
+
+  // filterSegmentsByCategory(list, disabled) -> enabled sane segments
+  // (same object refs, input order). Non-array -> [].
+  function filterSegmentsByCategory(list, disabled) {
+    if (!Array.isArray(list)) return [];
+    var normalized = normalizeDisabledCategoryList(disabled);
+    return saneIntervals(list).filter(function (seg) {
+      var keys = segmentCategoryKeys(seg);
+      if (!keys.length) return true;
+      for (var i = 0; i < keys.length; i++) {
+        if (normalized.indexOf(keys[i]) < 0) return true;
+      }
+      return false;
+    });
+  }
+
+  // countFilteredSegments(list, disabled) -> number of enabled sane
+  // segments (distinct segments, not per-key counts).
+  function countFilteredSegments(list, disabled) {
+    return filterSegmentsByCategory(list, disabled).length;
+  }
+
+  // withCategoryToggled(list, key, enabled) -> NEW normalized disabled
+  // list in canonical order: enabled===true removes key, otherwise adds
+  // it. Unknown key -> copy of the normalized list unchanged.
+  function withCategoryToggled(list, key, enabled) {
+    var normalized = normalizeDisabledCategoryList(list);
+    if (typeof key !== 'string') return normalized.slice();
+    var normalizedKey = key.trim().toLowerCase();
+    if (FILTER_CATEGORY_ORDER.indexOf(normalizedKey) < 0) return normalized.slice();
+    var next = normalized.filter(function (k) { return k !== normalizedKey; });
+    if (enabled !== true) next.push(normalizedKey);
+    return FILTER_CATEGORY_ORDER.filter(function (k) { return next.indexOf(k) >= 0; });
+  }
+
+  // resolveCategoryDisabled(prefs, assetId) -> {disabled, hasAssetOverride}.
+  // Prefs shape {disabled:[global], byAsset:{assetId:[keys]}}. An ARRAY
+  // byAsset entry for the asset (even empty) wins over the global list;
+  // lookup is exact first, then case-insensitive. Junk/null prefs are
+  // tolerated (global []); null assetId -> global, override=false.
+  function resolveCategoryDisabled(prefs, assetId) {
+    var p = prefs && typeof prefs === 'object' ? prefs : {};
+    var globalDisabled = normalizeDisabledCategoryList(p.disabled);
+    if (assetId === null || assetId === undefined) {
+      return { disabled: globalDisabled, hasAssetOverride: false };
+    }
+    var byAsset = p.byAsset && typeof p.byAsset === 'object' ? p.byAsset : null;
+    if (!byAsset) return { disabled: globalDisabled, hasAssetOverride: false };
+    var assetKey = String(assetId);
+    if (Object.prototype.hasOwnProperty.call(byAsset, assetKey) &&
+        Array.isArray(byAsset[assetKey])) {
+      return {
+        disabled: normalizeDisabledCategoryList(byAsset[assetKey]),
+        hasAssetOverride: true
+      };
+    }
+    var lowered = assetKey.toLowerCase();
+    var keys = Object.keys(byAsset);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].toLowerCase() !== lowered) continue;
+      if (!Array.isArray(byAsset[keys[i]])) continue;
+      return {
+        disabled: normalizeDisabledCategoryList(byAsset[keys[i]]),
+        hasAssetOverride: true
+      };
+    }
+    return { disabled: globalDisabled, hasAssetOverride: false };
+  }
+
+  // enrichSegmentCategories(list, metadataList) -> NEW array of shallow
+  // copies of the sane segments in list. A segment missing a usable
+  // category (no non-empty string category) and/or tags (no non-empty
+  // tags array) is filled from the FIRST metadata segment with the same
+  // start/end rounded to ms: category copied when a non-empty string,
+  // tags copied as a string-filtered copy when non-empty. Existing
+  // values are never overwritten and inputs are never mutated.
+  // Non-array list -> []; junk metadata skipped (matched by finite
+  // numeric start/end only, regardless of other sanity).
+  function enrichSegmentCategories(list, metadataList) {
+    if (!Array.isArray(list)) return [];
+    var byTime = new Map();
+    if (Array.isArray(metadataList)) {
+      for (var m = 0; m < metadataList.length; m++) {
+        var meta = metadataList[m];
+        if (!meta || typeof meta !== 'object') continue;
+        if (typeof meta.start !== 'number' || typeof meta.end !== 'number' ||
+            !isFinite(meta.start) || !isFinite(meta.end)) continue;
+        var metaKey = roundMs(meta.start) + '|' + roundMs(meta.end);
+        if (!byTime.has(metaKey)) byTime.set(metaKey, meta);
+      }
+    }
+    var sane = saneIntervals(list);
+    var out = [];
+    for (var i = 0; i < sane.length; i++) {
+      var seg = sane[i];
+      var copy = {};
+      for (var field in seg) {
+        if (Object.prototype.hasOwnProperty.call(seg, field)) copy[field] = seg[field];
+      }
+      var needsCategory = !(typeof seg.category === 'string' && seg.category.length > 0);
+      var needsTags = !(Array.isArray(seg.tags) && seg.tags.length > 0);
+      if (needsCategory || needsTags) {
+        var match = byTime.get(roundMs(seg.start) + '|' + roundMs(seg.end));
+        if (match) {
+          if (needsCategory && typeof match.category === 'string' && match.category.length > 0) {
+            copy.category = match.category;
+          }
+          if (needsTags && Array.isArray(match.tags)) {
+            var filtered = match.tags.filter(function (t) { return typeof t === 'string'; });
+            if (filtered.length) copy.tags = filtered;
+          }
+        }
+      }
+      out.push(copy);
+    }
+    return out;
+  }
+
   globalThis.BLOODCLONE_CORE = {
     parseAssetId: parseAssetId,
     saneIntervals: saneIntervals,
@@ -653,6 +913,17 @@
     cuesToLanguageSegments: cuesToLanguageSegments,
     profanityTagWords: profanityTagWords,
     JUMP_TOLERANCE_S: JUMP_TOLERANCE_S,
-    MAX_AD_POD_S: MAX_AD_POD_S
+    MAX_AD_POD_S: MAX_AD_POD_S,
+    FILTER_CATEGORY_ORDER: FILTER_CATEGORY_ORDER,
+    FILTER_CATEGORY_LABELS: FILTER_CATEGORY_LABELS,
+    segmentCategoryKeys: segmentCategoryKeys,
+    summarizeCategories: summarizeCategories,
+    normalizeDisabledCategoryList: normalizeDisabledCategoryList,
+    isCategorySegmentEnabled: isCategorySegmentEnabled,
+    filterSegmentsByCategory: filterSegmentsByCategory,
+    countFilteredSegments: countFilteredSegments,
+    withCategoryToggled: withCategoryToggled,
+    resolveCategoryDisabled: resolveCategoryDisabled,
+    enrichSegmentCategories: enrichSegmentCategories
   };
 })();

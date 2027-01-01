@@ -35,6 +35,18 @@ accounts for ad pods stitched into the player's timeline, so timestamps
 stay aligned with the movie timeline. When segments overlap, only the
 highest-precedence action applies: `skip > mute > blank > blur > fast`.
 
+During playback, `Ctrl/Cmd+Shift+F` opens a **filter settings panel**
+listing only the categories present on the title you have loaded —
+VidAngel-style, each with how many scenes it contains (e.g. “Nudity ·
+3 scenes”). Turn a category off and its scenes play unfiltered;
+changes apply immediately without pausing playback. Settings are
+per-title by default (the first toggle gives the title its own setting,
+and “Reset this title” returns it to your all-titles defaults, which
+live on the Options page). A segment tagged with several categories
+stays filtered while any of them is on. Everything is filtered by
+default, so existing setups are unchanged until you opt out of a
+category.
+
 Playback behavior is deliberately conservative:
 
 - A known title with segments but an unknowable playback position
@@ -163,8 +175,9 @@ exporting are local files, and imported filters stay in
   casting renders outside the page and cannot be filtered.
 - Hulu can lag the URL behind the actually-playing episode during
   episode transitions.
-- There is no category/level playback preference — the per-segment
-  `action` chosen in the file or creator panel is what plays.
+- Category playback preferences are on/off per category, not per
+  level — the per-segment `action` chosen in the file or creator panel
+  is what plays for scenes in an enabled category.
 
 See the [detailed extension README](filtering/filter-extension/README.md)
 for asset-ID URL patterns, the fail policy in full, and live-verification
