@@ -211,6 +211,14 @@ class TestAssetKeyAndFilterStatus(unittest.TestCase):
             {"asset": EP1_UUID, "status": "checked", "count": 0})
         self.assertEqual(cs._filter_status_from_state(st), ("checked", 0))
 
+    def test_filter_status_valid_off(self):
+        # Cuts exist but every category is disabled: published as
+        # "off" with the enabled count (0), distinct from "checked".
+        st = self._filter_state(
+            {"asset": EP1_UUID, "status": "off", "count": 0,
+             "totalCount": 12})
+        self.assertEqual(cs._filter_status_from_state(st), ("off", 0))
+
     def test_filter_status_unfiltered_passthrough(self):
         st = self._filter_state(
             {"asset": EP1_UUID, "status": "unfiltered", "count": 0})

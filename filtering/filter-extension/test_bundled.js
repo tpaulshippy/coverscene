@@ -120,6 +120,25 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   const skipBlock = src.match(/else if \(action === 'skip'\) \{[\s\S]*?\n    \}\n  \}/);
   assert.ok(skipBlock && skipBlock[0].includes('savedMuted === null') && skipBlock[0].includes('attemptSkipSeek'),
     'skip branch must mute while seeking and attempt the seek');
+  // A22: category filter-settings panel (Ctrl/Cmd+Shift+F) -- storage key,
+  // panel builder, CORE category filtering in the playback recompute
+  // path, and prefs changes reloading intervals.
+  assert.match(src, /function buildFilterPanel/);
+  assert.match(src, /categoryFilterPrefs/);
+  const refreshBlock = src.match(/function refreshCategoryPlaybackState\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(refreshBlock &&
+    /CORE\.filterSegmentsByCategory\(baseIntervals/.test(refreshBlock[0]) &&
+    /computeCcGuardWords\(enabledBase\)/.test(refreshBlock[0]),
+    'refreshCategoryPlaybackState must filter baseIntervals via CORE and guard on enabledBase');
+  assert.match(src, /key === 'f'[\s\S]*?toggleFilterPanel\(\)/);
+  assert.match(src, /changes\.categoryFilterPrefs/);
+  assert.match(src, /enrichSegmentCategories/);
+  assert.match(src, /refreshCategoryPlaybackState/);
+  // Count wording is "elements" (a profanity segment is not a scene):
+  // match the footer status assignment itself, not just the helper
+  // ternary, so a footer regression to "scene(s)" fails here.
+  assert.match(src, /filterEls\.status\.textContent = 'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' element' : ' elements'\)/);
+  assert.doesNotMatch(src, /filterEls\.status\.textContent = 'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' scene'/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

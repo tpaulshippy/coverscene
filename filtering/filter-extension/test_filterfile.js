@@ -33,7 +33,7 @@ test('canonical JSON example parses with identifiers + intervalsByAsset', () => 
   assert.strictEqual(flt.title, 'Oppenheimer');
   assert.strictEqual(flt.segments.length, 3);
   const byAsset = FF.intervalsByAsset(flt);
-  assert.deepStrictEqual(byAsset['602fd345-3ad6-33fd-a70d-a0e059b8d38a'][0], { start: 1392, end: 1492, action: 'blank' });
+  assert.deepStrictEqual(byAsset['602fd345-3ad6-33fd-a70d-a0e059b8d38a'][0], { start: 1392, end: 1492, action: 'blank', category: 'sex' });
 });
 
 test('every example parses identically in JSON, .skp and .mcf', () => {
@@ -288,9 +288,9 @@ test('normalizeFilter preserves valid pad (rounded to ms) and intervalsByAsset c
   assert.strictEqual(Object.prototype.hasOwnProperty.call(flt.segments[2], 'pad'), false);
   const byAsset = FF.intervalsByAsset(flt);
   assert.deepStrictEqual(byAsset['11111111-2222-3333-4444-555555555555'], [
-    { start: 1, end: 2, action: 'mute', pad: 0.35 },
-    { start: 3, end: 4, action: 'blank', pad: 1.235 },
-    { start: 5, end: 6, action: 'blank' },
+    { start: 1, end: 2, action: 'mute', category: 'language', pad: 0.35 },
+    { start: 3, end: 4, action: 'blank', category: 'sex', pad: 1.235 },
+    { start: 5, end: 6, action: 'blank', category: 'sex' },
   ]);
 });
 
@@ -304,7 +304,7 @@ test('pad 0 is preserved through normalize + intervalsByAsset', () => {
   assert.strictEqual(Object.prototype.hasOwnProperty.call(flt.segments[0], 'pad'), true);
   const byAsset = FF.intervalsByAsset(flt);
   assert.deepStrictEqual(byAsset['11111111-2222-3333-4444-555555555555'], [
-    { start: 1, end: 2, action: 'mute', pad: 0 },
+    { start: 1, end: 2, action: 'mute', category: 'language', pad: 0 },
   ]);
 });
 
@@ -349,4 +349,46 @@ test('intervalsByAsset includes tags only when non-empty (copied)', () => {
     { start: 5, end: 6 },
   ]);
   assert.notStrictEqual(byAsset['asset-1'][0].tags, srcTags);
+});
+
+test('intervalsByAsset includes mapped category, omits bogus/missing category', () => {
+  const byAsset = FF.intervalsByAsset({
+    identifiers: { peacock: 'asset-1' },
+    segments: [
+      { start: 1, end: 2, category: 'nudity' },
+      { start: 3, end: 4, category: 'sex' },
+      { start: 5, end: 6, category: 'bogus' },
+      { start: 7, end: 8 },
+      { start: 9, end: 10, category: 'substance_use', action: 'mute', tags: ['substance_use'], pad: 0.5 },
+    ],
+  });
+  assert.deepStrictEqual(byAsset['asset-1'], [
+    { start: 1, end: 2, category: 'sex' },
+    { start: 3, end: 4, category: 'sex' },
+    { start: 5, end: 6 },
+    { start: 7, end: 8 },
+    { start: 9, end: 10, action: 'mute', category: 'substance', tags: ['substance_use'], pad: 0.5 },
+  ]);
+  // Field order is start,end,action,category,tags,pad.
+  assert.deepStrictEqual(Object.keys(byAsset['asset-1'][4]),
+    ['start', 'end', 'action', 'category', 'tags', 'pad']);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(byAsset['asset-1'][2], 'category'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(byAsset['asset-1'][3], 'category'), false);
+});
+
+test('intervalsByAsset: prototype-polluting category names are omitted, never inherited', () => {
+  const byAsset = FF.intervalsByAsset({
+    identifiers: { peacock: 'asset-1' },
+    segments: [
+      { start: 1, end: 2, category: 'constructor' },
+      { start: 3, end: 4, category: 'toString' },
+      { start: 5, end: 6, category: '__proto__' },
+      { start: 7, end: 8, category: 'hasOwnProperty' },
+      { start: 9, end: 10, category: 42 },
+    ],
+  });
+  assert.deepStrictEqual(byAsset['asset-1'], [
+    { start: 1, end: 2 }, { start: 3, end: 4 }, { start: 5, end: 6 },
+    { start: 7, end: 8 }, { start: 9, end: 10 },
+  ]);
 });

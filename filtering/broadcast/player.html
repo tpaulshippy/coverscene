@@ -482,7 +482,7 @@
   }
   // Filtered-only playback gate — fail closed: the player must never
   // show video until a successful poll proves the title is playable
-  // (filter_status filtered/checked AND not scan_active), so a
+  // (filter_status filtered/checked/off AND not scan_active), so a
   // scanning or unfiltered title is never shown here -- blank the
   // local video and say why; the Library picker (or the
   // Disney+/Peacock app) is the way onward. This is deliberate: the
@@ -497,7 +497,7 @@
     var text = '';
     if (st.scan_active === true) {
       text = "Being scanned — this episode isn't available to play yet. (Scan monitor has progress; the scan monitor is served here while scanning.)";
-    } else if (st.filter_status !== 'filtered' && st.filter_status !== 'checked') {
+    } else if (st.filter_status !== 'filtered' && st.filter_status !== 'checked' && st.filter_status !== 'off') {
       // 'unfiltered', or a missing/unknown field after a successful
       // poll: nothing is filtering this title, so it cannot play here.
       text = 'Not in the filtered library. Pick a filtered title from the Library, or open the Disney+/Peacock app for unfiltered viewing.';
@@ -594,6 +594,10 @@
         filterBadge.textContent = '✓ Checked — no cuts';
         filterBadge.className = 'filter-checked';
         filterBadge.title = 'Checked — no cuts found in this title';
+      } else if (st.filter_status === 'off') {
+        filterBadge.textContent = 'Filter off for this title';
+        filterBadge.className = 'filter-checked';
+        filterBadge.title = 'Cuts exist for this title, but every category is turned off in CoverScene settings';
       } else {
         filterBadge.textContent = '⚠ Unfiltered';
         filterBadge.className = 'filter-unfiltered';

@@ -71,8 +71,10 @@ class TestRoundTrips(unittest.TestCase):
     def test_intervals_by_asset(self):
         m = intervals_by_asset(self.flt)
         self.assertEqual(m["11111111-2222-3333-4444-555555555555"],
-                         [{"start": 2602.165, "end": 2618.257, "action": "blank"},
-                          {"start": 3204.446, "end": 3206.446, "action": "blank"}])
+                         [{"start": 2602.165, "end": 2618.257, "action": "blank",
+                           "category": "sex"},
+                          {"start": 3204.446, "end": 3206.446, "action": "blank",
+                           "category": "sex"}])
 
     def test_rejects_non_filter_json(self):
         with self.assertRaises(Exception):
@@ -216,10 +218,10 @@ class TestTags(unittest.TestCase):
         # segment, so intervals carry it alongside any non-empty tags.
         self.assertEqual(
             m["602fd345-3ad6-33fd-a70d-a0e059b8d38a"],
-            [{"start": 10.0, "end": 12.0, "action": "blank",
+            [{"start": 10.0, "end": 12.0, "action": "blank", "category": "sex",
               "tags": ["nudity", "gore"]},
-             {"start": 20.0, "end": 22.0, "action": "blank"},
-             {"start": 30.0, "end": 32.0, "action": "blank"}])
+             {"start": 20.0, "end": 22.0, "action": "blank", "category": "sex"},
+             {"start": 30.0, "end": 32.0, "action": "blank", "category": "sex"}])
 
     def test_intervals_by_asset_includes_valid_action_only(self):
         # Raw (un-normalized) filter, mirroring the JS intervalsByAsset
@@ -258,6 +260,37 @@ class TestTags(unittest.TestCase):
             self.assertEqual(one["asset-1"],
                              [{"start": 1.0, "end": 2.0, "action": action}],
                              action)
+
+
+    def test_intervals_by_asset_includes_mapped_category_only(self):
+        # Raw (un-normalized) filter, mirroring the JS intervalsByAsset
+        # test: scanner categories collapse through SCANNER_CATEGORY_MAP,
+        # CMN categories pass through, bogus/missing are omitted (legacy
+        # {start, end} shape), and field order is
+        # start,end,action,category,tags,pad.
+        m = intervals_by_asset({
+            "identifiers": {"peacock": "asset-1"},
+            "segments": [
+                {"start": 1.0, "end": 2.0, "category": "nudity"},
+                {"start": 3.0, "end": 4.0, "category": "sex"},
+                {"start": 5.0, "end": 6.0, "category": "bogus"},
+                {"start": 7.0, "end": 8.0},
+                {"start": 9.0, "end": 10.0, "category": "substance_use",
+                 "action": "mute", "tags": ["substance_use"], "pad": 0.5},
+            ],
+        })
+        self.assertEqual(m["asset-1"], [
+            {"start": 1.0, "end": 2.0, "category": "sex"},
+            {"start": 3.0, "end": 4.0, "category": "sex"},
+            {"start": 5.0, "end": 6.0},
+            {"start": 7.0, "end": 8.0},
+            {"start": 9.0, "end": 10.0, "action": "mute",
+             "category": "substance", "tags": ["substance_use"], "pad": 0.5},
+        ])
+        self.assertEqual(list(m["asset-1"][4].keys()),
+                         ["start", "end", "action", "category", "tags", "pad"])
+        self.assertNotIn("category", m["asset-1"][2])
+        self.assertNotIn("category", m["asset-1"][3])
 
 
 class TestPad(unittest.TestCase):
@@ -318,9 +351,11 @@ class TestPad(unittest.TestCase):
         m = intervals_by_asset(flt)
         self.assertEqual(
             m["602fd345-3ad6-33fd-a70d-a0e059b8d38a"],
-            [{"start": 10.0, "end": 10.35, "action": "mute", "pad": 0.35},
-             {"start": 20.0, "end": 20.35, "action": "mute", "pad": 0.0},
-             {"start": 30.0, "end": 32.0, "action": "blank"}])
+            [{"start": 10.0, "end": 10.35, "action": "mute",
+              "category": "language", "pad": 0.35},
+             {"start": 20.0, "end": 20.35, "action": "mute",
+              "category": "language", "pad": 0.0},
+             {"start": 30.0, "end": 32.0, "action": "blank", "category": "sex"}])
         self.assertIn("pad", m["602fd345-3ad6-33fd-a70d-a0e059b8d38a"][1])
         # Raw segment: a valid pad rides along even without an action
         # (legacy-shape segments gain only the pad field).

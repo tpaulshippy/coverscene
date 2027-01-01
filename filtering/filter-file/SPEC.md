@@ -73,10 +73,16 @@ ecosystem (Kodi addon, CleanStream); CMN itself does not parse it.
   the merged scanner window); scalar-classifier windows are tagged
   `["nudity"]` (the classifier only scores nudity-class labels).
   Untagged legacy segments have no `tags` (unknown — consumers do not
-  invent them). Future player preferences (e.g. “sex but no nudity”)
-  act on `tags`, precisely because the CMN `category` cannot express
-  that distinction. CMN ignores the field (preserved untouched on
-  import, like `identifiers`).
+  invent them). Playback category preferences act on `tags` first
+  (e.g. “sex but no nudity”), precisely because the CMN `category`
+  cannot express that distinction; untagged segments fall back to
+  their CMN `category`. CMN ignores the field (preserved untouched on
+  import, like `identifiers`). The extension's playback projection
+  (JS `intervalsByAsset`, Python `intervals_by_asset`, and the
+  bundled `intervals.js` generated from it) therefore carries
+  `category` (the CMN bucket) alongside `start`/`end`/`action`/
+  `tags`/`pad` whenever it is mappable, so playback can classify
+  untagged segments.
 - `segments[].pad` (optional, seconds): per-segment playback pad for
   this segment instead of the player's global 1s pad. Valid only when a
   real number (not bool), finite, `0 <= pad <= 5`; normalization

@@ -252,15 +252,19 @@ def normalize_filter(obj, default_action="blank"):
 
 
 def intervals_by_asset(flt):
-    """{playback asset UUID: [{start,end[,action][,tags][,pad]}, ...]}.
+    """{playback asset UUID: [{start,end[,action][,category][,tags][,pad]}, ...]}.
 
     From identifiers. A segment's ``action`` is included only when it is
     in ACTIONS (segments straight from normalize_filter always carry a
     valid action, so panel-saved filters carry it into playback storage);
-    its ``tags`` are included only when non-empty (guest storage carries
-    them for a future player preference); its ``pad`` is included only
-    when present/valid on the (normalized) segment (0 is valid and
-    preserved). Actionless/untagged/padless segments keep the legacy
+    its ``category`` is included only when mappable (scanner category
+    names collapse through SCANNER_CATEGORY_MAP, CMN categories pass
+    through; unmappable/missing categories are omitted so the playback
+    settings panel can fall back to tags); its ``tags`` are included
+    only when non-empty (guest storage carries them for a future player
+    preference); its ``pad`` is included only when present/valid on the
+    (normalized) segment (0 is valid and preserved).
+    Actionless/categoryless/untagged/padless segments keep the legacy
     {start, end} shape exactly. Mirrors the JS intervalsByAsset in
     filtering/filter-extension/filterfile.js.
     """
@@ -271,6 +275,13 @@ def intervals_by_asset(flt):
             item = {"start": s["start"], "end": s["end"]}
             if s.get("action") in ACTIONS:
                 item["action"] = s["action"]
+            raw_category = s.get("category")
+            cat = SCANNER_CATEGORY_MAP.get(raw_category) \
+                if isinstance(raw_category, str) else None
+            if not cat and raw_category in CATEGORIES:
+                cat = raw_category
+            if cat:
+                item["category"] = cat
             tags = _valid_tags(s.get("tags")) or []
             if tags:
                 item["tags"] = list(tags)

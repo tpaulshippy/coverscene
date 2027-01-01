@@ -766,3 +766,260 @@ test('profanityTagWords: parses, lowercases, strips apostrophe, dedupes', () => 
   ])[0];
   assert.deepEqual(core.profanityTagWords(generated), ['damn', 'fuck', 'shit']);
 });
+
+// ---- playback filter-settings categories -----------------------------------
+
+test('FILTER_CATEGORY_ORDER/LABELS exported exactly as contracted', () => {
+  assert.deepEqual(core.FILTER_CATEGORY_ORDER, ['nudity', 'sexual_activity', 'kissing', 'immodesty', 'sex', 'violence', 'gore', 'substance_use', 'language', 'frightening_disturbing', 'medical_body_process', 'vulgar_gesture', 'other']);
+  assert.deepEqual(core.FILTER_CATEGORY_LABELS, {
+    nudity: 'Nudity', sexual_activity: 'Sexual activity', kissing: 'Kissing',
+    immodesty: 'Immodesty', sex: 'Sex', violence: 'Violence', gore: 'Gore',
+    substance_use: 'Substance use', language: 'Language',
+    frightening_disturbing: 'Frightening / disturbing',
+    medical_body_process: 'Medical / body process', vulgar_gesture: 'Vulgar gesture',
+    other: 'Other',
+  });
+});
+
+test('segmentCategoryKeys: null/non-object -> [], {} and bogus tags -> [other]', () => {
+  assert.deepEqual(core.segmentCategoryKeys(null), []);
+  assert.deepEqual(core.segmentCategoryKeys(undefined), []);
+  assert.deepEqual(core.segmentCategoryKeys(42), []);
+  assert.deepEqual(core.segmentCategoryKeys('sex'), []);
+  assert.deepEqual(core.segmentCategoryKeys({}), ['other']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: [] }), ['other']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['bogus'] }), ['other']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: 'nudity' }), ['other']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'bogus' }), ['other']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 42 }), ['other']);
+});
+
+test('segmentCategoryKeys: scanner tags win over category, canonical order, deduped', () => {
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['nudity'], category: 'sex' }), ['nudity']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['sexual_activity', 'kissing'] }), ['sexual_activity', 'kissing']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['kissing', 'sexual_activity'] }), ['sexual_activity', 'kissing']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['nudity', 'nudity'] }), ['nudity']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: [42, null, 'NUDITY', ' gore '] }), ['nudity', 'gore']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['violence', 'gore'] }), ['violence', 'gore']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['bogus'], category: 'violence' }), ['violence']);
+});
+
+test('segmentCategoryKeys: profanity tags collapse to language; field-map tag fallback', () => {
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['profanity:fuck', 'profanity:shit'] }), ['language']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['PROFANITY:Fuck'] }), ['language']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: [' profanity:damn '] }), ['language']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['profanity'] }), ['language']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['language'] }), ['language']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['substance'] }), ['substance_use']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['drugs'] }), ['substance_use']);
+  assert.deepEqual(core.segmentCategoryKeys({ tags: ['sex'] }), ['sex']);
+});
+
+test('segmentCategoryKeys: CMN category fallbacks through the field map', () => {
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'sex' }), ['sex']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'violence' }), ['violence']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'language' }), ['language']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'substance' }), ['substance_use']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'intense' }), ['frightening_disturbing']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'other' }), ['other']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'profanity' }), ['language']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'drugs' }), ['substance_use']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'nudity' }), ['nudity']);
+  assert.deepEqual(core.segmentCategoryKeys({ category: 'SEX' }), ['sex']);
+});
+
+test('summarizeCategories: present-only, canonical order, sane-only, multi-tag counts each', () => {
+  const list = [
+    { start: 0, end: 1, tags: ['kissing', 'sexual_activity'] },
+    { start: 1, end: 2, tags: ['nudity'] },
+    { start: 2, end: 3, category: 'sex' },
+    { start: 3, end: 2, tags: ['nudity'] },      // reversed: skipped
+    { start: NaN, end: 4, tags: ['nudity'] },    // non-finite: skipped
+    null,
+    { start: 5, end: 5 },                        // zero-length sane -> other
+  ];
+  assert.deepEqual(core.summarizeCategories(list), [
+    { key: 'nudity', label: 'Nudity', count: 1 },
+    { key: 'sexual_activity', label: 'Sexual activity', count: 1 },
+    { key: 'kissing', label: 'Kissing', count: 1 },
+    { key: 'sex', label: 'Sex', count: 1 },
+    { key: 'other', label: 'Other', count: 1 },
+  ]);
+  assert.deepEqual(core.summarizeCategories([]), []);
+  assert.deepEqual(core.summarizeCategories(null), []);
+  assert.deepEqual(core.summarizeCategories('nope'), []);
+  assert.deepEqual(core.summarizeCategories(undefined), []);
+});
+
+test('normalizeDisabledCategoryList: canonical order, dedupe, Set input, junk -> []', () => {
+  assert.deepEqual(core.normalizeDisabledCategoryList(['kissing', 'nudity', 'nudity']), ['nudity', 'kissing']);
+  assert.deepEqual(core.normalizeDisabledCategoryList(new Set(['gore', 'nudity'])), ['nudity', 'gore']);
+  assert.deepEqual(core.normalizeDisabledCategoryList(['bogus', 42, null, {}, 'gore']), ['gore']);
+  for (const junk of [null, undefined, 'nudity', 42, {}, true]) {
+    assert.deepEqual(core.normalizeDisabledCategoryList(junk), []);
+  }
+  assert.deepEqual(core.normalizeDisabledCategoryList([]), []);
+});
+
+test('isCategorySegmentEnabled/filter/count: any-enabled union semantics', () => {
+  const both = { start: 0, end: 1, tags: ['nudity', 'sexual_activity'] };
+  // Only one of its keys disabled -> still enabled.
+  assert.equal(core.isCategorySegmentEnabled(both, ['nudity']), true);
+  // Both keys disabled -> disabled.
+  assert.equal(core.isCategorySegmentEnabled(both, ['nudity', 'sexual_activity']), false);
+  assert.equal(core.isCategorySegmentEnabled(both, new Set(['sexual_activity', 'nudity'])), false);
+  // {} maps to ['other'].
+  assert.equal(core.isCategorySegmentEnabled({}, ['other']), false);
+  assert.equal(core.isCategorySegmentEnabled({}, []), true);
+  assert.equal(core.isCategorySegmentEnabled({}, ['nudity']), true);
+  // Empty keys (null seg) fail closed to enabled.
+  assert.equal(core.isCategorySegmentEnabled(null, ['nudity', 'other']), true);
+  // Unknown disabled keys are ignored.
+  assert.equal(core.isCategorySegmentEnabled({ tags: ['nudity'] }, ['bogus']), true);
+  assert.equal(core.isCategorySegmentEnabled({ tags: ['profanity:fuck'] }, ['language']), false);
+
+  const a = { start: 0, end: 1, tags: ['nudity'] };
+  const b = { start: 2, end: 3, category: 'sex' };
+  const insane = { start: 5, end: 4, tags: ['nudity'] };
+  const list = [a, insane, b, both];
+  const kept = core.filterSegmentsByCategory(list, ['nudity']);
+  assert.deepEqual(kept, [b, both]);
+  assert.equal(kept[0], b);      // same object refs
+  assert.equal(kept[1], both);
+  assert.deepEqual(core.filterSegmentsByCategory(list, ['nudity', 'sexual_activity', 'sex']), []);
+  assert.deepEqual(core.filterSegmentsByCategory(null, []), []);
+  assert.deepEqual(core.filterSegmentsByCategory('nope', []), []);
+  // Distinct segments, not per-key counts: `both` counts once.
+  assert.equal(core.countFilteredSegments(list, ['nudity']), 2);
+  assert.equal(core.countFilteredSegments(list, []), 3);
+  assert.equal(core.countFilteredSegments(null, []), 0);
+});
+
+test('withCategoryToggled: add/remove, canonical order, unknown key copies unchanged', () => {
+  assert.deepEqual(core.withCategoryToggled(['nudity'], 'kissing', false), ['nudity', 'kissing']);
+  assert.deepEqual(core.withCategoryToggled(['kissing'], 'nudity', false), ['nudity', 'kissing']);
+  assert.deepEqual(core.withCategoryToggled(['nudity', 'kissing'], 'nudity', true), ['kissing']);
+  // enabled !== true (incl. undefined) adds.
+  assert.deepEqual(core.withCategoryToggled([], 'gore', undefined), ['gore']);
+  assert.deepEqual(core.withCategoryToggled([], 'gore', 1), ['gore']);
+  // Unknown key -> normalized copy unchanged (new array).
+  const orig = ['nudity'];
+  const copy = core.withCategoryToggled(orig, 'bogus', false);
+  assert.deepEqual(copy, ['nudity']);
+  assert.notEqual(copy, orig);
+  assert.deepEqual(core.withCategoryToggled(orig, 'bogus', true), ['nudity']);
+  assert.deepEqual(core.withCategoryToggled(null, 'gore', false), ['gore']);
+  assert.deepEqual(core.withCategoryToggled(['bogus', 'gore', 'gore'], 'violence', false), ['violence', 'gore']);
+  assert.deepEqual(core.withCategoryToggled(['nudity'], 42, false), ['nudity']);
+});
+
+test('resolveCategoryDisabled: global default, asset override (even empty), case-insensitive, junk', () => {
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: ['kissing', 'nudity'] }, null),
+    { disabled: ['nudity', 'kissing'], hasAssetOverride: false });
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: ['nudity'], byAsset: { 'asset-1': [] } }, 'asset-1'),
+    { disabled: [], hasAssetOverride: true });
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: ['nudity'], byAsset: { 'asset-1': ['gore'] } }, 'asset-1'),
+    { disabled: ['gore'], hasAssetOverride: true });
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: [], byAsset: { 'ASSET-1': ['gore'] } }, 'asset-1'),
+    { disabled: ['gore'], hasAssetOverride: true });
+  // Exact key wins over a case-variant key.
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ byAsset: { 'Asset-1': ['gore'], 'asset-1': ['nudity'] } }, 'asset-1'),
+    { disabled: ['nudity'], hasAssetOverride: true });
+  // No matching asset -> global.
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: ['nudity'], byAsset: { other: ['gore'] } }, 'asset-1'),
+    { disabled: ['nudity'], hasAssetOverride: false });
+  // Non-array byAsset value does not count as an override.
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: ['nudity'], byAsset: { 'asset-1': 'gore' } }, 'asset-1'),
+    { disabled: ['nudity'], hasAssetOverride: false });
+  // Junk/null prefs tolerated.
+  for (const junk of [null, undefined, 'junk', 42, []]) {
+    assert.deepEqual(core.resolveCategoryDisabled(junk, 'asset-1'),
+      { disabled: [], hasAssetOverride: false });
+  }
+  assert.deepEqual(core.resolveCategoryDisabled({ disabled: 'nudity', byAsset: 'x' }, 'asset-1'),
+    { disabled: [], hasAssetOverride: false });
+  assert.deepEqual(core.resolveCategoryDisabled(null, null),
+    { disabled: [], hasAssetOverride: false });
+});
+
+test('enrichSegmentCategories: fills category+tags by ms-rounded timestamp match', () => {
+  const meta = [{ start: 10, end: 12, category: 'sex', tags: ['nudity', 42, 'gore'] }];
+  const playback = [{ start: 10.0004, end: 12.0004, action: 'blank' }];
+  const out = core.enrichSegmentCategories(playback, meta);
+  assert.deepEqual(out, [{
+    start: 10.0004, end: 12.0004, action: 'blank', category: 'sex', tags: ['nudity', 'gore'],
+  }]);
+  // Inputs not mutated; output is a new object with a copied tags array.
+  assert.deepEqual(playback, [{ start: 10.0004, end: 12.0004, action: 'blank' }]);
+  assert.notEqual(out[0], playback[0]);
+  assert.notEqual(out[0].tags, meta[0].tags);
+  out[0].tags.push('mutated');
+  assert.deepEqual(meta[0].tags, ['nudity', 42, 'gore']);
+});
+
+test('enrichSegmentCategories: never overwrites existing category/tags', () => {
+  const meta = [{ start: 10, end: 12, category: 'sex', tags: ['nudity'] }];
+  const playback = [
+    { start: 10, end: 12, category: 'violence', tags: ['gore'] },
+    { start: 10, end: 12, category: 'sex' },     // tags only filled
+    { start: 10, end: 12, tags: ['kissing'] },   // category only filled
+  ];
+  const out = core.enrichSegmentCategories(playback, meta);
+  assert.deepEqual(out[0], { start: 10, end: 12, category: 'violence', tags: ['gore'] });
+  assert.deepEqual(out[1], { start: 10, end: 12, category: 'sex', tags: ['nudity'] });
+  assert.deepEqual(out[2], { start: 10, end: 12, tags: ['kissing'], category: 'sex' });
+});
+
+test('enrichSegmentCategories: no match unchanged (copy), first match wins, junk metadata skipped', () => {
+  const playback = [{ start: 99, end: 100, action: 'skip' }];
+  const out = core.enrichSegmentCategories(playback, [{ start: 10, end: 12, category: 'sex' }]);
+  assert.deepEqual(out, playback);
+  assert.notEqual(out[0], playback[0]);
+
+  const meta = [
+    null, 'junk', { start: '10', end: 12, category: 'bogus' }, { start: NaN, end: 12 },
+    { start: 10, end: 12, category: 'sex', tags: ['nudity'] },
+    { start: 10, end: 12, category: 'violence', tags: ['gore'] },
+  ];
+  assert.deepEqual(core.enrichSegmentCategories([{ start: 10, end: 12 }], meta),
+    [{ start: 10, end: 12, category: 'sex', tags: ['nudity'] }]);
+
+  // Empty-string category / empty tags count as missing; metadata tags
+  // that filter to nothing add no tags field.
+  assert.deepEqual(
+    core.enrichSegmentCategories([{ start: 10, end: 12, category: '', tags: [] }], meta),
+    [{ start: 10, end: 12, category: 'sex', tags: ['nudity'] }]);
+  const bare = core.enrichSegmentCategories([{ start: 10, end: 12 }],
+    [{ start: 10, end: 12, category: 'sex', tags: [42] }]);
+  assert.deepEqual(bare, [{ start: 10, end: 12, category: 'sex' }]);
+  assert.equal(Object.prototype.hasOwnProperty.call(bare[0], 'tags'), false);
+
+  // Non-array metadata -> unchanged copies; non-array list -> [].
+  assert.deepEqual(core.enrichSegmentCategories([{ start: 1, end: 2 }], null),
+    [{ start: 1, end: 2 }]);
+  assert.deepEqual(core.enrichSegmentCategories(null, meta), []);
+  assert.deepEqual(core.enrichSegmentCategories('nope', meta), []);
+  // Insane playback entries are dropped (sane segments only).
+  assert.deepEqual(
+    core.enrichSegmentCategories([{ start: 5, end: 4 }, { start: 10, end: 12 }], meta),
+    [{ start: 10, end: 12, category: 'sex', tags: ['nudity'] }]);
+});
+
+test('enrichSegmentCategories: whitespace-only category is repaired from metadata', () => {
+  const meta = [{ start: 10, end: 12, category: 'violence', tags: ['gore'] }];
+  assert.deepEqual(
+    core.enrichSegmentCategories([{ start: 10, end: 12, category: '   ' }], meta),
+    [{ start: 10, end: 12, category: 'violence', tags: ['gore'] }]);
+  // Whitespace-only metadata category never overwrites / fills.
+  assert.deepEqual(
+    core.enrichSegmentCategories([{ start: 10, end: 12 }],
+      [{ start: 10, end: 12, category: '  ', tags: ['gore'] }]),
+    [{ start: 10, end: 12, tags: ['gore'] }]);
+});

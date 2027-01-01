@@ -141,8 +141,9 @@ HEADER = [
     "// Intervals are content-time seconds (the movie's own timeline, i.e.",
     "// video.currentTime on the main feature -- not wall-clock, not ad-pod time),",
     "// as { start, end } objects (plus \"action\" when the canonical segment",
-    "// has a valid one, \"tags\" when it has them, and \"pad\" when it has a",
-    "// valid one). Pads (+/- PAD seconds) are applied in content.js, not",
+    "// has a valid one, \"category\" when it has a mappable one, \"tags\" when",
+    "// it has them, and \"pad\" when it has a valid one). Pads (+/- PAD",
+    "// seconds) are applied in content.js, not",
     "// here: an interval {start: 100, end: 110} blacks out roughly [99, 111]",
     "// at the current PAD=1.0. A per-segment \"pad\" when present overrides",
     "// the global +/-1s PAD for that segment.",
@@ -168,6 +169,8 @@ def _segment_js(item):
     parts = f'"start": {_num(item["start"])}, "end": {_num(item["end"])}'
     if "action" in item:
         parts += f', "action": {json.dumps(item["action"])}'
+    if "category" in item:
+        parts += f', "category": {json.dumps(item["category"])}'
     if item.get("tags"):
         parts += f', "tags": {json.dumps(item["tags"])}'
     if "pad" in item:

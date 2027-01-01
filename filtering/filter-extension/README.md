@@ -57,7 +57,9 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
   options page's asset-ID field set to the playback UUID from the
   movie URL to apply one.
 - Imported files persist in `chrome.storage.local`
-  (`intervalsByAsset` for playback, `importedFilters` library) and
+  (`intervalsByAsset` for playback — now also carrying each segment's
+  CMN `category` when mappable, so playback category prefs can
+  classify untagged segments — and `importedFilters` library) and
   can be re-exported as `.json`/`.skp`/`.mcf` from Options.
 - `intervals.js` ships a small bundled set as fallback/seed. It is
   GENERATED from the canonical files in `../filter-file/filters/`
@@ -68,6 +70,50 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
   `../filter-file/examples/`). Per asset, a stored array replaces
   the bundled one — including an *empty* stored array, which is how
   the creator panel saves "checked, no cuts" for a title.
+
+## Playback filter settings (choose categories per title)
+
+During playback, `Ctrl/Cmd+Shift+F` opens a small **Filter settings**
+panel (shortcut-only, like creator mode — no floating button; it does
+*not* suspend filtering, so toggles take effect live while the title
+plays). It lists only the categories that exist on the loaded title,
+each with its element count, VidAngel-style (e.g. “Nudity — 3
+elements”; “elements” is the generic count word for a filtered
+segment — a scene for visual categories, one mute segment per profane
+cue/passage for Language); the footer reads “Filtering X of Y
+elements”.
+
+- **Categories are derived tags-first** (`core.js`
+  `segmentCategoryKeys`): scanner tags (`nudity`, `sexual_activity`,
+  `kissing`, `immodesty`, `violence`, `gore`, `substance_use`,
+  `medical_body_process`, `vulgar_gesture`,
+  `frightening_disturbing`) are their own categories;
+  `profanity:<word>` tags collapse into **Language**; untagged
+  segments fall back to their CMN `category` (`sex` → Sex,
+  `substance` → Substance use, `intense` → Frightening / disturbing,
+  …), and anything unclassifiable lands in **Other**. A segment with
+  several categories stays filtered while *any* of them is on, so its
+  per-category counts can overlap; the footer counts distinct elements.
+- **Scope:** toggles write a **per-title** override (the first toggle
+  snapshots the inherited all-titles list into the title's own entry);
+  “Reset this title” deletes the override and falls back to the
+  all-titles defaults, editable on the Options page under
+  “Categories to filter (all titles)”. Stored in
+  `chrome.storage.local` under `categoryFilterPrefs`
+  (`{disabled: [...global], byAsset: {assetId: [...]}}`) — only the
+  *disabled* keys are stored, so the default (nothing stored) filters
+  everything, exactly as before this feature.
+- Turning every category off means nothing is filtered on that title
+  (the fail-open path). Turning **Language** off normally disarms the
+  title-wide caption guard too (see Fail policy) — but the guard is
+  computed from *enabled mute segments*, so a still-enabled
+  multi-category mute segment, or a legacy untagged mute classified
+  as Other, can keep caption redaction armed even with Language off.
+- Older stored intervals that predate category-carrying projections
+  are enriched at load time from the matching `importedFilters`
+  entry (then the bundled segments) by timestamp match.
+- The creator panel is unaffected: it always edits the title's full
+  segment list, regardless of playback category prefs.
 
 ## Creator mode (manual scanning + setting timestamps)
 
@@ -248,10 +294,10 @@ per-player calibration as players change.
   (`end + pad + mapper offset`, clamped to duration, blank overlay
   shown until the seek lands) and `fast` sets `playbackRate` 8 —
   both best-effort on chunked players (Disney+), where a seek can
-  land in a different chunk. There is also no category/level
-  playback filtering (creator-panel category/level are metadata,
-  not a play-time preference — except that `mute` segments mute
-  audio only, by their explicit action).
+  land in a different chunk. Playback category prefs (above) are
+  on/off per category, not per level — level stays creator-panel
+  metadata. (`mute` segments still mute audio only, by their explicit
+  action, in enabled categories.)
 
 ## Tests
 
