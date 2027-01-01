@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CoverScene — Black Screen On Demand</title>
-<meta name="description" content="A free, open-source Chrome extension that blacks out, blurs, mutes, or skips flagged scenes in Peacock, Disney+, and Hulu.">
+<meta name="description" content="A free, open-source Chrome extension that blacks out, blurs, mutes, or skips flagged scenes in Peacock, Disney+, and Hulu — now with per-word language control.">
 <link rel="canonical" href="https://coverscene.app/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="CoverScene">
 <meta property="og:title" content="CoverScene — Black Screen On Demand">
-<meta property="og:description" content="A free, open-source Chrome extension that blacks out, blurs, mutes, or skips flagged scenes in Peacock, Disney+, and Hulu.">
+<meta property="og:description" content="A free, open-source Chrome extension that blacks out, blurs, mutes, or skips flagged scenes in Peacock, Disney+, and Hulu — now with per-word language control.">
 <meta property="og:url" content="https://coverscene.app/">
 <meta property="og:image" content="https://coverscene.app/og.png">
 <meta property="og:image:width" content="1200">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="CoverScene — Black Screen On Demand: per-scene blackout, blur, mute, or skip in Peacock, Disney+, and Hulu.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="CoverScene — Black Screen On Demand">
-<meta name="twitter:description" content="A free, open-source Chrome extension that blacks out, blurs, mutes, or skips flagged scenes in Peacock, Disney+, and Hulu.">
+<meta name="twitter:description" content="A free, open-source Chrome extension that blacks out, blurs, mutes, or skips flagged scenes in Peacock, Disney+, and Hulu — now with per-word language control.">
 <meta name="twitter:image" content="https://coverscene.app/og.png">
 <meta name="twitter:image:alt" content="CoverScene — Black Screen On Demand: per-scene blackout, blur, mute, or skip in Peacock, Disney+, and Hulu.">
 <meta name="theme-color" content="#05070e">
@@ -389,6 +389,88 @@
   .step p{font-size:13.5px;line-height:1.55;color:var(--muted)}
   .step p b{color:#e8edf8;font-weight:680}
 
+  /* ================= Filter settings ================= */
+  .filtersec{margin-top:36px;border-top:1px solid var(--line-soft);padding:32px 0 26px}
+  .filter-grid{display:grid;grid-template-columns:.92fr 1.08fr;gap:54px;align-items:center}
+  .filter-grid>*{min-width:0}
+  .filter-copy .eyebrow{margin-bottom:18px}
+  .filter-copy h2{font-size:clamp(30px,3.4vw,40px);line-height:1.04;font-weight:900;letter-spacing:-.032em;max-width:520px}
+  .filter-copy h2 .serif{font-family:var(--serif);font-style:italic;font-weight:700;letter-spacing:-.01em;background:linear-gradient(92deg,var(--blue-bright),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .filter-lede{font-size:16.5px;line-height:1.6;color:var(--muted);max-width:520px;margin-top:16px;font-weight:480}
+  .filter-lede strong{color:#e8edf8;font-weight:680}
+  .filter-lede kbd{
+    font-family:var(--mono);font-size:.8em;font-weight:600;color:#dbe3f4;white-space:nowrap;
+    background:rgba(255,255,255,.06);border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:1px 6px;
+  }
+  .filter-points{list-style:none;margin-top:18px;display:flex;flex-direction:column;gap:12px;max-width:520px}
+  .filter-points li{position:relative;padding-left:22px;font-size:14.5px;line-height:1.55;color:var(--muted)}
+  .filter-points li::before{content:"";position:absolute;left:2px;top:9px;width:7px;height:7px;border-radius:50%;background:var(--blue)}
+  .filter-points li:nth-child(2)::before{background:var(--amber)}
+  .filter-points li:nth-child(3)::before{background:var(--green)}
+  .filter-points b{color:#e8edf8;font-weight:680}
+
+  /* settings-panel mock (decorative; meaning is carried by the copy beside it) */
+  .filter-mock-wrap{position:relative}
+  .filter-mock-wrap::before{
+    content:"";position:absolute;inset:22px -14px -16px 30px;border-radius:24px;transform:rotate(-1.8deg);
+    background:linear-gradient(140deg,rgba(255,180,84,.16),rgba(47,123,255,.22) 55%,rgba(88,60,220,.14));
+    border:1px solid rgba(110,168,255,.18);
+  }
+  .fmk-panel{
+    position:relative;border-radius:18px;overflow:hidden;background:linear-gradient(to bottom,var(--panel-2),var(--panel));
+    border:1px solid rgba(255,255,255,.12);
+    box-shadow:0 30px 80px rgba(0,0,0,.55),0 4px 18px rgba(0,0,0,.45);
+  }
+  .fmk-head{
+    display:flex;align-items:center;gap:12px;padding:16px 18px 14px;
+    background:linear-gradient(to bottom,#131a2c,#0d1220);border-bottom:1px solid var(--line-soft);
+  }
+  .fmk-title{font-size:15.5px;font-weight:800;letter-spacing:-.015em}
+  .fmk-head-note{
+    margin-left:auto;flex:none;font-family:var(--mono);font-size:9.5px;font-weight:700;letter-spacing:.13em;color:#8fe6bd;
+    border:1px solid rgba(61,220,151,.3);background:rgba(61,220,151,.07);padding:4px 8px;border-radius:6px;
+  }
+  .fmk-body{padding:6px 18px 4px}
+  .fmk-row{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line-soft)}
+  .fmk-name{font-size:14.5px;font-weight:700;letter-spacing:-.01em;color:#eef2fb;white-space:nowrap}
+  .fmk-chev{display:flex;flex:none;color:var(--faint)}
+  .fmk-count{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--faint);white-space:nowrap;letter-spacing:.01em}
+  .fmk-switch{
+    width:44px;height:24px;border-radius:999px;flex:none;position:relative;display:block;
+    background:var(--blue);border:1px solid rgba(110,168,255,.5);box-shadow:0 0 0 3px rgba(47,123,255,.12);
+  }
+  .fmk-switch i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.45);display:block}
+  .fmk-switch.is-on i{transform:translateX(20px)}
+  .fmk-switch.is-off{background:#232c44;border-color:rgba(255,255,255,.16);box-shadow:none}
+  .fmk-switch.is-mixed{background:linear-gradient(90deg,var(--blue) 0 48%,#232c44 52% 100%);border-color:rgba(255,180,84,.55);box-shadow:0 0 0 3px rgba(255,180,84,.10)}
+  .fmk-switch.is-mixed i{transform:translateX(10px)}
+  .fmk-switch.sm{width:36px;height:20px}
+  .fmk-switch.sm i{width:14px;height:14px}
+  .fmk-switch.sm.is-on i{transform:translateX(16px)}
+  .fmk-switch.sm.is-mixed i{transform:translateX(8px)}
+
+  .fmk-lang{margin:6px 0 12px 18px;border:1px solid rgba(255,180,84,.18);background:rgba(255,180,84,.045);border-radius:12px;padding:12px 14px 6px}
+  .fmk-lang-head{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;padding:0 2px 4px}
+  .fmk-lang-head .t{font-size:13px;font-weight:750;letter-spacing:-.01em;color:#fff3df}
+  .fmk-lang-head .s{font-family:var(--mono);font-size:10.5px;color:#c9a86a;letter-spacing:.02em}
+  .fmk-group-head{display:flex;align-items:center;gap:10px;padding:10px 2px 5px}
+  .fmk-sev{font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:.15em}
+  .fmk-sev-strong{color:#ff8f97}
+  .fmk-sev-moderate{color:#ffcf87}
+  .fmk-sev-mild{color:#8fe6bd}
+  .fmk-group-head .fmk-switch{margin-left:auto}
+  .fmk-wordrow{display:flex;align-items:center;gap:11px;padding:7px 2px 7px 14px;border-top:1px solid rgba(255,255,255,.04)}
+  .fmk-word{font-size:13.5px;font-weight:650;color:#dbe3f4;white-space:nowrap}
+  .fmk-wordrow .fmk-count{font-size:10.5px}
+  .fmk-wordrow.is-off .fmk-word,.fmk-wordrow.is-off .fmk-count{opacity:.5}
+  .fmk-foot{
+    display:flex;align-items:center;gap:9px;padding:12px 18px 14px;border-top:1px solid var(--line-soft);
+    background:rgba(255,255,255,.02);font-family:var(--mono);font-size:11px;color:var(--muted);letter-spacing:.01em;
+  }
+  .fmk-foot .fdot{width:7px;height:7px;border-radius:50%;background:var(--green);flex:none}
+  .fmk-foot b{color:#fff;font-weight:700}
+  .fmk-foot-note{margin-left:auto;color:var(--faint);white-space:nowrap}
+
   /* ================= Import / export band ================= */
   .ioband{margin-top:8px;border-top:1px solid var(--line-soft);padding-top:12px}
   .io-head{display:flex;align-items:baseline;gap:4px 18px;flex-wrap:wrap}
@@ -419,6 +501,9 @@
     .affil{margin-left:auto;margin-right:auto}
     .demo-wrap{max-width:760px;margin:0 auto;width:100%}
     .chip-bottom{left:-6px;bottom:278px}
+    .filter-grid{grid-template-columns:1fr;gap:40px}
+    .filter-copy{max-width:640px}
+    .filter-mock-wrap{max-width:620px;width:100%;margin:0 auto}
   }
   @media (max-width:860px){
     .header-in{gap:18px}
@@ -430,6 +515,14 @@
     h1{font-size:44px}
     .chip{display:none}
     .howstrip{grid-template-columns:1fr;gap:16px}
+    .filtersec{padding-top:26px}
+    .filter-grid{gap:32px}
+    .fmk-head{padding:14px 15px 12px}
+    .fmk-body{padding:6px 14px 4px}
+    .fmk-lang{margin-left:8px;padding:10px 10px 4px}
+    .fmk-foot{padding:11px 15px 13px}
+    .fmk-foot-note{display:none}
+    .fmk-word{font-size:13px}
     .io-grid{grid-template-columns:1fr;gap:14px}
     .mit-pill{display:none}
     .gh-link .gh-text{display:none}
@@ -509,7 +602,7 @@
         <p class="subhead">
           Each flagged scene gets its own action — blank the picture, blur, mute the sound only,
           skip, or fast-forward — inside Peacock, Disney+, and Hulu. Blackout is the default,
-          and the audio keeps playing.
+          and the audio keeps playing. You pick which categories — and which words — get filtered.
         </p>
 
         <div class="cta-row">
@@ -707,6 +800,100 @@
       <div class="step"><span class="num">02</span><p><b>CoverScene applies that segment’s action</b> for exactly that stretch — by default it blacks out the picture only, and the sound keeps playing. Mute segments silence the audio only.</p></div>
       <div class="step"><span class="num">03</span><p><b>When the segment ends, the story resumes</b> — right on timeline for blank, blur, and mute; a skip lands you past it.</p></div>
     </div>
+
+    <!-- Filter settings -->
+    <section class="filtersec" aria-labelledby="filterTitle">
+      <div class="filter-grid">
+        <div class="filter-copy">
+          <span class="eyebrow"><span class="dot"></span> Filter settings · During playback</span>
+          <h2 id="filterTitle">Your call — scene by scene, <span class="serif">word by word.</span></h2>
+          <p class="filter-lede">Press <kbd>Ctrl/Cmd+Shift+F</kbd> while you&rsquo;re watching and a panel opens in the player. It lists only the categories on <strong>this title</strong>, with how many elements each contains. Switch a category off and scenes covered only by that category play unfiltered — immediately, without breaking playback.</p>
+          <ul class="filter-points">
+            <li><b>Language, finer still.</b> Expand Language to pick individual words, grouped Strong / Moderate / Mild. Flip a whole severity group at once, or set words one by one — and the master Language switch turns off every language-only segment in one go.</li>
+            <li><b>Set it per title.</b> Your choices stick to the title you&rsquo;re watching, with all-titles defaults in Options if you&rsquo;d rather every title start the same way.</li>
+            <li><b>Filtered by default.</b> Everything stays on until you turn something off. Opting out is always the deliberate part.</li>
+          </ul>
+        </div>
+
+        <div class="filter-mock-wrap" aria-hidden="true">
+          <div class="fmk-panel">
+            <div class="fmk-head">
+              <span class="fmk-title">Filter settings</span>
+              <span class="fmk-head-note">THIS TITLE</span>
+            </div>
+            <div class="fmk-body">
+              <div class="fmk-row">
+                <span class="fmk-name">Nudity</span>
+                <span class="fmk-count">3 elements</span>
+                <span class="fmk-switch is-on"><i></i></span>
+              </div>
+              <div class="fmk-row">
+                <span class="fmk-name">Violence</span>
+                <span class="fmk-count">5 elements</span>
+                <span class="fmk-switch is-on"><i></i></span>
+              </div>
+              <div class="fmk-row">
+                <span class="fmk-name">Language</span>
+                <span class="fmk-chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 9 7 7 7-7"/></svg></span>
+                <span class="fmk-count">123 elements</span>
+                <span class="fmk-switch is-on"><i></i></span>
+              </div>
+
+              <div class="fmk-lang">
+                <div class="fmk-lang-head">
+                  <span class="t">Words by severity</span><span class="s">· 21 words</span>
+                </div>
+
+                <div class="fmk-group-head">
+                  <span class="fmk-sev fmk-sev-strong">STRONG</span>
+                  <span class="fmk-switch sm is-mixed"><i></i></span>
+                </div>
+                <div class="fmk-wordrow">
+                  <span class="fmk-word">s***</span>
+                  <span class="fmk-count">17 elements</span>
+                  <span class="fmk-switch sm is-on"><i></i></span>
+                </div>
+                <div class="fmk-wordrow">
+                  <span class="fmk-word">f***</span>
+                  <span class="fmk-count">15 elements</span>
+                  <span class="fmk-switch sm is-on"><i></i></span>
+                </div>
+                <div class="fmk-wordrow is-off">
+                  <span class="fmk-word">m***********</span>
+                  <span class="fmk-count">3 elements</span>
+                  <span class="fmk-switch sm is-off"><i></i></span>
+                </div>
+
+                <div class="fmk-group-head">
+                  <span class="fmk-sev fmk-sev-moderate">MODERATE</span>
+                  <span class="fmk-switch sm is-on"><i></i></span>
+                </div>
+                <div class="fmk-wordrow">
+                  <span class="fmk-word">b******</span>
+                  <span class="fmk-count">6 elements</span>
+                  <span class="fmk-switch sm is-on"><i></i></span>
+                </div>
+
+                <div class="fmk-group-head">
+                  <span class="fmk-sev fmk-sev-mild">MILD</span>
+                  <span class="fmk-switch sm is-on"><i></i></span>
+                </div>
+                <div class="fmk-wordrow">
+                  <span class="fmk-word">d***</span>
+                  <span class="fmk-count">4 elements</span>
+                  <span class="fmk-switch sm is-on"><i></i></span>
+                </div>
+              </div>
+            </div>
+            <div class="fmk-foot">
+              <span class="fdot"></span>
+              <span>Filtering <b>123 of 126</b> elements</span>
+              <span class="fmk-foot-note">Saved for this title</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- Import / export -->
     <section class="ioband" aria-labelledby="ioTitle">
