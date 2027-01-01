@@ -134,6 +134,9 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   assert.match(src, /changes\.categoryFilterPrefs/);
   assert.match(src, /enrichSegmentCategories/);
   assert.match(src, /refreshCategoryPlaybackState/);
+  // Count wording is "elements" (a profanity instance is not a scene).
+  assert.match(src, /' element' : ' elements'/);
+  assert.doesNotMatch(src, /'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' scene'/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

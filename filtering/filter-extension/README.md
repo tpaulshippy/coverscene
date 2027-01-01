@@ -77,8 +77,10 @@ During playback, `Ctrl/Cmd+Shift+F` opens a small **Filter settings**
 panel (shortcut-only, like creator mode — no floating button; it does
 *not* suspend filtering, so toggles take effect live while the title
 plays). It lists only the categories that exist on the loaded title,
-each with its scene count, VidAngel-style (e.g. “Nudity — 3 scenes”);
-the footer reads “Filtering X of Y scenes”.
+each with its element count, VidAngel-style (e.g. “Nudity — 3
+elements”; “elements” is the generic count word — a scene for visual
+categories, a single profanity instance for Language); the footer
+reads “Filtering X of Y elements”.
 
 - **Categories are derived tags-first** (`core.js`
   `segmentCategoryKeys`): scanner tags (`nudity`, `sexual_activity`,
@@ -90,7 +92,7 @@ the footer reads “Filtering X of Y scenes”.
   `substance` → Substance use, `intense` → Frightening / disturbing,
   …), and anything unclassifiable lands in **Other**. A segment with
   several categories stays filtered while *any* of them is on, so its
-  per-category counts can overlap; the footer counts distinct scenes.
+  per-category counts can overlap; the footer counts distinct elements.
 - **Scope:** toggles write a **per-title** override (the first toggle
   snapshots the inherited all-titles list into the title's own entry);
   “Reset this title” deletes the override and falls back to the

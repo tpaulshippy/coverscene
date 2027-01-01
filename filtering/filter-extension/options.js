@@ -145,7 +145,7 @@
       cb.type = 'checkbox';
       cb.setAttribute('data-cat', key);
       cb.checked = disabled.indexOf(key) < 0;
-      cb.setAttribute('aria-label', 'Filter ' + String(label).toLowerCase() + ' scenes');
+      cb.setAttribute('aria-label', 'Filter ' + String(label).toLowerCase() + ' elements');
       cb.addEventListener('change', function () {
         onCategoryToggle(key, !!cb.checked, cb).catch(function (e) {
           setStatus('Couldn\u2019t save that setting: ' + (e && e.message ? e.message : e), true);

@@ -178,7 +178,7 @@
   // the player page can badge Filtered / Checked-no-cuts / Unfiltered.
   // Count/status reflect the category-ENABLED intervals (pre-test-
   // interval), not the test interval added by recomputeIntervals():
-  // 'filtered' (count = enabled scenes) when anything is filtering now,
+  // 'filtered' (count = enabled elements) when anything is filtering now,
   // 'off' when the title has cuts but every category is disabled in
   // prefs, 'checked' for a known title with no cuts, else 'unfiltered'.
   // totalCount keeps the full base count for consumers that need it.
@@ -3500,9 +3500,12 @@
     } catch (e) { /* styles are best-effort */ }
   }
 
-  function filterSceneCountText(n) {
+  // "3 elements" — generic count word for one filtered segment: a
+  // scene for visual categories, a single profanity instance for
+  // Language (where "scene" would undersell what is being counted).
+  function filterElementCountText(n) {
     var count = (typeof n === 'number' && isFinite(n)) ? Math.floor(n) : 0;
-    return count + (count === 1 ? ' scene' : ' scenes');
+    return count + (count === 1 ? ' element' : ' elements');
   }
 
   function filterSubtitleText() {
@@ -3528,7 +3531,7 @@
         var active = Math.min(total, filterActiveCount());
         if (total === 0) active = 0;
         filterEls.status.textContent = 'Filtering ' + active + ' of ' + total +
-          (total === 1 ? ' scene' : ' scenes');
+          (total === 1 ? ' element' : ' elements');
       }
     }
     if (filterEls.resetBtn) {
@@ -3567,7 +3570,7 @@
     if (!assetId) {
       showEmpty('No title detected on this page \u2014 open a title on Peacock, Disney+, or Hulu during playback.');
     } else if (!baseIntervals.length) {
-      showEmpty('No filtered scenes found for this title.');
+      showEmpty('No filtered elements found for this title.');
     } else if (!summary.length) {
       showEmpty('No categories found for this title.');
     } else {
@@ -3582,7 +3585,7 @@
         input.id = 'bloodclone-filters-cat-' + key;
         input.checked = !isOff;
         input.setAttribute('data-cat', key);
-        input.setAttribute('aria-label', 'Filter ' + String(label).toLowerCase() + ' scenes');
+        input.setAttribute('aria-label', 'Filter ' + String(label).toLowerCase() + ' elements');
         input.addEventListener('change', (function (k) {
           return function () { filterToggleCategory(k, !!input.checked); };
         }(key)));
@@ -3590,7 +3593,7 @@
         var textEl = creatorEl('label', 'bloodclone-filters-row-text');
         textEl.setAttribute('for', input.id);
         textEl.appendChild(creatorEl('span', 'bloodclone-filters-row-label', label));
-        textEl.appendChild(creatorEl('span', 'bloodclone-filters-row-count', filterSceneCountText(entry.count)));
+        textEl.appendChild(creatorEl('span', 'bloodclone-filters-row-count', filterElementCountText(entry.count)));
         row.appendChild(textEl);
         rowsEl.appendChild(row);
       });
@@ -3644,7 +3647,7 @@
         for (var s = 0; s < summary.length; s++) {
           if (summary[s].key === key) {
             var countEl = row.querySelector('.bloodclone-filters-row-count');
-            if (countEl) countEl.textContent = filterSceneCountText(summary[s].count);
+            if (countEl) countEl.textContent = filterElementCountText(summary[s].count);
             break;
           }
         }
@@ -3759,7 +3762,7 @@
 
     var body = creatorEl('div', 'bloodclone-filters-body');
     body.appendChild(creatorEl('p', 'bloodclone-filters-hint',
-      'Choose what CoverScene filters. Turn a category off and its scenes play unfiltered. Changes apply right away.'));
+      'Choose what CoverScene filters. Turn a category off and its elements play unfiltered. Changes apply right away.'));
     var rowsEl = creatorEl('div');
     body.appendChild(rowsEl);
     panel.appendChild(body);

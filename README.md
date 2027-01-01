@@ -37,8 +37,8 @@ highest-precedence action applies: `skip > mute > blank > blur > fast`.
 
 During playback, `Ctrl/Cmd+Shift+F` opens a **filter settings panel**
 listing only the categories present on the title you have loaded —
-VidAngel-style, each with how many scenes it contains (e.g. “Nudity ·
-3 scenes”). Turn a category off and its scenes play unfiltered;
+VidAngel-style, each with how many elements it contains (e.g. “Nudity ·
+3 elements”). Turn a category off and its elements play unfiltered;
 changes apply immediately without pausing playback. Settings are
 per-title by default (the first toggle gives the title its own setting,
 and “Reset this title” returns it to your all-titles defaults, which
@@ -177,7 +177,7 @@ exporting are local files, and imported filters stay in
   episode transitions.
 - Category playback preferences are on/off per category, not per
   level — the per-segment `action` chosen in the file or creator panel
-  is what plays for scenes in an enabled category.
+  is what plays for elements in an enabled category.
 
 See the [detailed extension README](filtering/filter-extension/README.md)
 for asset-ID URL patterns, the fail policy in full, and live-verification
