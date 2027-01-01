@@ -225,6 +225,33 @@ class TestTags(unittest.TestCase):
                 [["profanity:christ"], ["nudity"]], fmt)
             self.assertEqual(back["segments"][0]["note"], "christ", fmt)
             self.assertEqual(back["segments"][1]["note"], "", fmt)
+        # Ordinary notes ending in 'tags: x' are not metadata.
+        ordinary = parse_filter_text("\n".join([
+            "WEBVTT MovieContentFilter 1.1.0", "NOTE", "TITLE T",
+            "TYPE movie", "",
+            "0:00:01.00 --> 0:00:02.00",
+            "profanity audio 1 (contains tags: violence)", "",
+            "0:00:03.00 --> 0:00:04.00",
+            "sex 2 (notags: x)", "",
+        ]), "ordinary.mcf")
+        self.assertEqual(
+            [(s["note"], s.get("tags", [])) for s in ordinary["segments"]],
+            [("contains tags: violence", []), ("notags: x", [])])
+        # Whitespace-bearing tags round-trip whole; comma-bearing tags
+        # are omitted at serialize time (delimiter-breaking).
+        odd = normalize_filter({
+            "title": "Odd",
+            "segments": [
+                {"start": 1.0, "end": 2.0, "category": "sex",
+                 "level": 2, "action": "blank",
+                 "tags": ["foo bar", "a,b", "nudity"]},
+            ],
+        })
+        for fmt in ("skp", "mcf"):
+            back = parse_filter_text(
+                serialize_filter(odd, fmt), f"odd.{fmt}")
+            self.assertEqual(back["segments"][0].get("tags"),
+                             ["foo bar", "nudity"], fmt)
 
     def test_intervals_by_asset_includes_nonempty_tags_only(self):
         flt = normalize_filter({

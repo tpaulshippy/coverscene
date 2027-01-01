@@ -94,8 +94,8 @@ ecosystem (Kodi addon, CleanStream); CMN itself does not parse it.
   effective margins 1.5s at the head and 2.0s at the tail — because
   word timing inside a cue is estimated proportionally and sung/held
   words can land later than the estimate. Not representable in
-  `.skp`/`.mcf` (no field; like `tags` it does not survive those
-  formats — `.json` is lossless).
+  `.skp`/`.mcf` (no field there, unlike `tags` which ride the note
+  suffix described below — `.json` is lossless).
 - Language segments from caption harvest (`source: "caption-harvest"`):
   `category` is `language`, `action` is `mute`, `level` is the word
   severity (1 mild .. 3 strong), and `note` is the bare words joined
@@ -151,9 +151,15 @@ not survive `.skp` (title comes from the filename) — `.json` is
 the lossless form; `.skp` is for sharing with CMN/VideoSkip users.
 Segment `tags` have no `.skp` field either: as a documented lossy
 interchange they are appended to the note text as `(tags: a,b)`
-(e.g. `sex video 2 (scanner hit (tags: nudity,gore))`), and parsing
-`.skp` back does not reconstruct a `tags` list. Segment `pad` likewise
-has no `.skp` field and does not survive this format.
+(e.g. `sex video 2 (scanner hit (tags: nudity,gore))`). Our `.skp`
+parser reconstructs the `tags` list from that suffix — but only in
+the generated forms: a parenthesized `(tags: a,b)` at the end of the
+note, or a bare `tags: a,b` as the whole note; ordinary note text
+ending in `tags: x` is left untouched. Limitations: tags containing
+`,`, `(`, or `)` are omitted at serialize time (they cannot survive
+the delimiters), while whitespace-bearing tags round-trip whole.
+Segment `pad` likewise has no `.skp` field and does not survive this
+format.
 
 ## .mcf (MovieContentFilter)
 
@@ -180,9 +186,11 @@ to `blank`. Logger-style NOTE lines keep title/year and, as extra
 NOTE lines (`NOTE PEACOCK <uuid>`), our identifiers — importers
 populate `identifiers` from those service NOTE lines, so an imported
 `.mcf` auto-applies to the matching playback asset. As with `.skp`,
-segment `tags` are appended to the cue note as `(tags: a,b)`
-(lossy; `.json` is lossless), and segment `pad` likewise has no
-`.mcf` field and does not survive this format.
+segment `tags` are appended to the cue note as `(tags: a,b)` and
+our `.mcf` parser reconstructs them from that suffix under the same
+rules and limitations as `.skp` above (`.json` is lossless), and
+segment `pad` likewise has no `.mcf` field and does not survive
+this format.
 
 ## Who produces / consumes what
 

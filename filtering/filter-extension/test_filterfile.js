@@ -423,4 +423,27 @@ test('parseMcf/parseSkp reconstruct tags from the (tags: ...) note suffix', () =
     assert.deepStrictEqual(back.segments.map((s) => s.tags),
       [['profanity:christ'], ['nudity']], fmt);
   }
+  // Ordinary note text ending in 'tags: x' (or a word containing it)
+  // is not metadata: only the generated delimiter forms extract.
+  const ordinary = FF.parseMcf([
+    'WEBVTT MovieContentFilter 1.1.0', 'NOTE', 'TITLE T', 'TYPE movie', '',
+    '0:00:01.00 --> 0:00:02.00', 'profanity audio 1 (contains tags: violence)', '',
+    '0:00:03.00 --> 0:00:04.00', 'sex 2 (notags: x)', '',
+  ].join('\n'));
+  assert.deepStrictEqual(ordinary.segments.map((s) => [s.note, s.tags || []]), [
+    ['contains tags: violence', []],
+    ['notags: x', []],
+  ]);
+  // Whitespace-bearing tags round-trip whole; comma-bearing tags are
+  // omitted at serialize time (they would break the delimiters).
+  const odd = {
+    title: 'T',
+    segments: [
+      { start: 1, end: 2, category: 'sex', level: 2, action: 'blank', note: '', source: 'x', tags: ['foo bar', 'a,b', 'nudity'] },
+    ],
+  };
+  for (const fmt of ['mcf', 'skp']) {
+    const back = FF.parseFilterText(FF.serializeFilter(odd, fmt), 'odd.' + fmt);
+    assert.deepStrictEqual(back.segments.map((s) => s.tags), [['foo bar', 'nudity']], fmt);
+  }
 });

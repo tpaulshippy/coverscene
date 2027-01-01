@@ -109,26 +109,33 @@
   }
 
   // Inverse of tagsSuffix for the lossy .skp/.mcf interchanges: pull a
-  // trailing 'tags: a,b' suffix (parenthesized or bare) out of a parsed
-  // note back into a tags list, so per-word language controls survive
-  // an export/import round-trip through those formats. The suffix only
-  // counts at the END of the note, and whitespace-bearing tokens are
-  // dropped (generated suffixes never contain any). Mirrors
+  // trailing 'tags: a,b' suffix out of a parsed note back into a tags
+  // list, so per-word language controls survive an export/import
+  // round-trip through those formats. Only the GENERATED forms count:
+  // a parenthesized '(tags: a,b)' at the end of the note (preceded by
+  // start/whitespace), or a bare 'tags: a,b' as the whole note —
+  // ordinary note text ending in 'tags: x' (or a word like 'notags: x')
+  // is left untouched. Tokens keep internal whitespace (serializers
+  // omit only delimiter-breaking tags; see tagsSuffix). Mirrors
   // _extract_tags_from_note in filterfile.py.
   function extractTagsFromNote(note) {
     var text = String(note || '');
-    var m = /\s*\(?tags:\s*([^()]*?)\)?\s*$/.exec(text);
+    var m = /(?:^|\s)\(tags:\s*([^()]*?)\)\s*$/.exec(text) ||
+      /^\s*tags:\s*([^()]*?)\s*$/.exec(text);
     if (!m) return { note: text, tags: [] };
     var tags = m[1].split(',').map(function (t) { return t.trim(); })
-      .filter(function (t) { return t && !/\s/.test(t); });
+      .filter(function (t) { return t.length > 0; });
     if (!tags.length) return { note: text, tags: [] };
     return { note: text.slice(0, m.index).trim(), tags: tags };
   }
 
   // ' (tags: a,b)' for a non-empty string tags list, else '' (mirrors _tags_suffix).
   function tagsSuffix(tags) {
+    // Tags containing ',' or parens cannot survive the suffix
+    // delimiters, so they are omitted at serialize time; tags with
+    // internal whitespace round-trip whole (extraction keeps them).
     var valid = (Array.isArray(tags) ? tags : []).filter(function (t) {
-      return typeof t === 'string' && t;
+      return typeof t === 'string' && t && !/[(),]/.test(t);
     });
     return valid.length ? ' (tags: ' + valid.join(',') + ')' : '';
   }

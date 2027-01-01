@@ -185,27 +185,37 @@ def _valid_pad(raw):
 
 
 def _tags_suffix(tags):
-    """`` (tags: a,b)`` for a non-empty string tags list, else ""."""
-    valid = [t for t in (tags or []) if isinstance(t, str) and t]
+    """`` (tags: a,b)`` for a non-empty string tags list, else "".
+
+    Tags containing ``,`` or parens cannot survive the suffix
+    delimiters and are omitted; whitespace-bearing tags round-trip
+    whole (extraction keeps them)."""
+    valid = [t for t in (tags or [])
+             if isinstance(t, str) and t and not re.search(r"[(),]", t)]
     return f" (tags: {','.join(valid)})" if valid else ""
 
 
 def _extract_tags_from_note(note):
     """Inverse of _tags_suffix for the lossy .skp/.mcf interchanges.
 
-    Pull a trailing ``tags: a,b`` suffix (parenthesized or bare) out of
-    a parsed note back into a tags list, so per-word language controls
-    survive an export/import round-trip. Only a suffix at the END of
-    the note counts, and whitespace-bearing tokens are dropped.
+    Pull a trailing ``tags: a,b`` suffix out of a parsed note back
+    into a tags list, so per-word language controls survive an
+    export/import round-trip. Only the GENERATED forms count: a
+    parenthesized ``(tags: a,b)`` at the end of the note (preceded by
+    start/whitespace), or a bare ``tags: a,b`` as the whole note —
+    ordinary note text ending in ``tags: x`` (or a word like
+    ``notags: x``) is left untouched. Tokens keep internal whitespace.
     Returns (cleaned_note, tags). Mirrors extractTagsFromNote in
     filterfile.js.
     """
     text = note or ""
-    m = re.search(r"\s*\(?tags:\s*([^()]*?)\)?\s*$", text)
+    m = re.search(r"(?:^|\s)\(tags:\s*([^()]*?)\)\s*$|^\s*tags:\s*([^()]*?)\s*$",
+                  text)
     if not m:
         return text, []
-    tags = [t.strip() for t in m.group(1).split(",")]
-    tags = [t for t in tags if t and not re.search(r"\s", t)]
+    captured = m.group(1) if m.group(1) is not None else m.group(2)
+    tags = [t.strip() for t in captured.split(",")]
+    tags = [t for t in tags if t]
     if not tags:
         return text, []
     return text[:m.start()].strip(), tags
