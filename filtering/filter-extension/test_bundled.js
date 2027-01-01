@@ -134,9 +134,11 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   assert.match(src, /changes\.categoryFilterPrefs/);
   assert.match(src, /enrichSegmentCategories/);
   assert.match(src, /refreshCategoryPlaybackState/);
-  // Count wording is "elements" (a profanity instance is not a scene).
-  assert.match(src, /' element' : ' elements'/);
-  assert.doesNotMatch(src, /'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' scene'/);
+  // Count wording is "elements" (a profanity segment is not a scene):
+  // match the footer status assignment itself, not just the helper
+  // ternary, so a footer regression to "scene(s)" fails here.
+  assert.match(src, /filterEls\.status\.textContent = 'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' element' : ' elements'\)/);
+  assert.doesNotMatch(src, /filterEls\.status\.textContent = 'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' scene'/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

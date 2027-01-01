@@ -3501,8 +3501,9 @@
   }
 
   // "3 elements" — generic count word for one filtered segment: a
-  // scene for visual categories, a single profanity instance for
-  // Language (where "scene" would undersell what is being counted).
+  // scene for visual categories, one mute segment for Language
+  // (a profane cue/passage, possibly several words — where "scene"
+  // would undersell what is being counted).
   function filterElementCountText(n) {
     var count = (typeof n === 'number' && isFinite(n)) ? Math.floor(n) : 0;
     return count + (count === 1 ? ' element' : ' elements');

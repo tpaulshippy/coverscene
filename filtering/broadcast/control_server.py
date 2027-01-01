@@ -1420,9 +1420,10 @@ def _param(params, name, default=""):
 
 
 # "off": the title has cuts but every category is disabled in the
-# extension's per-title prefs (published count is then the ENABLED
-# count, 0). Kept distinct from "checked" (known title, no cuts) so
-# the player badge never claims "Filtered"/"no cuts" inaccurately.
+# extension's category preferences (all-titles or per-title; published
+# count is then the ENABLED count, 0). Kept distinct from "checked"
+# (known title, no cuts) so the player badge never claims
+# "Filtered"/"no cuts" inaccurately.
 _FILTER_STATUSES = ("filtered", "checked", "unfiltered", "off")
 
 

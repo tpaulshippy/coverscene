@@ -78,9 +78,10 @@ panel (shortcut-only, like creator mode — no floating button; it does
 *not* suspend filtering, so toggles take effect live while the title
 plays). It lists only the categories that exist on the loaded title,
 each with its element count, VidAngel-style (e.g. “Nudity — 3
-elements”; “elements” is the generic count word — a scene for visual
-categories, a single profanity instance for Language); the footer
-reads “Filtering X of Y elements”.
+elements”; “elements” is the generic count word for a filtered
+segment — a scene for visual categories, one mute segment per profane
+cue/passage for Language); the footer reads “Filtering X of Y
+elements”.
 
 - **Categories are derived tags-first** (`core.js`
   `segmentCategoryKeys`): scanner tags (`nudity`, `sexual_activity`,
