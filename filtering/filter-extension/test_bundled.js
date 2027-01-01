@@ -144,10 +144,18 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   // (word/group switches carry data-word/data-lang-group), and the
   // title-wide caption guard drops individually disabled words.
   assert.match(src, /summarizeLanguageWords/);
-  assert.match(src, /filterCommitDisabled/);
+  // Scoped to the handler bodies: word/group toggles must commit
+  // through filterCommitDisabled, not merely mention it elsewhere.
+  const toggleWordBlock = src.match(/function filterToggleWord[\s\S]*?\n  \}/);
+  assert.ok(toggleWordBlock && /filterCommitDisabled\(/.test(toggleWordBlock[0]),
+    'filterToggleWord must commit through filterCommitDisabled');
+  const toggleGroupBlock = src.match(/function filterToggleLanguageGroup[\s\S]*?\n  \}/);
+  assert.ok(toggleGroupBlock && /filterCommitDisabled\(/.test(toggleGroupBlock[0]),
+    'filterToggleLanguageGroup must commit through filterCommitDisabled');
   assert.match(src, /data-word/);
   assert.match(src, /data-lang-group/);
-  assert.match(src, /'profanity:' \+ w/);
+  assert.ok(refreshBlock && /'profanity:' \+ w/.test(refreshBlock[0]),
+    'refreshCategoryPlaybackState must drop disabled profanity words from the caption guard');
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {
