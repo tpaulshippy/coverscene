@@ -203,6 +203,56 @@ class TestTags(unittest.TestCase):
         self.assertIn("sex=medium hit (tags: nudity,gore)", mcf)
         self.assertIn("violence=high (tags: violence)", mcf)
 
+    def test_skp_mcf_parsers_reconstruct_tags_from_note_suffix(self):
+        # The (tags: ...) suffix the serializers append to notes must
+        # come back as segment tags on import, or per-word language
+        # controls cannot affect segments imported via .skp/.mcf.
+        flt = normalize_filter({
+            "title": "Tags",
+            "segments": [
+                {"start": 10.0, "end": 12.0, "category": "language",
+                 "level": 1, "action": "mute", "note": "christ",
+                 "tags": ["profanity:christ"]},
+                {"start": 20.0, "end": 22.0, "category": "sex",
+                 "level": 2, "action": "blank", "tags": ["nudity"]},
+            ],
+        })
+        for fmt in ("skp", "mcf"):
+            back = parse_filter_text(
+                serialize_filter(flt, fmt), f"roundtrip.{fmt}")
+            self.assertEqual(
+                [s.get("tags") for s in back["segments"]],
+                [["profanity:christ"], ["nudity"]], fmt)
+            self.assertEqual(back["segments"][0]["note"], "christ", fmt)
+            self.assertEqual(back["segments"][1]["note"], "", fmt)
+        # Ordinary notes ending in 'tags: x' are not metadata.
+        ordinary = parse_filter_text("\n".join([
+            "WEBVTT MovieContentFilter 1.1.0", "NOTE", "TITLE T",
+            "TYPE movie", "",
+            "0:00:01.00 --> 0:00:02.00",
+            "profanity audio 1 (contains tags: violence)", "",
+            "0:00:03.00 --> 0:00:04.00",
+            "sex 2 (notags: x)", "",
+        ]), "ordinary.mcf")
+        self.assertEqual(
+            [(s["note"], s.get("tags", [])) for s in ordinary["segments"]],
+            [("contains tags: violence", []), ("notags: x", [])])
+        # Whitespace-bearing tags round-trip whole; comma-bearing tags
+        # are omitted at serialize time (delimiter-breaking).
+        odd = normalize_filter({
+            "title": "Odd",
+            "segments": [
+                {"start": 1.0, "end": 2.0, "category": "sex",
+                 "level": 2, "action": "blank",
+                 "tags": ["foo bar", "a,b", "nudity"]},
+            ],
+        })
+        for fmt in ("skp", "mcf"):
+            back = parse_filter_text(
+                serialize_filter(odd, fmt), f"odd.{fmt}")
+            self.assertEqual(back["segments"][0].get("tags"),
+                             ["foo bar", "nudity"], fmt)
+
     def test_intervals_by_asset_includes_nonempty_tags_only(self):
         flt = normalize_filter({
             "identifiers": {"peacock": "602fd345-3ad6-33fd-a70d-a0e059b8d38a"},

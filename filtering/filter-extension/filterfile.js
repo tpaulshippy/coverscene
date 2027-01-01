@@ -108,10 +108,34 @@
     return raw.filter(function (t) { return typeof t === 'string'; });
   }
 
+  // Inverse of tagsSuffix for the lossy .skp/.mcf interchanges: pull a
+  // trailing 'tags: a,b' suffix out of a parsed note back into a tags
+  // list, so per-word language controls survive an export/import
+  // round-trip through those formats. Only the GENERATED forms count:
+  // a parenthesized '(tags: a,b)' at the end of the note (preceded by
+  // start/whitespace), or a bare 'tags: a,b' as the whole note —
+  // ordinary note text ending in 'tags: x' (or a word like 'notags: x')
+  // is left untouched. Tokens keep internal whitespace (serializers
+  // omit only delimiter-breaking tags; see tagsSuffix). Mirrors
+  // _extract_tags_from_note in filterfile.py.
+  function extractTagsFromNote(note) {
+    var text = String(note || '');
+    var m = /(?:^|\s)\(tags:\s*([^()]*?)\)\s*$/.exec(text) ||
+      /^\s*tags:\s*([^()]*?)\s*$/.exec(text);
+    if (!m) return { note: text, tags: [] };
+    var tags = m[1].split(',').map(function (t) { return t.trim(); })
+      .filter(function (t) { return t.length > 0; });
+    if (!tags.length) return { note: text, tags: [] };
+    return { note: text.slice(0, m.index).trim(), tags: tags };
+  }
+
   // ' (tags: a,b)' for a non-empty string tags list, else '' (mirrors _tags_suffix).
   function tagsSuffix(tags) {
+    // Tags containing ',' or parens cannot survive the suffix
+    // delimiters, so they are omitted at serialize time; tags with
+    // internal whitespace round-trip whole (extraction keeps them).
     var valid = (Array.isArray(tags) ? tags : []).filter(function (t) {
-      return typeof t === 'string' && t;
+      return typeof t === 'string' && t && !/[(),]/.test(t);
     });
     return valid.length ? ' (tags: ' + valid.join(',') + ')' : '';
   }
@@ -218,13 +242,16 @@
       if (!cat) continue;
       var lvl = /\d/.exec(core);
       var noteM = /\((.*)\)/.exec(label);
-      segments.push({
+      var noteEx = extractTagsFromNote(noteM ? noteM[1].trim() : '');
+      var skpSeg = {
         start: parseClock(m[1]), end: parseClock(m[2]),
         category: cat, level: lvl ? clampLevel(lvl[0]) : 2,
         action: actionFromLabel(core),
-        note: noteM ? noteM[1].trim() : '',
+        note: noteEx.note,
         source: 'videoskip'
-      });
+      };
+      if (noteEx.tags.length) skpSeg.tags = noteEx.tags;
+      segments.push(skpSeg);
     }
     var title = String(filename || '').replace(/\.skp$/i, '').replace(/ \[[^\]]*\]/, '').replace(/_/g, ' ').trim();
     return normalizeFilter({ title: title, segments: segments, offsets: offsets, anchors: anchors });
@@ -274,10 +301,13 @@
       note = noteM ? noteM[1].trim() : '';
       action = actionFromLabel(core);
     }
-    return {
+    var noteEx = extractTagsFromNote(note);
+    var seg = {
       start: parseClock(m[1]), end: parseClock(m[2]),
-      category: cat, level: level, action: action, note: note, source: 'mcf'
+      category: cat, level: level, action: action, note: noteEx.note, source: 'mcf'
     };
+    if (noteEx.tags.length) seg.tags = noteEx.tags;
+    return seg;
   }
 
   function parseMcf(text) {

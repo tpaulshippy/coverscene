@@ -65,7 +65,8 @@ globalThis.BLOODCLONE_INTERVALS = {
   // the sex timings may be similarly offset. Unverified; kept
   // as-is per owner decision pending a visual spot-check.
   // Content-time seconds = Disney+ presentation timeline
-  // (slider pres_max 7928); content.js adds +/-1.0s PAD.
+  // (slider pres_max 7928); the 123 language segments carry
+  // pad: 0.5, the 3 sex skips use content.js's default +/-1.0s PAD.
   "efc8250c-aeed-4ab7-a492-07064c826bc1": [
     { "start": 591.758, "end": 593.676, "action": "mute", "category": "language", "tags": ["profanity:christ"], "pad": 0.5 },
     { "start": 712.253, "end": 716.883, "action": "mute", "category": "language", "tags": ["profanity:jesus", "profanity:fuckin"], "pad": 0.5 },

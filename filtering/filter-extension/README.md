@@ -110,7 +110,9 @@ elements”.
   element counts and tri-state group switches (a group switch
   bulk-toggles its words). Word toggles store `profanity:<word>` keys
   in the same disabled lists; turning the master Language switch off
-  disables the whole subsection and every language segment. A
+  disables the whole subsection and every language-only segment (a
+  segment also tagged for an enabled visual category stays filtered
+  via that category). A
   segment covering several words stays filtered while *any* of its
   words is enabled, and words you turn off drop out of the title-wide
   caption guard. Words with no segment on this title aren't listed;

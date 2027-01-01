@@ -552,9 +552,9 @@
     for (var i = 0; i < seg.tags.length; i++) {
       var tag = seg.tags[i];
       if (typeof tag !== 'string') continue;
-      var m = tag.match(/^profanity:(.+)$/i);
+      var m = tag.trim().match(/^profanity:(.+)$/i);
       if (!m) continue;
-      var word = normalizeProfanityWord(m[1]);
+      var word = normalizeProfanityWord(m[1].trim());
       if (!word) continue;
       if (out.indexOf(word) < 0) out.push(word);
     }
@@ -781,6 +781,10 @@
       var words = profanityTagWords(sane[i]);
       for (var j = 0; j < words.length; j++) {
         var w = words[j];
+        // Skip malformed words (e.g. 'profanity:two words'): they have
+        // no valid disabled key, so a panel row for them could never
+        // be toggled or persisted. Valid unknown words still count.
+        if (!profanityDisabledKey(w)) continue;
         counts[w] = (counts[w] || 0) + 1;
       }
     }

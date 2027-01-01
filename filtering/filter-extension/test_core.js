@@ -1212,3 +1212,20 @@ test('resolveCategoryDisabled: profanity keys round-trip normalized (categories 
     core.resolveCategoryDisabled({ disabled: ['profanity:fuck'], byAsset: { 'asset-1': [] } }, 'asset-1'),
     { disabled: [], hasAssetOverride: true });
 });
+
+test('profanityTagWords trims padded tags; summarize skips malformed words; gate honors padded tags', () => {
+  const seg = { start: 0, end: 10, category: 'language', tags: [' profanity:Fuck ', 'profanity: damn'] };
+  assert.deepEqual(core.profanityTagWords(seg), ['fuck', 'damn']);
+  // Padded tag is controllable per word through the language gate.
+  const only = { start: 0, end: 10, category: 'language', tags: [' profanity:FUCK '] };
+  assert.equal(core.isCategorySegmentEnabled(only, ['profanity:fuck']), false);
+  assert.equal(core.isCategorySegmentEnabled(only, []), true);
+  // Malformed words (no valid disabled key) never reach the summary,
+  // so no untoggleable panel rows are produced for them.
+  assert.deepEqual(
+    core.summarizeLanguageWords([
+      { start: 0, end: 5, tags: ['profanity:two words', 'profanity:fuck'] },
+      { start: 10, end: 15, tags: ['profanity:fuck'] },
+    ]),
+    [{ level: 3, label: 'Strong', words: [{ word: 'fuck', level: 3, count: 2 }] }]);
+});
