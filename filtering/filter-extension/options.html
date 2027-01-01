@@ -16,6 +16,10 @@
   label { display: block; margin-top: 1rem; }
   .cat-pref { display: flex; align-items: center; gap: .5rem; margin: .35rem 0; }
   .cat-pref input { margin: 0; }
+  #languageWords.is-off { opacity: .55; }
+  #languageWords .language-word-pref { margin-left: 28px; }
+  .language-group-pref { margin-top: 1rem; font-weight: 600; }
+  .language-group-count { color: #555; font-size: .9em; font-weight: 400; }
 </style>
 </head>
 <body>
@@ -30,6 +34,10 @@
 <h2>Categories to filter (all titles)</h2>
 <p class="hint">Defaults for every title. During playback, Ctrl/Cmd+Shift+F opens a per-title panel that overrides these for the title you&rsquo;re watching. Titles with no setting of their own use these.</p>
 <div id="categoryPrefs"></div>
+
+<h2>Language words</h2>
+<p class="hint">Individual words, grouped by severity. The Language switch above turns every word off at once; turning a word off here only stops segments made solely of disabled words.</p>
+<div id="languageWords"></div>
 
 <label>Filter file
   <input type="file" id="file" accept=".json,.syft.json,.skp,.mcf,text/plain,application/json">

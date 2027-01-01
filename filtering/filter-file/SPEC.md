@@ -101,7 +101,8 @@ ecosystem (Kodi addon, CleanStream); CMN itself does not parse it.
   severity (1 mild .. 3 strong), and `note` is the bare words joined
   `", "` (never lyric text). They carry one tag per distinct word,
   `profanity:<word>` (e.g. `["profanity:fuck", "profanity:shit"]`), so
-  future user options can mute by word, and `pad: 0.5` (above).
+  playback preferences mute by word/severity group, and `pad: 0.5`
+  (above).
 
 ### Scanner taxonomy (visual categories)
 

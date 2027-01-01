@@ -103,6 +103,19 @@ elements”.
   (`{disabled: [...global], byAsset: {assetId: [...]}}`) — only the
   *disabled* keys are stored, so the default (nothing stored) filters
   everything, exactly as before this feature.
+- **Language, word by word:** the Language row expands (“Words by
+  severity”) into the profane words actually tagged on this title
+  (`profanity:<word>` tags), grouped **Strong / Moderate / Mild**
+  (plus Other for words outside the built-in lexicon) with per-word
+  element counts and tri-state group switches (a group switch
+  bulk-toggles its words). Word toggles store `profanity:<word>` keys
+  in the same disabled lists; turning the master Language switch off
+  disables the whole subsection and every language segment. A
+  segment covering several words stays filtered while *any* of its
+  words is enabled, and words you turn off drop out of the title-wide
+  caption guard. Words with no segment on this title aren't listed;
+  the Options page lists every known word the same way for the
+  all-titles defaults.
 - Turning every category off means nothing is filtered on that title
   (the fail-open path). Turning **Language** off normally disarms the
   title-wide caption guard too (see Fail policy) — but the guard is
@@ -294,8 +307,9 @@ per-player calibration as players change.
   (`end + pad + mapper offset`, clamped to duration, blank overlay
   shown until the seek lands) and `fast` sets `playbackRate` 8 —
   both best-effort on chunked players (Disney+), where a seek can
-  land in a different chunk. Playback category prefs (above) are
-  on/off per category, not per level — level stays creator-panel
+  land in a different chunk. Playback prefs (above) are on/off per
+  category — Language additionally per word/severity group — not per
+  level for visual categories; segment level stays creator-panel
   metadata. (`mute` segments still mute audio only, by their explicit
   action, in enabled categories.)
 

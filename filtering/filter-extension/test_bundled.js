@@ -139,6 +139,15 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   // ternary, so a footer regression to "scene(s)" fails here.
   assert.match(src, /filterEls\.status\.textContent = 'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' element' : ' elements'\)/);
   assert.doesNotMatch(src, /filterEls\.status\.textContent = 'Filtering ' \+ active \+ ' of ' \+ total \+\s*\(total === 1 \? ' scene'/);
+  // A23: per-word language filtering -- the filter panel's severity word
+  // subsection commits through the shared filterCommitDisabled helper
+  // (word/group switches carry data-word/data-lang-group), and the
+  // title-wide caption guard drops individually disabled words.
+  assert.match(src, /summarizeLanguageWords/);
+  assert.match(src, /filterCommitDisabled/);
+  assert.match(src, /data-word/);
+  assert.match(src, /data-lang-group/);
+  assert.match(src, /'profanity:' \+ w/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

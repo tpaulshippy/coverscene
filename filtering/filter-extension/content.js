@@ -94,6 +94,7 @@
   // it does NOT suspend filtering -- playback keeps applying current
   // segment actions while categories are toggled.
   var filterOpen = false;
+  var filterWordsExpanded = false; // Language "Words by severity" subsection; collapsed by default, reset on navigation
   var filterPanel = null;
   var filterEls = {};       // named panel elements, filled by buildFilterPanel()
   var creatorEls = {};        // named panel elements, filled by buildCreatorPanel()
@@ -248,6 +249,46 @@
     return out;
   }
 
+  // Disabled lists carry category keys plus per-word profanity keys
+  // ('profanity:<word>'): categories first in canonical order, then
+  // profanity keys alphabetically (mirrors the core normalize contract).
+  // Older core builds strip profanity keys, so valid profanity keys from
+  // the original list are merged back in alongside the core result.
+  function filterNormalizeProfanityWord(word) {
+    if (typeof word !== 'string') return '';
+    return word.trim().toLowerCase().replace(/'$/, '');
+  }
+
+  function filterSanitizeDisabledKeys(keys) {
+    var out = filterSanitizeKeys(keys);
+    var profanity = [];
+    if (Array.isArray(keys)) {
+      for (var i = 0; i < keys.length; i++) {
+        if (typeof keys[i] !== 'string') continue;
+        var m = keys[i].trim().match(/^profanity:(.+)$/i);
+        if (!m) continue;
+        var word = filterNormalizeProfanityWord(m[1]);
+        if (!/^[a-z0-9][a-z0-9'-]*$/.test(word)) continue;
+        var profanityKey = 'profanity:' + word;
+        if (profanity.indexOf(profanityKey) < 0) profanity.push(profanityKey);
+      }
+    }
+    profanity.sort();
+    return out.concat(profanity);
+  }
+
+  function filterProfanityWordKey(word) {
+    if (CORE && typeof CORE.profanityDisabledKey === 'function') {
+      try {
+        var coreKey = CORE.profanityDisabledKey(word);
+        if (typeof coreKey === 'string' && coreKey) return coreKey;
+      } catch (e) { /* fall through to the local key */ }
+    }
+    var normalized = filterNormalizeProfanityWord(word);
+    if (!/^[a-z0-9][a-z0-9'-]*$/.test(normalized)) return null;
+    return 'profanity:' + normalized;
+  }
+
   function filterNormalizeDisabled(list) {
     var source = list;
     if (CORE && typeof CORE.normalizeDisabledCategoryList === 'function') {
@@ -256,7 +297,10 @@
         if (Array.isArray(normalized)) source = normalized;
       } catch (e) { source = list; }
     }
-    return filterSanitizeKeys(source);
+    var merged = [];
+    if (Array.isArray(source)) merged = merged.concat(source);
+    if (Array.isArray(list)) merged = merged.concat(list);
+    return filterSanitizeDisabledKeys(merged);
   }
 
   function filterNormalizePrefs(raw) {
@@ -371,21 +415,96 @@
   }
 
   function filterWithCategoryToggled(list, key, enabled) {
+    // Canonicalize a profanity key first so the local fallback and the
+    // core-result reconciliation below compare like with like.
+    var canonicalKey = key;
+    if (typeof key === 'string' && /^profanity:/i.test(key.trim())) {
+      var sanitized = filterSanitizeDisabledKeys([key.trim()]);
+      canonicalKey = sanitized.length ? sanitized[sanitized.length - 1] : key;
+    }
     if (CORE && typeof CORE.withCategoryToggled === 'function') {
       try {
         var toggled = CORE.withCategoryToggled(
           Array.isArray(list) ? list.slice() : list, key, !!enabled);
-        if (Array.isArray(toggled)) return filterNormalizeDisabled(toggled);
+        if (Array.isArray(toggled)) {
+          var reconciled = filterNormalizeDisabled(toggled);
+          // Older core builds do not know profanity keys and strip them;
+          // reconcile the requested state locally (a no-op with a core
+          // that already honours the key).
+          var reconciledIdx = reconciled.indexOf(canonicalKey);
+          if (enabled) {
+            if (reconciledIdx >= 0) reconciled.splice(reconciledIdx, 1);
+          } else if (reconciledIdx < 0 &&
+              (filterCategoryOrder().indexOf(canonicalKey) >= 0 ||
+               /^profanity:/.test(String(canonicalKey || '')))) {
+            reconciled.push(canonicalKey);
+          }
+          return filterNormalizeDisabled(reconciled);
+        }
       } catch (e) { /* fall through to the local toggle */ }
     }
     var out = filterNormalizeDisabled(list);
-    var idx = out.indexOf(key);
+    var idx = out.indexOf(canonicalKey);
     if (enabled) {
       if (idx >= 0) out.splice(idx, 1);
-    } else if (idx < 0 && filterCategoryOrder().indexOf(key) >= 0) {
-      out.push(key);
+    } else if (idx < 0 &&
+        (filterCategoryOrder().indexOf(canonicalKey) >= 0 ||
+         /^profanity:/.test(String(canonicalKey || '')))) {
+      out.push(canonicalKey);
     }
     return filterNormalizeDisabled(out);
+  }
+
+  // Present-only language word groups for this title, via
+  // CORE.summarizeLanguageWords when available. Absent/failing helper ->
+  // [] (no word subsection is rendered). Shape is validated defensively
+  // and words are deduped across groups, first (highest-severity) wins.
+  function filterLanguageWordGroups(list) {
+    if (!CORE || typeof CORE.summarizeLanguageWords !== 'function') return [];
+    var groups = null;
+    try {
+      groups = CORE.summarizeLanguageWords(Array.isArray(list) ? list.slice() : list);
+    } catch (e) { return []; }
+    if (!Array.isArray(groups)) return [];
+    var fallbackLabels = { 3: 'Strong', 2: 'Moderate', 1: 'Mild', other: 'Other' };
+    var out = [];
+    var seenWords = [];
+    for (var g = 0; g < groups.length; g++) {
+      var group = groups[g];
+      if (!group || !Array.isArray(group.words) || !group.words.length) continue;
+      var level = (group.level === null || group.level === undefined) ? null : Number(group.level);
+      if (level !== null && !isFinite(level)) level = null;
+      var levelKey = level === null ? 'other' : String(level);
+      var words = [];
+      for (var w = 0; w < group.words.length; w++) {
+        var entry = group.words[w];
+        var word = null;
+        var wordLevel = level;
+        var wordCount = 1;
+        if (typeof entry === 'string') {
+          word = filterNormalizeProfanityWord(entry);
+        } else if (entry && typeof entry.word === 'string') {
+          word = filterNormalizeProfanityWord(entry.word);
+          if (typeof entry.level === 'number' && isFinite(entry.level)) wordLevel = entry.level;
+          else if (entry.level === null) wordLevel = null;
+          if (typeof entry.count === 'number' && isFinite(entry.count) && entry.count > 0) {
+            wordCount = Math.floor(entry.count);
+          }
+        } else {
+          continue;
+        }
+        if (!word || seenWords.indexOf(word) >= 0) continue;
+        seenWords.push(word);
+        words.push({ word: word, level: wordLevel, count: wordCount });
+      }
+      if (!words.length) continue;
+      out.push({
+        level: level,
+        label: (typeof group.label === 'string' && group.label) ? group.label : (fallbackLabels[levelKey] || 'Other'),
+        words: words
+      });
+    }
+    return out;
   }
 
   function filterByCategoryFallback(list, disabled) {
@@ -435,6 +554,15 @@
     }
     enabledBase = filtered;
     try { ccGuardWords = computeCcGuardWords(enabledBase); } catch (e) { ccGuardWords = null; }
+    // Per-word language prefs also narrow the title-wide caption guard:
+    // a word whose profanity key is disabled is no longer redacted
+    // title-wide (segment-scoped redaction at apply time is unchanged).
+    if (Array.isArray(ccGuardWords) && filterEffectiveDisabled.length) {
+      ccGuardWords = ccGuardWords.filter(function (w) {
+        return filterEffectiveDisabled.indexOf('profanity:' + w) < 0;
+      });
+      if (!ccGuardWords.length) ccGuardWords = null;
+    }
     recomputeIntervals();
     publishFilterStatus();
   }
@@ -3477,13 +3605,27 @@
     '.bloodclone-filters-switch::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .15s ease;}',
     '.bloodclone-filters-switch:checked{background:#ffb224;border-color:#ffb224;}',
     '.bloodclone-filters-switch:checked::after{transform:translateX(18px);}',
+    '.bloodclone-filters-switch:indeterminate{background:#7a5c14;border-color:#7a5c14;}',
+    '.bloodclone-filters-switch:indeterminate::after{transform:translateX(9px);}',
     '.bloodclone-filters-switch:disabled{opacity:.45;cursor:not-allowed;}',
+    '.bloodclone-filters-words-toggle-row{border-bottom:1px solid rgba(255,255,255,.07);}',
+    '.bloodclone-filters-words-toggle{display:flex;align-items:center;gap:8px;width:100%;padding:10px 4px;background:transparent;border:none;color:#f5f1e8;font:600 13px system-ui,sans-serif;cursor:pointer;text-align:left;border-radius:8px;}',
+    '.bloodclone-filters-words-toggle:hover{background:rgba(255,255,255,.06);}',
+    '.bloodclone-filters-words-chevron{display:inline-block;flex:0 0 auto;color:#a39e93;font-size:16px;line-height:1;transition:transform .15s ease;}',
+    '.bloodclone-filters-words-toggle.is-expanded .bloodclone-filters-words-chevron{transform:rotate(90deg);}',
+    '.bloodclone-filters-words-toggle-count{color:#a39e93;font-weight:400;font-size:12px;}',
+    '.bloodclone-filters-language-words{padding:2px 0 10px 28px;border-bottom:1px solid rgba(255,255,255,.07);}',
+    '.bloodclone-filters-language-words.is-off{opacity:.55;}',
+    '.bloodclone-filters-lang-group-row{display:flex;align-items:center;gap:12px;padding:10px 0 6px;}',
+    '.bloodclone-filters-lang-group-label{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#a39e93;line-height:1.3;}',
+    '.bloodclone-filters-word-row{display:flex;align-items:center;gap:12px;padding:7px 0;}',
+    '.bloodclone-filters-word-row.is-off .bloodclone-filters-row-text{opacity:.55;}',
     '.bloodclone-filters-empty{margin-top:4px;padding:12px;border-radius:10px;border:1px dashed #34343f;color:#a39e93;font-size:12.5px;line-height:1.5;}',
     '.bloodclone-filters-status{min-height:1.4em;margin-bottom:10px;font-size:12.5px;line-height:1.45;color:#c9c3b2;}',
     '.bloodclone-filters-status:empty{display:none;}',
     '.bloodclone-filters-reset{width:100%;min-height:38px;padding:8px 12px;border-radius:9px;border:1px solid rgba(255,178,36,.55);background:transparent;color:#ffb224;font:600 13px system-ui,sans-serif;cursor:pointer;transition:background .12s ease;}',
     '.bloodclone-filters-reset:hover{background:rgba(255,178,36,.12);}',
-    '.bloodclone-filters-panel .bloodclone-filters-switch:focus-visible,.bloodclone-filters-panel .bloodclone-filters-reset:focus-visible,.bloodclone-filters-panel .bloodclone-filters-close:focus-visible{outline:3px solid #ffb224;outline-offset:2px;}',
+    '.bloodclone-filters-panel .bloodclone-filters-switch:focus-visible,.bloodclone-filters-panel .bloodclone-filters-reset:focus-visible,.bloodclone-filters-panel .bloodclone-filters-close:focus-visible,.bloodclone-filters-panel .bloodclone-filters-words-toggle:focus-visible{outline:3px solid #ffb224;outline-offset:2px;}',
     '.bloodclone-filters-panel:focus{outline:none;}',
     '.bloodclone-filters-panel:focus-visible{outline:2px solid #ffb224;outline-offset:-2px;}',
     '@media (max-width:480px){.bloodclone-filters-panel{right:8px;left:8px;bottom:8px;width:auto;max-height:calc(100vh - 16px);}}',
@@ -3553,6 +3695,109 @@
     return null;
   }
 
+  function filterFindInputByAttr(attr, value) {
+    try {
+      if (!filterEls.rows) return null;
+      var nodes = filterEls.rows.querySelectorAll('input[' + attr + ']');
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute(attr) === value) return nodes[i];
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function filterFindWordCheckbox(word) {
+    return filterFindInputByAttr('data-word', word);
+  }
+
+  function filterFindGroupCheckbox(levelKey) {
+    return filterFindInputByAttr('data-lang-group', levelKey);
+  }
+
+  function filterFindActionElement(action) {
+    try {
+      if (!filterEls.rows) return null;
+      var nodes = filterEls.rows.querySelectorAll('[data-action]');
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute('data-action') === action) return nodes[i];
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  // Sync the Language words subsection in place (no rebuild, so focus on
+  // the toggled switch survives): word/group checked + indeterminate
+  // states and per-row dimming from the effective disabled list, the
+  // expanded/collapsed state from filterWordsExpanded, and the
+  // master-off dimming + disabled switches while 'language' is off.
+  function filterSyncLanguageWords() {
+    if (!filterEls.rows) return;
+    var masterOff = filterEffectiveDisabled.indexOf('language') >= 0;
+    try {
+      var toggleBtn = filterFindActionElement('words-toggle');
+      if (toggleBtn) {
+        toggleBtn.setAttribute('aria-expanded', filterWordsExpanded ? 'true' : 'false');
+        if (filterWordsExpanded) toggleBtn.classList.add('is-expanded');
+        else toggleBtn.classList.remove('is-expanded');
+      }
+    } catch (e) { /* toggle sync is best-effort */ }
+    var sections = [];
+    try { sections = filterEls.rows.querySelectorAll('.bloodclone-filters-language-words'); } catch (e) { sections = []; }
+    if (!sections.length) return;
+    // Fresh counts for any word rows already in the DOM.
+    var countByWord = {};
+    try {
+      filterLanguageWordGroups(baseIntervals).forEach(function (group) {
+        group.words.forEach(function (wentry) { countByWord[wentry.word] = wentry.count; });
+      });
+    } catch (e) { countByWord = {}; }
+    for (var s = 0; s < sections.length; s++) {
+      var section = sections[s];
+      section.hidden = !filterWordsExpanded;
+      if (masterOff) section.classList.add('is-off');
+      else section.classList.remove('is-off');
+      try {
+        var wordInputs = section.querySelectorAll('input[data-word]');
+        for (var wi = 0; wi < wordInputs.length; wi++) {
+          var wordInput = wordInputs[wi];
+          var word = wordInput.getAttribute('data-word');
+          var wordKey = filterProfanityWordKey(word);
+          var wordOff = wordKey ? filterEffectiveDisabled.indexOf(wordKey) >= 0 : false;
+          wordInput.checked = !wordOff;
+          wordInput.disabled = masterOff;
+          var wordRow = wordInput.parentNode;
+          if (wordRow && wordRow.classList) {
+            if (wordOff) wordRow.classList.add('is-off');
+            else wordRow.classList.remove('is-off');
+          }
+          if (Object.prototype.hasOwnProperty.call(countByWord, word)) {
+            try {
+              var countEl = wordRow ? wordRow.querySelector('.bloodclone-filters-row-count') : null;
+              if (countEl) countEl.textContent = filterElementCountText(countByWord[word]);
+            } catch (e) { /* count sync is best-effort */ }
+          }
+        }
+      } catch (e) { /* word sync is best-effort */ }
+      try {
+        var wraps = section.querySelectorAll('.bloodclone-filters-lang-group-wrap');
+        for (var gi = 0; gi < wraps.length; gi++) {
+          var wrap = wraps[gi];
+          var groupInput = wrap.querySelector('input[data-lang-group]');
+          if (!groupInput) continue;
+          var wrapWordInputs = wrap.querySelectorAll('input[data-word]');
+          if (!wrapWordInputs.length) continue;
+          var enabledCount = 0;
+          for (var gw = 0; gw < wrapWordInputs.length; gw++) {
+            if (wrapWordInputs[gw].checked) enabledCount++;
+          }
+          groupInput.checked = enabledCount === wrapWordInputs.length;
+          groupInput.indeterminate = enabledCount > 0 && enabledCount < wrapWordInputs.length;
+          groupInput.disabled = masterOff;
+        }
+      } catch (e) { /* group sync is best-effort */ }
+    }
+  }
+
   // (Re)build the category rows from the categories present on this title.
   // Only called on open / when the present-set changes underneath an open
   // panel -- ordinary toggles sync the existing row DOM (no rebuild, so
@@ -3597,6 +3842,103 @@
         textEl.appendChild(creatorEl('span', 'bloodclone-filters-row-count', filterElementCountText(entry.count)));
         row.appendChild(textEl);
         rowsEl.appendChild(row);
+        if (key === 'language') {
+          var languageGroups = [];
+          try { languageGroups = filterLanguageWordGroups(baseIntervals); } catch (e) { languageGroups = []; }
+          var distinctWords = [];
+          languageGroups.forEach(function (lg) {
+            lg.words.forEach(function (lw) {
+              if (distinctWords.indexOf(lw.word) < 0) distinctWords.push(lw.word);
+            });
+          });
+          if (languageGroups.length && distinctWords.length) {
+            var masterOff = isOff;
+            var toggleRow = creatorEl('div', 'bloodclone-filters-words-toggle-row');
+            var toggleBtn = creatorEl('button',
+              'bloodclone-filters-words-toggle' + (filterWordsExpanded ? ' is-expanded' : ''));
+            toggleBtn.type = 'button';
+            toggleBtn.setAttribute('data-action', 'words-toggle');
+            toggleBtn.setAttribute('aria-expanded', filterWordsExpanded ? 'true' : 'false');
+            var chevron = creatorEl('span', 'bloodclone-filters-words-chevron', '\u203a');
+            chevron.setAttribute('aria-hidden', 'true');
+            toggleBtn.appendChild(chevron);
+            toggleBtn.appendChild(creatorEl('span', 'bloodclone-filters-words-toggle-label', 'Words by severity'));
+            toggleBtn.appendChild(creatorEl('span', 'bloodclone-filters-words-toggle-count',
+              '\u00b7 ' + distinctWords.length + (distinctWords.length === 1 ? ' word' : ' words')));
+            toggleBtn.addEventListener('click', function () {
+              filterWordsExpanded = !filterWordsExpanded;
+              filterRenderRows();
+              try {
+                var restoredBtn = filterFindActionElement('words-toggle');
+                if (restoredBtn && restoredBtn.focus) restoredBtn.focus();
+              } catch (e) { /* focus restore is best-effort */ }
+            });
+            toggleRow.appendChild(toggleBtn);
+            rowsEl.appendChild(toggleRow);
+
+            var section = creatorEl('div',
+              'bloodclone-filters-language-words' + (masterOff ? ' is-off' : ''));
+            section.hidden = !filterWordsExpanded;
+            languageGroups.forEach(function (group) {
+              var levelKey = (group.level === null || group.level === undefined) ? 'other' : String(group.level);
+              var groupWords = group.words.map(function (lw) { return lw.word; });
+              var enabledCount = 0;
+              group.words.forEach(function (lw) {
+                var lwKey = filterProfanityWordKey(lw.word);
+                if (!lwKey || filterEffectiveDisabled.indexOf(lwKey) < 0) enabledCount++;
+              });
+              var wrap = creatorEl('div', 'bloodclone-filters-lang-group-wrap');
+              wrap.setAttribute('data-lang-group', levelKey);
+              var groupRow = creatorEl('div', 'bloodclone-filters-lang-group-row');
+              var groupInput = creatorEl('input', 'bloodclone-filters-switch');
+              groupInput.type = 'checkbox';
+              groupInput.id = 'bloodclone-filters-lang-group-' + levelKey;
+              groupInput.setAttribute('data-lang-group', levelKey);
+              groupInput.checked = groupWords.length > 0 && enabledCount === groupWords.length;
+              groupInput.indeterminate = enabledCount > 0 && enabledCount < groupWords.length;
+              if (masterOff) groupInput.disabled = true;
+              groupInput.setAttribute('aria-label',
+                'Filter ' + String(group.label).toLowerCase() + ' language words');
+              groupInput.addEventListener('change', (function (lk, wordsInGroup) {
+                return function () { filterToggleLanguageGroup(lk, wordsInGroup.slice(), !!groupInput.checked); };
+              }(levelKey, groupWords)));
+              groupRow.appendChild(groupInput);
+              var groupText = creatorEl('label', 'bloodclone-filters-row-text');
+              groupText.setAttribute('for', groupInput.id);
+              groupText.appendChild(creatorEl('span', 'bloodclone-filters-lang-group-label', group.label));
+              groupText.appendChild(creatorEl('span', 'bloodclone-filters-row-count',
+                groupWords.length + (groupWords.length === 1 ? ' word' : ' words')));
+              groupRow.appendChild(groupText);
+              wrap.appendChild(groupRow);
+              group.words.forEach(function (lw) {
+                var wordKey = filterProfanityWordKey(lw.word);
+                var wordOff = wordKey ? filterEffectiveDisabled.indexOf(wordKey) >= 0 : false;
+                var wordRow = creatorEl('div',
+                  'bloodclone-filters-word-row' + (wordOff ? ' is-off' : ''));
+                var wordInput = creatorEl('input', 'bloodclone-filters-switch');
+                wordInput.type = 'checkbox';
+                wordInput.id = 'bloodclone-filters-word-' + lw.word;
+                wordInput.setAttribute('data-word', lw.word);
+                wordInput.checked = !wordOff;
+                if (masterOff) wordInput.disabled = true;
+                wordInput.setAttribute('aria-label', 'Filter the word ' + lw.word);
+                wordInput.addEventListener('change', (function (w) {
+                  return function () { filterToggleWord(w, !!wordInput.checked); };
+                }(lw.word)));
+                wordRow.appendChild(wordInput);
+                var wordText = creatorEl('label', 'bloodclone-filters-row-text');
+                wordText.setAttribute('for', wordInput.id);
+                wordText.appendChild(creatorEl('span', 'bloodclone-filters-row-label', lw.word));
+                wordText.appendChild(creatorEl('span', 'bloodclone-filters-row-count',
+                  filterElementCountText(lw.count)));
+                wordRow.appendChild(wordText);
+                wrap.appendChild(wordRow);
+              });
+              section.appendChild(wrap);
+            });
+            rowsEl.appendChild(section);
+          }
+        }
       });
     }
     filterSyncFooter();
@@ -3620,16 +3962,49 @@
     } catch (e) { currentKeys = []; }
     var sameKeys = currentKeys.length === desiredKeys.length &&
       currentKeys.every(function (k, idx) { return k === desiredKeys[idx]; });
+    if (sameKeys && allowRebuild) {
+      // A changed present-word set under the same categories (storage
+      // reload while open) also needs a rebuild so word rows match.
+      try {
+        var desiredWords = [];
+        filterLanguageWordGroups(baseIntervals).forEach(function (group) {
+          group.words.forEach(function (lw) { desiredWords.push(lw.word); });
+        });
+        var currentWords = [];
+        var wordNodes = filterEls.rows.querySelectorAll('input[data-word]');
+        for (var wi2 = 0; wi2 < wordNodes.length; wi2++) {
+          currentWords.push(wordNodes[wi2].getAttribute('data-word'));
+        }
+        if (desiredWords.length !== currentWords.length ||
+            desiredWords.some(function (w2, idx2) { return w2 !== currentWords[idx2]; })) {
+          sameKeys = false;
+        }
+      } catch (e) { /* word-set check is best-effort */ }
+    }
     if (!sameKeys && allowRebuild) {
-      var focusKey = null;
+      var focusDesc = null;
       try {
         var ae = document.activeElement;
-        if (ae && ae.getAttribute && filterPanel.contains(ae)) focusKey = ae.getAttribute('data-cat');
+        if (ae && ae.getAttribute && filterPanel.contains(ae)) {
+          if (ae.getAttribute('data-cat')) {
+            focusDesc = { type: 'cat', value: ae.getAttribute('data-cat') };
+          } else if (ae.getAttribute('data-word')) {
+            focusDesc = { type: 'word', value: ae.getAttribute('data-word') };
+          } else if (ae.getAttribute('data-lang-group')) {
+            focusDesc = { type: 'group', value: ae.getAttribute('data-lang-group') };
+          } else if (ae.getAttribute('data-action')) {
+            focusDesc = { type: 'action', value: ae.getAttribute('data-action') };
+          }
+        }
       } catch (e) { /* ignore */ }
       filterRenderRows();
-      if (focusKey) {
+      if (focusDesc) {
         try {
-          var restored = filterFindRowCheckbox(focusKey);
+          var restored = null;
+          if (focusDesc.type === 'cat') restored = filterFindRowCheckbox(focusDesc.value);
+          else if (focusDesc.type === 'word') restored = filterFindWordCheckbox(focusDesc.value);
+          else if (focusDesc.type === 'group') restored = filterFindGroupCheckbox(focusDesc.value);
+          else if (focusDesc.type === 'action') restored = filterFindActionElement(focusDesc.value);
           if (restored && restored.focus) restored.focus();
         } catch (e) { /* ignore */ }
       }
@@ -3640,6 +4015,7 @@
       for (var r = 0; r < rows2.length; r++) {
         var row = rows2[r];
         var key = row.getAttribute('data-cat');
+        if (!key) continue;
         var isOff = filterEffectiveDisabled.indexOf(key) >= 0;
         var cb = row.querySelector('input[type="checkbox"]');
         if (cb) cb.checked = !isOff;
@@ -3654,6 +4030,7 @@
         }
       }
     } catch (e) { /* row sync is best-effort */ }
+    try { filterSyncLanguageWords(); } catch (e) { /* word sync is best-effort */ }
     filterSyncFooter();
   }
 
@@ -3684,10 +4061,13 @@
     }
   }
 
-  function filterToggleCategory(key, enabled) {
+  // Materialize a new disabled list as this title's per-title override,
+  // apply it locally, sync the panel in place, and persist. Shared by
+  // category, word, and group toggles. logInfo (optional second arg)
+  // carries the caller's log message plus extra fields, logged with the
+  // asset id and the resulting effective disabled list.
+  function filterCommitDisabled(newDisabled, logInfo) {
     if (!assetId) return;
-    var effective = filterResolveDisabled();
-    var newDisabled = filterWithCategoryToggled(effective.disabled, key, enabled);
     var byAssetCopy = {};
     Object.keys(categoryPrefs.byAsset || {}).forEach(function (id) {
       // Drop case variants of this asset too: the canonical lowercase
@@ -3695,7 +4075,7 @@
       if (id.toLowerCase() === assetId.toLowerCase()) return;
       byAssetCopy[id] = (categoryPrefs.byAsset[id] || []).slice();
     });
-    byAssetCopy[assetId] = newDisabled.slice();
+    byAssetCopy[assetId] = filterNormalizeDisabled(newDisabled).slice();
     var newPrefs = { disabled: (categoryPrefs.disabled || []).slice(), byAsset: byAssetCopy };
     var prefsToStore = filterNormalizePrefs(newPrefs);
     // Apply locally right away (playback keeps running on these prefs),
@@ -3706,7 +4086,58 @@
     refreshCategoryPlaybackState();
     filterSyncPanel(false);
     filterPersistPrefs(prefsToStore);
-    log('category toggled', { assetId: assetId, key: key, enabled: !!enabled, disabled: filterEffectiveDisabled.slice() });
+    if (logInfo && logInfo.message) {
+      var detail = { assetId: assetId };
+      Object.keys(logInfo).forEach(function (field) {
+        if (field !== 'message') detail[field] = logInfo[field];
+      });
+      detail.disabled = filterEffectiveDisabled.slice();
+      log(logInfo.message, detail);
+    } else {
+      log('category prefs updated', { assetId: assetId, disabled: filterEffectiveDisabled.slice() });
+    }
+  }
+
+  function filterToggleCategory(key, enabled) {
+    if (!assetId) return;
+    var effective = filterResolveDisabled();
+    var newDisabled = filterWithCategoryToggled(effective.disabled, key, enabled);
+    filterCommitDisabled(newDisabled,
+      { message: 'category toggled', key: key, enabled: !!enabled });
+  }
+
+  function filterToggleWord(word, enabled) {
+    if (!assetId) return;
+    var effective = filterResolveDisabled();
+    // Master Language off: word switches are disabled anyway; no-op and
+    // re-sync so any programmatic change is reverted in the panel.
+    if (effective.disabled.indexOf('language') >= 0) {
+      filterSyncPanel(false);
+      return;
+    }
+    var key = filterProfanityWordKey(word);
+    if (!key) return;
+    var newDisabled = filterWithCategoryToggled(effective.disabled, key, enabled);
+    filterCommitDisabled(newDisabled,
+      { message: 'language word toggled', word: word, key: key, enabled: !!enabled });
+  }
+
+  function filterToggleLanguageGroup(levelKey, wordsArray, enabled) {
+    if (!assetId) return;
+    var effective = filterResolveDisabled();
+    if (effective.disabled.indexOf('language') >= 0) {
+      filterSyncPanel(false);
+      return;
+    }
+    var newDisabled = effective.disabled.slice();
+    var words = Array.isArray(wordsArray) ? wordsArray : [];
+    for (var i = 0; i < words.length; i++) {
+      var key = filterProfanityWordKey(words[i]);
+      if (!key) continue;
+      newDisabled = filterWithCategoryToggled(newDisabled, key, enabled);
+    }
+    filterCommitDisabled(newDisabled,
+      { message: 'language group toggled', level: levelKey, enabled: !!enabled });
   }
 
   function filterResetTitle() {
@@ -4055,6 +4486,7 @@
   function resetForNavigation() {
     resetCreatorForNavigation(); // panel closes cleanly
     closeFilterPanel(); // per-title rows must never survive into the next title
+    filterWordsExpanded = false; // word subsection starts collapsed on the next title
     teardownActionEffects(); // restore muted/filter/rate/tracks on the old element before dropping it
     videoEl = null;
     pendingSeek = false;

@@ -46,7 +46,11 @@ and “Reset this title” returns it to your all-titles defaults, which
 live on the Options page). A segment tagged with several categories
 stays filtered while any of them is on. Everything is filtered by
 default, so existing setups are unchanged until you opt out of a
-category.
+category. Language gets finer control: its row expands into the
+individual profane words tagged on the title, grouped by severity
+(Strong / Moderate / Mild), each with its own switch — turning a word
+off leaves segments made of other words filtered, and the master
+Language switch still turns everything off at once.
 
 Playback behavior is deliberately conservative:
 

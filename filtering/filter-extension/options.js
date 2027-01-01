@@ -80,6 +80,100 @@
     return CATEGORY_LABELS_FALLBACK[key] || String(key || '');
   }
 
+  // Per-word language keys ('profanity:<word>') ride along in the same
+  // disabled lists: category keys first in canonical order, then
+  // profanity keys alphabetically (mirrors the core normalize contract).
+  function normalizeProfanityWordLocal(word) {
+    if (typeof word !== 'string') return '';
+    return word.trim().toLowerCase().replace(/'$/, '');
+  }
+
+  function profanityDisabledKeyFor(word) {
+    if (CORE && typeof CORE.profanityDisabledKey === 'function') {
+      try {
+        var coreKey = CORE.profanityDisabledKey(word);
+        if (typeof coreKey === 'string' && coreKey) return coreKey;
+      } catch (e) { /* fall through to the local key */ }
+    }
+    var normalized = normalizeProfanityWordLocal(word);
+    if (!/^[a-z0-9][a-z0-9'-]*$/.test(normalized)) return null;
+    return 'profanity:' + normalized;
+  }
+
+  function wordSeverityLevelFor(word) {
+    if (CORE && typeof CORE.wordSeverityLevel === 'function') {
+      try {
+        var level = CORE.wordSeverityLevel(word);
+        if (level === 1 || level === 2 || level === 3 || level === null) return level;
+      } catch (e) { /* fall through to the raw lexicon lookup */ }
+    }
+    var normalized = normalizeProfanityWordLocal(word);
+    var lexicon = (CORE && CORE.PROFANITY_WORDS && typeof CORE.PROFANITY_WORDS === 'object')
+      ? CORE.PROFANITY_WORDS : null;
+    if (lexicon && Object.prototype.hasOwnProperty.call(lexicon, normalized)) {
+      var raw = lexicon[normalized];
+      if (raw === 1 || raw === 2 || raw === 3) return raw;
+    }
+    return null;
+  }
+
+  function languageSeverityGroups() {
+    if (CORE && Array.isArray(CORE.LANGUAGE_SEVERITY_GROUPS) && CORE.LANGUAGE_SEVERITY_GROUPS.length) {
+      var out = [];
+      CORE.LANGUAGE_SEVERITY_GROUPS.forEach(function (g) {
+        if (!g || typeof g !== 'object') return;
+        var level = (g.level === null || g.level === undefined) ? null : Number(g.level);
+        if (level !== null && !isFinite(level)) level = null;
+        out.push({
+          level: level,
+          label: (typeof g.label === 'string' && g.label) ? g.label :
+            (level === 3 ? 'Strong' : level === 2 ? 'Moderate' : level === 1 ? 'Mild' : 'Other')
+        });
+      });
+      if (out.length) return out;
+    }
+    return [
+      { level: 3, label: 'Strong' },
+      { level: 2, label: 'Moderate' },
+      { level: 1, label: 'Mild' },
+      { level: null, label: 'Other' }
+    ];
+  }
+
+  // All lexicon words grouped by severity (present-only groups, words
+  // alphabetical within a group). No counts: this page has no title.
+  function languageWordGroups() {
+    var lexicon = (CORE && CORE.PROFANITY_WORDS && typeof CORE.PROFANITY_WORDS === 'object' &&
+                   !Array.isArray(CORE.PROFANITY_WORDS)) ? CORE.PROFANITY_WORDS : {};
+    var words = Object.keys(lexicon).map(function (w) {
+      return normalizeProfanityWordLocal(w);
+    }).filter(function (w) {
+      return /^[a-z0-9][a-z0-9'-]*$/.test(w);
+    }).sort();
+    var deduped = [];
+    words.forEach(function (w) {
+      if (deduped.indexOf(w) < 0) deduped.push(w);
+    });
+    var byLevel = {};
+    var out = [];
+    languageSeverityGroups().forEach(function (def) {
+      var key = def.level === null ? 'other' : String(def.level);
+      var group = { level: def.level, label: def.label, words: [] };
+      byLevel[key] = group;
+      out.push(group);
+    });
+    deduped.forEach(function (w) {
+      var level = wordSeverityLevelFor(w);
+      var key = level === null ? 'other' : String(level);
+      if (!byLevel[key]) {
+        byLevel[key] = { level: null, label: 'Other', words: [] };
+        out.push(byLevel[key]);
+      }
+      if (byLevel[key].words.indexOf(w) < 0) byLevel[key].words.push(w);
+    });
+    return out.filter(function (g) { return g.words.length > 0; });
+  }
+
   function normalizeDisabledCategoryList(list) {
     var source = list;
     if (CORE && typeof CORE.normalizeDisabledCategoryList === 'function') {
@@ -90,13 +184,28 @@
     }
     var order = categoryOrder();
     var out = [];
-    if (Array.isArray(source)) {
-      source.forEach(function (k) {
-        if (typeof k === 'string' && order.indexOf(k) >= 0 && out.indexOf(k) < 0) out.push(k);
-      });
-    }
+    var profanity = [];
+    var merged = [];
+    if (Array.isArray(source)) merged = merged.concat(source);
+    if (Array.isArray(list)) merged = merged.concat(list);
+    merged.forEach(function (k) {
+      if (typeof k !== 'string') return;
+      var trimmed = k.trim();
+      var m = trimmed.match(/^profanity:(.+)$/i);
+      if (m) {
+        var word = normalizeProfanityWordLocal(m[1]);
+        if (/^[a-z0-9][a-z0-9'-]*$/.test(word)) {
+          var profanityKey = 'profanity:' + word;
+          if (profanity.indexOf(profanityKey) < 0) profanity.push(profanityKey);
+        }
+        return;
+      }
+      var categoryKey = trimmed.toLowerCase();
+      if (order.indexOf(categoryKey) >= 0 && out.indexOf(categoryKey) < 0) out.push(categoryKey);
+    });
     out.sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
-    return out;
+    profanity.sort();
+    return out.concat(profanity);
   }
 
   function normalizeCategoryPrefs(raw) {
@@ -116,18 +225,37 @@
   }
 
   function withCategoryToggled(list, key, enabled) {
+    var canonicalKey = key;
+    if (typeof key === 'string' && /^profanity:/i.test(key.trim())) {
+      canonicalKey = profanityDisabledKeyFor(key.trim().slice('profanity:'.length)) || key;
+    }
     if (CORE && typeof CORE.withCategoryToggled === 'function') {
       try {
         var toggled = CORE.withCategoryToggled(Array.isArray(list) ? list.slice() : list, key, !!enabled);
-        if (Array.isArray(toggled)) return normalizeDisabledCategoryList(toggled);
+        if (Array.isArray(toggled)) {
+          var reconciled = normalizeDisabledCategoryList(toggled);
+          // Older core builds strip profanity keys; reconcile locally
+          // (a no-op with a core that already honours the key).
+          var reconciledIdx = reconciled.indexOf(canonicalKey);
+          if (enabled) {
+            if (reconciledIdx >= 0) reconciled.splice(reconciledIdx, 1);
+          } else if (reconciledIdx < 0 &&
+              (categoryOrder().indexOf(canonicalKey) >= 0 ||
+               /^profanity:/.test(String(canonicalKey || '')))) {
+            reconciled.push(canonicalKey);
+          }
+          return normalizeDisabledCategoryList(reconciled);
+        }
       } catch (e) { /* fall through to the local toggle */ }
     }
     var out = normalizeDisabledCategoryList(list);
-    var idx = out.indexOf(key);
+    var idx = out.indexOf(canonicalKey);
     if (enabled) {
       if (idx >= 0) out.splice(idx, 1);
-    } else if (idx < 0 && categoryOrder().indexOf(key) >= 0) {
-      out.push(key);
+    } else if (idx < 0 &&
+        (categoryOrder().indexOf(canonicalKey) >= 0 ||
+         /^profanity:/.test(String(canonicalKey || '')))) {
+      out.push(canonicalKey);
     }
     return normalizeDisabledCategoryList(out);
   }
@@ -159,6 +287,76 @@
     });
   }
 
+  function renderLanguageWords(prefs) {
+    var container = document.getElementById('languageWords');
+    if (!container) return;
+    var disabled = normalizeDisabledCategoryList(prefs && prefs.disabled);
+    var masterOff = disabled.indexOf('language') >= 0;
+    container.textContent = '';
+    if (masterOff) container.classList.add('is-off');
+    else container.classList.remove('is-off');
+    languageWordGroups().forEach(function (group) {
+      var levelKey = group.level === null ? 'other' : String(group.level);
+      var wrap = document.createElement('div');
+      wrap.className = 'language-group';
+      wrap.setAttribute('data-lang-group', levelKey);
+      var enabledCount = 0;
+      group.words.forEach(function (w) {
+        var wk = profanityDisabledKeyFor(w);
+        if (!wk || disabled.indexOf(wk) < 0) enabledCount++;
+      });
+      var header = document.createElement('label');
+      header.className = 'cat-pref language-group-pref';
+      var groupCb = document.createElement('input');
+      groupCb.type = 'checkbox';
+      groupCb.setAttribute('data-lang-group', levelKey);
+      groupCb.checked = group.words.length > 0 && enabledCount === group.words.length;
+      groupCb.indeterminate = enabledCount > 0 && enabledCount < group.words.length;
+      groupCb.disabled = masterOff;
+      groupCb.setAttribute('aria-label',
+        'Filter ' + String(group.label).toLowerCase() + ' language words');
+      var groupWords = group.words.slice();
+      groupCb.addEventListener('change', function () {
+        onLanguageGroupToggle(levelKey, groupWords.slice(), !!groupCb.checked, groupCb)
+          .catch(function (e) {
+            setStatus('Couldn\u2019t save that setting: ' + (e && e.message ? e.message : e), true);
+          });
+      });
+      header.appendChild(groupCb);
+      var groupSpan = document.createElement('span');
+      groupSpan.textContent = group.label;
+      header.appendChild(groupSpan);
+      var groupCount = document.createElement('span');
+      groupCount.className = 'language-group-count';
+      groupCount.textContent = group.words.length + (group.words.length === 1 ? ' word' : ' words');
+      header.appendChild(groupCount);
+      wrap.appendChild(header);
+      group.words.forEach(function (w) {
+        var wk2 = profanityDisabledKeyFor(w);
+        var wordOff = wk2 ? disabled.indexOf(wk2) >= 0 : false;
+        var row = document.createElement('label');
+        row.className = 'cat-pref language-word-pref';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-word', w);
+        cb.checked = !wordOff;
+        cb.disabled = masterOff;
+        cb.setAttribute('aria-label', 'Filter the word ' + w);
+        cb.addEventListener('change', function () {
+          onLanguageWordToggle(w, !!cb.checked, cb).catch(function (e) {
+            setStatus('Couldn\u2019t save that setting: ' + (e && e.message ? e.message : e), true);
+          });
+        });
+        row.appendChild(cb);
+        var span = document.createElement('span');
+        span.textContent = w;
+        row.appendChild(span);
+        wrap.appendChild(row);
+      });
+      container.appendChild(wrap);
+    });
+  }
+
   // Serialize preference read-modify-writes: two rapid toggles must not
   // both read the same snapshot and lose one's change. Each toggle
   // enqueues its storage round-trip behind the previous toggle's.
@@ -170,14 +368,42 @@
   }
 
   // Update existing checkboxes in place (no re-render) so keyboard
-  // focus on the toggled box survives the save.
+  // focus on the toggled box survives the save. Also syncs the language
+  // word boxes, group tri-states, and the master-off dimming/disabled
+  // state of the language words container.
   function syncCategoryPrefs(prefs) {
-    var container = document.getElementById('categoryPrefs');
-    if (!container) return;
     var disabled = normalizeDisabledCategoryList(prefs && prefs.disabled);
-    var boxes = container.querySelectorAll('input[data-cat]');
-    for (var i = 0; i < boxes.length; i++) {
-      boxes[i].checked = disabled.indexOf(boxes[i].getAttribute('data-cat')) < 0;
+    var container = document.getElementById('categoryPrefs');
+    if (container) {
+      var boxes = container.querySelectorAll('input[data-cat]');
+      for (var i = 0; i < boxes.length; i++) {
+        boxes[i].checked = disabled.indexOf(boxes[i].getAttribute('data-cat')) < 0;
+      }
+    }
+    var langContainer = document.getElementById('languageWords');
+    if (!langContainer) return;
+    var masterOff = disabled.indexOf('language') >= 0;
+    if (masterOff) langContainer.classList.add('is-off');
+    else langContainer.classList.remove('is-off');
+    var wordBoxes = langContainer.querySelectorAll('input[data-word]');
+    for (var wi = 0; wi < wordBoxes.length; wi++) {
+      var wkey = profanityDisabledKeyFor(wordBoxes[wi].getAttribute('data-word'));
+      wordBoxes[wi].checked = wkey ? disabled.indexOf(wkey) < 0 : true;
+      wordBoxes[wi].disabled = masterOff;
+    }
+    var wraps = langContainer.querySelectorAll('.language-group');
+    for (var gi = 0; gi < wraps.length; gi++) {
+      var groupCb = wraps[gi].querySelector('input[data-lang-group]');
+      if (!groupCb) continue;
+      var wrapWordBoxes = wraps[gi].querySelectorAll('input[data-word]');
+      if (!wrapWordBoxes.length) continue;
+      var enabledCount = 0;
+      for (var gw = 0; gw < wrapWordBoxes.length; gw++) {
+        if (wrapWordBoxes[gw].checked) enabledCount++;
+      }
+      groupCb.checked = enabledCount === wrapWordBoxes.length;
+      groupCb.indeterminate = enabledCount > 0 && enabledCount < wrapWordBoxes.length;
+      groupCb.disabled = masterOff;
     }
   }
 
@@ -193,6 +419,59 @@
         setStatus('Saved. Applies to all titles without their own setting.');
       } catch (e) {
         if (cb) cb.checked = !checked; // revert to the pre-toggle state
+        throw e;
+      }
+    });
+  }
+
+  function onLanguageWordToggle(word, checked, cb) {
+    return enqueueCategoryPrefsUpdate(async function () {
+      try {
+        var r = await storageGet(['categoryFilterPrefs']);
+        var prefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
+        var key = profanityDisabledKeyFor(word);
+        var newDisabled = key ? withCategoryToggled(prefs.disabled, key, checked) : prefs.disabled;
+        var newPrefs = { disabled: newDisabled, byAsset: prefs.byAsset };
+        await storageSetChecked({ categoryFilterPrefs: newPrefs });
+        syncCategoryPrefs(newPrefs);
+        setStatus('Saved. Applies to all titles without their own setting.');
+      } catch (e) {
+        // Re-sync from storage so the word box and its group tri-state
+        // return to the pre-toggle state (best-effort).
+        try {
+          var currentWordPrefs = await storageGet(['categoryFilterPrefs']);
+          syncCategoryPrefs(normalizeCategoryPrefs(currentWordPrefs.categoryFilterPrefs));
+        } catch (ignored) {
+          if (cb) cb.checked = !checked;
+        }
+        throw e;
+      }
+    });
+  }
+
+  function onLanguageGroupToggle(levelKey, words, checked, cb) {
+    return enqueueCategoryPrefsUpdate(async function () {
+      try {
+        var r = await storageGet(['categoryFilterPrefs']);
+        var prefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
+        var newDisabled = prefs.disabled;
+        (Array.isArray(words) ? words : []).forEach(function (w) {
+          var key = profanityDisabledKeyFor(w);
+          if (key) newDisabled = withCategoryToggled(newDisabled, key, checked);
+        });
+        var newPrefs = { disabled: newDisabled, byAsset: prefs.byAsset };
+        await storageSetChecked({ categoryFilterPrefs: newPrefs });
+        syncCategoryPrefs(newPrefs);
+        setStatus('Saved. Applies to all titles without their own setting.');
+      } catch (e) {
+        // Re-sync from storage so group tri-state and word boxes return
+        // to the pre-toggle state (best-effort).
+        try {
+          var currentGroupPrefs = await storageGet(['categoryFilterPrefs']);
+          syncCategoryPrefs(normalizeCategoryPrefs(currentGroupPrefs.categoryFilterPrefs));
+        } catch (ignored) {
+          if (cb) cb.checked = !checked;
+        }
         throw e;
       }
     });
@@ -326,6 +605,8 @@
 
   storageGet(['importedFilters', 'categoryFilterPrefs']).then(function (r) {
     renderLibrary(r.importedFilters || []);
-    renderCategoryPrefs(normalizeCategoryPrefs(r.categoryFilterPrefs));
+    var normalizedPrefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
+    renderCategoryPrefs(normalizedPrefs);
+    renderLanguageWords(normalizedPrefs);
   }).catch(function (e) { setStatus('Storage unavailable: ' + e, true); });
 })();

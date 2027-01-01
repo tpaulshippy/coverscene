@@ -1023,3 +1023,192 @@ test('enrichSegmentCategories: whitespace-only category is repaired from metadat
       [{ start: 10, end: 12, category: '  ', tags: ['gore'] }]),
     [{ start: 10, end: 12, tags: ['gore'] }]);
 });
+
+// ---- per-word profanity severity filtering ---------------------------------
+
+test('profanityDisabledKey: canonicalizes, trims, strips one apostrophe, else null', () => {
+  assert.equal(core.profanityDisabledKey('Fuck'), 'profanity:fuck');
+  assert.equal(core.profanityDisabledKey("fuckin'"), 'profanity:fuckin');
+  assert.equal(core.profanityDisabledKey('  Fuck  '), 'profanity:fuck');
+  assert.equal(core.profanityDisabledKey("  fuckin'  "), 'profanity:fuckin');
+  assert.equal(core.profanityDisabledKey('SHIT'), 'profanity:shit');
+  for (const v of [null, undefined, '', '   ', 42, {}, [], true]) {
+    assert.equal(core.profanityDisabledKey(v), null, String(v));
+  }
+  assert.equal(core.profanityDisabledKey('two words'), null);
+  assert.equal(core.profanityDisabledKey('fuck!'), null);
+  assert.equal(core.profanityDisabledKey('-fuck'), null);
+  assert.equal(core.profanityDisabledKey("'fuck"), null);
+});
+
+test('normalizeDisabledCategoryList: profanity keys canonicalized, ordered after categories, deduped, junk dropped', () => {
+  assert.deepEqual(core.normalizeDisabledCategoryList(['Profanity:SHIT']), ['profanity:shit']);
+  assert.deepEqual(
+    core.normalizeDisabledCategoryList(['profanity:shit', 'gore', 'profanity:fuck', 'nudity']),
+    ['nudity', 'gore', 'profanity:fuck', 'profanity:shit']);
+  assert.deepEqual(
+    core.normalizeDisabledCategoryList(['profanity:fuck', 'Profanity:Fuck', 'PROFANITY:FUCK']),
+    ['profanity:fuck']);
+  assert.deepEqual(
+    core.normalizeDisabledCategoryList(['profanity:', 'profanity:two words', 'profanity: ', 42, null, 'nudity']),
+    ['nudity']);
+  assert.deepEqual(
+    core.normalizeDisabledCategoryList(new Set(['profanity:shit', 'kissing'])),
+    ['kissing', 'profanity:shit']);
+  assert.deepEqual(
+    core.normalizeDisabledCategoryList(new Set(['profanity:damn', 'Profanity:Damn', 'gore'])),
+    ['gore', 'profanity:damn']);
+  // Category-only ordering unchanged.
+  assert.deepEqual(core.normalizeDisabledCategoryList(['kissing', 'nudity']), ['nudity', 'kissing']);
+  assert.deepEqual(core.normalizeDisabledCategoryList(["profanity:fuckin'"]), ['profanity:fuckin']);
+});
+
+test('withCategoryToggled: profanity keys add/remove case-insensitively, canonical order, unknown unchanged', () => {
+  assert.deepEqual(core.withCategoryToggled([], 'profanity:fuck', false), ['profanity:fuck']);
+  assert.deepEqual(core.withCategoryToggled(['nudity'], 'Profanity:Fuck', false), ['nudity', 'profanity:fuck']);
+  assert.deepEqual(core.withCategoryToggled(['nudity', 'profanity:fuck'], 'profanity:fuck', true), ['nudity']);
+  assert.deepEqual(core.withCategoryToggled(['profanity:fuck'], 'PROFANITY:FUCK', true), []);
+  assert.deepEqual(core.withCategoryToggled(['nudity', 'profanity:fuck'], 'bogus', false), ['nudity', 'profanity:fuck']);
+  assert.deepEqual(core.withCategoryToggled(['nudity'], 'profanity:', false), ['nudity']);
+  assert.deepEqual(core.withCategoryToggled(['nudity'], 'profanity:two words', false), ['nudity']);
+  assert.deepEqual(
+    core.withCategoryToggled(['profanity:shit', 'gore'], 'profanity:fuck', false),
+    ['gore', 'profanity:fuck', 'profanity:shit']);
+  assert.deepEqual(core.withCategoryToggled([], 'profanity:damn', undefined), ['profanity:damn']);
+  assert.deepEqual(
+    core.withCategoryToggled(['gore', 'profanity:shit'], 'profanity:fuck', true),
+    ['gore', 'profanity:shit']);
+});
+
+test('wordSeverityLevel: levels from lexicon after normalization, else null', () => {
+  assert.equal(core.wordSeverityLevel('fuck'), 3);
+  assert.equal(core.wordSeverityLevel('bastard'), 2);
+  assert.equal(core.wordSeverityLevel('damn'), 1);
+  assert.equal(core.wordSeverityLevel('unknownword'), null);
+  assert.equal(core.wordSeverityLevel("fuckin'"), 3);
+  assert.equal(core.wordSeverityLevel('FUCK'), 3);
+  assert.equal(core.wordSeverityLevel('  Bastard  '), 2);
+  for (const v of [null, undefined, '', '   ', 42, {}, []]) {
+    assert.equal(core.wordSeverityLevel(v), null, String(v));
+  }
+});
+
+test('LANGUAGE_SEVERITY_GROUPS exported exactly', () => {
+  assert.deepEqual(core.LANGUAGE_SEVERITY_GROUPS, [
+    { level: 3, label: 'Strong' },
+    { level: 2, label: 'Moderate' },
+    { level: 1, label: 'Mild' },
+    { level: null, label: 'Other' },
+  ]);
+});
+
+test('summarizeLanguageWords: severity grouping, counts, unknown Other, insane skipped, ordering', () => {
+  const list = [
+    { start: 0, end: 1, tags: ['profanity:fuck', 'profanity:damn'] },
+    { start: 1, end: 2, tags: ['profanity:fuck', 'profanity:bastard'] },
+    { start: 2, end: 3, tags: ['profanity:shit', 'profanity:unknownword'] },
+    { start: 3, end: 4, tags: ['profanity:fuck', 'profanity:fuck', 'PROFANITY:FUCK'] },
+    { start: 5, end: 4, tags: ['profanity:fuck'] }, // insane: skipped
+    { start: 6, end: 7, tags: ['nudity'] },
+    { start: 7, end: 8, category: 'language' },
+  ];
+  assert.deepEqual(core.summarizeLanguageWords(list), [
+    { level: 3, label: 'Strong', words: [
+      { word: 'fuck', level: 3, count: 3 },
+      { word: 'shit', level: 3, count: 1 },
+    ] },
+    { level: 2, label: 'Moderate', words: [
+      { word: 'bastard', level: 2, count: 1 },
+    ] },
+    { level: 1, label: 'Mild', words: [
+      { word: 'damn', level: 1, count: 1 },
+    ] },
+    { level: null, label: 'Other', words: [
+      { word: 'unknownword', level: null, count: 1 },
+    ] },
+  ]);
+  // Words count-desc then alpha within group; present-only groups.
+  const tie = [
+    { start: 0, end: 1, tags: ['profanity:shit'] },
+    { start: 1, end: 2, tags: ['profanity:shit', 'profanity:bullshit'] },
+    { start: 2, end: 3, tags: ['profanity:bullshit'] },
+    { start: 3, end: 4, tags: ['profanity:fuck'] },
+  ];
+  assert.deepEqual(core.summarizeLanguageWords(tie), [
+    { level: 3, label: 'Strong', words: [
+      { word: 'bullshit', level: 3, count: 2 },
+      { word: 'shit', level: 3, count: 2 },
+      { word: 'fuck', level: 3, count: 1 },
+    ] },
+  ]);
+  assert.deepEqual(core.summarizeLanguageWords([
+    { start: 0, end: 1, tags: ['nudity'] },
+    { start: 1, end: 2, category: 'language' },
+  ]), []);
+  assert.deepEqual(core.summarizeLanguageWords([]), []);
+  for (const v of [null, undefined, 'nope', 42, {}]) {
+    assert.deepEqual(core.summarizeLanguageWords(v), []);
+  }
+});
+
+test('isCategorySegmentEnabled: language master and per-word gate matrix', () => {
+  const fuckOnly = { tags: ['profanity:fuck'] };
+  const fuckDamn = { tags: ['profanity:fuck', 'profanity:damn'] };
+  const langCat = { category: 'language' };
+  const langTag = { tags: ['language'] };
+  const mixed = { tags: ['nudity', 'profanity:fuck'] };
+
+  assert.equal(core.isCategorySegmentEnabled(fuckOnly, []), true);
+  assert.equal(core.isCategorySegmentEnabled(fuckOnly, ['profanity:shit']), true);
+  // Master 'language' disabled kills a purely-language tagged segment
+  // even if its word key is not disabled.
+  assert.equal(core.isCategorySegmentEnabled(fuckOnly, ['language']), false);
+  assert.equal(core.isCategorySegmentEnabled(fuckDamn, ['language']), false);
+  // Disabling only 'profanity:fuck' disables [fuck] but not [fuck,damn].
+  assert.equal(core.isCategorySegmentEnabled(fuckOnly, ['profanity:fuck']), false);
+  assert.equal(core.isCategorySegmentEnabled(fuckOnly, ['Profanity:Fuck']), false);
+  assert.equal(core.isCategorySegmentEnabled(fuckDamn, ['profanity:fuck']), true);
+  assert.equal(core.isCategorySegmentEnabled(fuckDamn, ['profanity:damn']), true);
+  assert.equal(core.isCategorySegmentEnabled(fuckDamn, ['profanity:fuck', 'profanity:damn']), false);
+  assert.equal(core.isCategorySegmentEnabled(fuckOnly, ['language', 'profanity:fuck']), false);
+  // Untagged language-category segment is unaffected by word keys.
+  assert.equal(core.isCategorySegmentEnabled(langCat, ['profanity:fuck']), true);
+  assert.equal(core.isCategorySegmentEnabled(langCat, ['language']), false);
+  assert.equal(core.isCategorySegmentEnabled(langTag, ['profanity:fuck']), true);
+  assert.equal(core.isCategorySegmentEnabled(langTag, ['language']), false);
+  // Mixed segment stays enabled via nudity when language master is off.
+  assert.equal(core.isCategorySegmentEnabled(mixed, ['language']), true);
+  assert.equal(core.isCategorySegmentEnabled(mixed, ['profanity:fuck']), true);
+  assert.equal(core.isCategorySegmentEnabled(mixed, ['language', 'nudity']), false);
+  assert.equal(core.isCategorySegmentEnabled(mixed, ['profanity:fuck', 'nudity']), false);
+});
+
+test('filterSegmentsByCategory/count: per-word profanity disabling integration', () => {
+  const a = { start: 0, end: 1, tags: ['profanity:fuck'] };
+  const b = { start: 1, end: 2, tags: ['profanity:fuck', 'profanity:damn'] };
+  const c = { start: 2, end: 3, tags: ['nudity'] };
+  const d = { start: 3, end: 4, category: 'language' };
+  const list = [a, b, c, d];
+  assert.deepEqual(core.filterSegmentsByCategory(list, ['profanity:fuck']), [b, c, d]);
+  assert.equal(core.countFilteredSegments(list, ['profanity:fuck']), 3);
+  assert.deepEqual(
+    core.filterSegmentsByCategory(list, ['profanity:fuck', 'profanity:damn']), [c, d]);
+  assert.deepEqual(core.filterSegmentsByCategory(list, ['language']), [c]);
+  assert.equal(core.countFilteredSegments(list, ['language']), 1);
+  const kept = core.filterSegmentsByCategory(list, ['profanity:fuck']);
+  assert.equal(kept[0], b); // same object refs
+});
+
+test('resolveCategoryDisabled: profanity keys round-trip normalized (categories first, profanity alpha)', () => {
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: ['profanity:shit', 'nudity', 'profanity:fuck', 'gore'] }, null),
+    { disabled: ['nudity', 'gore', 'profanity:fuck', 'profanity:shit'], hasAssetOverride: false });
+  assert.deepEqual(
+    core.resolveCategoryDisabled(
+      { disabled: ['language'], byAsset: { 'asset-1': ['PROFANITY:Damn', 'violence', 'profanity:bastard', 'profanity:damn'] } },
+      'asset-1'),
+    { disabled: ['violence', 'profanity:bastard', 'profanity:damn'], hasAssetOverride: true });
+  assert.deepEqual(
+    core.resolveCategoryDisabled({ disabled: ['profanity:fuck'], byAsset: { 'asset-1': [] } }, 'asset-1'),
+    { disabled: [], hasAssetOverride: true });
+});

@@ -388,6 +388,28 @@
     return word.toLowerCase().replace(/'$/, '');
   }
 
+  // profanityDisabledKey(word) -> 'profanity:<normalized>' or null.
+  // word must be a string; trimmed, lowercased, one trailing apostrophe
+  // stripped (via normalizeProfanityWord); result must be non-empty and
+  // match /^[a-z0-9][a-z0-9'-]*$/.
+  function profanityDisabledKey(word) {
+    if (typeof word !== 'string') return null;
+    var normalized = normalizeProfanityWord(word.trim());
+    if (!normalized) return null;
+    if (!/^[a-z0-9][a-z0-9'-]*$/.test(normalized)) return null;
+    return 'profanity:' + normalized;
+  }
+
+  // wordSeverityLevel(word) -> 1|2|3 from PROFANITY_WORDS after the same
+  // bare-word normalization as profanityDisabledKey, else null.
+  function wordSeverityLevel(word) {
+    var key = profanityDisabledKey(word);
+    if (!key) return null;
+    var bare = key.slice('profanity:'.length);
+    return Object.prototype.hasOwnProperty.call(PROFANITY_WORDS, bare)
+      ? PROFANITY_WORDS[bare] : null;
+  }
+
   // Build a normalized Set from a caller-supplied words collection (array
   // or Set). Returns null when words is null/undefined (meaning: use the
   // default lexicon); any other provided value -- including an empty
@@ -744,34 +766,107 @@
     return out;
   }
 
+  var LANGUAGE_SEVERITY_GROUPS = [{ level: 3, label: 'Strong' }, { level: 2, label: 'Moderate' }, { level: 1, label: 'Mild' }, { level: null, label: 'Other' }];
+
+  // summarizeLanguageWords(list) -> groups present only, in
+  // LANGUAGE_SEVERITY_GROUPS order: [{level,label,words:[{word,level,count}]}].
+  // Words are profanityTagWords over sane segments only; count is the
+  // number of distinct sane segments containing the word. Words within a
+  // group sort count DESC, then word ASC. Non-array -> [].
+  function summarizeLanguageWords(list) {
+    if (!Array.isArray(list)) return [];
+    var counts = Object.create(null);
+    var sane = saneIntervals(list);
+    for (var i = 0; i < sane.length; i++) {
+      var words = profanityTagWords(sane[i]);
+      for (var j = 0; j < words.length; j++) {
+        var w = words[j];
+        counts[w] = (counts[w] || 0) + 1;
+      }
+    }
+    var out = [];
+    for (var g = 0; g < LANGUAGE_SEVERITY_GROUPS.length; g++) {
+      var group = LANGUAGE_SEVERITY_GROUPS[g];
+      var groupWords = [];
+      var keys = Object.keys(counts);
+      for (var k = 0; k < keys.length; k++) {
+        var word = keys[k];
+        var level = wordSeverityLevel(word);
+        if (level !== group.level) continue;
+        groupWords.push({ word: word, level: level, count: counts[word] });
+      }
+      if (!groupWords.length) continue;
+      groupWords.sort(function (a, b) {
+        if (a.count !== b.count) return b.count - a.count;
+        if (a.word < b.word) return -1;
+        if (a.word > b.word) return 1;
+        return 0;
+      });
+      out.push({ level: group.level, label: group.label, words: groupWords });
+    }
+    return out;
+  }
+
   // normalizeDisabledCategoryList(list) -> deduped valid keys in
-  // canonical order. Accepts array or Set; drops non-strings/unknown
-  // keys; junk -> [].
+  // canonical order: category keys first in FILTER_CATEGORY_ORDER order,
+  // then profanity:<word> keys sorted alphabetically. Accepts array or
+  // Set; drops non-strings/unknown keys; junk -> [].
   function normalizeDisabledCategoryList(list) {
     var items = null;
     if (Array.isArray(list)) items = list;
     else if (list instanceof Set) items = Array.from(list);
     else return [];
     var seen = new Set();
+    var profanitySeen = new Set();
     for (var i = 0; i < items.length; i++) {
       var raw = items[i];
       if (typeof raw !== 'string') continue;
-      var key = raw.trim().toLowerCase();
+      var trimmed = raw.trim();
+      if (trimmed.toLowerCase().indexOf('profanity:') === 0) {
+        var profanityKey = profanityDisabledKey(trimmed.slice('profanity:'.length));
+        if (profanityKey) profanitySeen.add(profanityKey);
+        continue;
+      }
+      var key = trimmed.toLowerCase();
       if (FILTER_CATEGORY_ORDER.indexOf(key) >= 0) seen.add(key);
     }
-    return FILTER_CATEGORY_ORDER.filter(function (k) { return seen.has(k); });
+    var categories = FILTER_CATEGORY_ORDER.filter(function (k) { return seen.has(k); });
+    var profanityKeys = Array.from(profanitySeen).sort();
+    return categories.concat(profanityKeys);
   }
 
   // isCategorySegmentEnabled(seg, disabled) -> enabled iff at least one
   // of the segment's keys is not disabled (any-enabled union). Empty
   // keys (null/non-object seg) -> true, fail-closed filtering of junk is
   // left to saneIntervals callers. Disabled may be array or Set.
+  // Language gate: when the seg has profanity words AND 'language' is
+  // among its keys, the 'language' key counts as enabled iff 'language'
+  // is not disabled AND NOT every profanity word's profanity:<word> key
+  // is disabled. All other keys count as enabled iff not disabled.
   function isCategorySegmentEnabled(seg, disabled) {
     var keys = segmentCategoryKeys(seg);
     if (!keys.length) return true;
     var normalized = normalizeDisabledCategoryList(disabled);
+    var words = profanityTagWords(seg);
+    var languageGate = words.length > 0 && keys.indexOf('language') >= 0;
+    var everyWordDisabled = false;
+    if (languageGate) {
+      everyWordDisabled = true;
+      for (var w = 0; w < words.length; w++) {
+        var wordKey = profanityDisabledKey(words[w]);
+        if (!wordKey || normalized.indexOf(wordKey) < 0) {
+          everyWordDisabled = false;
+          break;
+        }
+      }
+    }
     for (var i = 0; i < keys.length; i++) {
-      if (normalized.indexOf(keys[i]) < 0) return true;
+      var key = keys[i];
+      if (key === 'language' && languageGate) {
+        if (normalized.indexOf('language') < 0 && !everyWordDisabled) return true;
+      } else if (normalized.indexOf(key) < 0) {
+        return true;
+      }
     }
     return false;
   }
@@ -782,12 +877,7 @@
     if (!Array.isArray(list)) return [];
     var normalized = normalizeDisabledCategoryList(disabled);
     return saneIntervals(list).filter(function (seg) {
-      var keys = segmentCategoryKeys(seg);
-      if (!keys.length) return true;
-      for (var i = 0; i < keys.length; i++) {
-        if (normalized.indexOf(keys[i]) < 0) return true;
-      }
-      return false;
+      return isCategorySegmentEnabled(seg, normalized);
     });
   }
 
@@ -803,11 +893,18 @@
   function withCategoryToggled(list, key, enabled) {
     var normalized = normalizeDisabledCategoryList(list);
     if (typeof key !== 'string') return normalized.slice();
-    var normalizedKey = key.trim().toLowerCase();
-    if (FILTER_CATEGORY_ORDER.indexOf(normalizedKey) < 0) return normalized.slice();
+    var trimmed = key.trim();
+    var normalizedKey = null;
+    if (trimmed.toLowerCase().indexOf('profanity:') === 0) {
+      normalizedKey = profanityDisabledKey(trimmed.slice('profanity:'.length));
+      if (!normalizedKey) return normalized.slice();
+    } else {
+      normalizedKey = trimmed.toLowerCase();
+      if (FILTER_CATEGORY_ORDER.indexOf(normalizedKey) < 0) return normalized.slice();
+    }
     var next = normalized.filter(function (k) { return k !== normalizedKey; });
     if (enabled !== true) next.push(normalizedKey);
-    return FILTER_CATEGORY_ORDER.filter(function (k) { return next.indexOf(k) >= 0; });
+    return normalizeDisabledCategoryList(next);
   }
 
   // resolveCategoryDisabled(prefs, assetId) -> {disabled, hasAssetOverride}.
@@ -924,6 +1021,10 @@
     countFilteredSegments: countFilteredSegments,
     withCategoryToggled: withCategoryToggled,
     resolveCategoryDisabled: resolveCategoryDisabled,
-    enrichSegmentCategories: enrichSegmentCategories
+    enrichSegmentCategories: enrichSegmentCategories,
+    profanityDisabledKey: profanityDisabledKey,
+    wordSeverityLevel: wordSeverityLevel,
+    LANGUAGE_SEVERITY_GROUPS: LANGUAGE_SEVERITY_GROUPS,
+    summarizeLanguageWords: summarizeLanguageWords
   };
 })();
