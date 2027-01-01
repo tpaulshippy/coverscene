@@ -196,7 +196,7 @@ segment `tags` are appended to the cue note as `(tags: a,b)`
 ## Examples
 
 Canonical filters live in `filters/` — one committed `.json` per
-asset (`24-s1e1`, `24-s1e2`, `24-s1e3`, `die-hard-1988`, `oppenheimer-2023`). They are
+asset (`24-s1e1`, `24-s1e2`, `24-s1e3`, `die-hard-1988`, `hamilton-2020`, `oppenheimer-2023`). They are
 the single source of truth: `generate_bundled.py` derives everything
 else from them — `examples/<stem>.{json,skp,mcf}` triples
 (regression fixtures, tested against all three syntaxes),
