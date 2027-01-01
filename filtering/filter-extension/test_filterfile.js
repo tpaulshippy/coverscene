@@ -375,3 +375,20 @@ test('intervalsByAsset includes mapped category, omits bogus/missing category', 
   assert.strictEqual(Object.prototype.hasOwnProperty.call(byAsset['asset-1'][2], 'category'), false);
   assert.strictEqual(Object.prototype.hasOwnProperty.call(byAsset['asset-1'][3], 'category'), false);
 });
+
+test('intervalsByAsset: prototype-polluting category names are omitted, never inherited', () => {
+  const byAsset = FF.intervalsByAsset({
+    identifiers: { peacock: 'asset-1' },
+    segments: [
+      { start: 1, end: 2, category: 'constructor' },
+      { start: 3, end: 4, category: 'toString' },
+      { start: 5, end: 6, category: '__proto__' },
+      { start: 7, end: 8, category: 'hasOwnProperty' },
+      { start: 9, end: 10, category: 42 },
+    ],
+  });
+  assert.deepStrictEqual(byAsset['asset-1'], [
+    { start: 1, end: 2 }, { start: 3, end: 4 }, { start: 5, end: 6 },
+    { start: 7, end: 8 }, { start: 9, end: 10 },
+  ]);
+});

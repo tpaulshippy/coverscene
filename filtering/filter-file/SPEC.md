@@ -78,7 +78,7 @@ ecosystem (Kodi addon, CleanStream); CMN itself does not parse it.
   cannot express that distinction; untagged segments fall back to
   their CMN `category`. CMN ignores the field (preserved untouched on
   import, like `identifiers`). The extension's playback projection
-  (`intervalsByAsset` in `filterfile.js`/`filterfile.py`, and the
+  (JS `intervalsByAsset`, Python `intervals_by_asset`, and the
   bundled `intervals.js` generated from it) therefore carries
   `category` (the CMN bucket) alongside `start`/`end`/`action`/
   `tags`/`pad` whenever it is mappable, so playback can classify

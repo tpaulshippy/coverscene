@@ -1419,7 +1419,11 @@ def _param(params, name, default=""):
     return vals[0]
 
 
-_FILTER_STATUSES = ("filtered", "checked", "unfiltered")
+# "off": the title has cuts but every category is disabled in the
+# extension's per-title prefs (published count is then the ENABLED
+# count, 0). Kept distinct from "checked" (known title, no cuts) so
+# the player badge never claims "Filtered"/"no cuts" inaccurately.
+_FILTER_STATUSES = ("filtered", "checked", "unfiltered", "off")
 
 
 def _filter_status_from_state(state):

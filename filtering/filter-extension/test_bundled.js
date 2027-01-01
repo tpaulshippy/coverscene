@@ -125,7 +125,11 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   // path, and prefs changes reloading intervals.
   assert.match(src, /function buildFilterPanel/);
   assert.match(src, /categoryFilterPrefs/);
-  assert.match(src, /resolveCategoryDisabled|filterSegmentsByCategory/);
+  const refreshBlock = src.match(/function refreshCategoryPlaybackState\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(refreshBlock &&
+    /CORE\.filterSegmentsByCategory\(baseIntervals/.test(refreshBlock[0]) &&
+    /computeCcGuardWords\(enabledBase\)/.test(refreshBlock[0]),
+    'refreshCategoryPlaybackState must filter baseIntervals via CORE and guard on enabledBase');
   assert.match(src, /key === 'f'[\s\S]*?toggleFilterPanel\(\)/);
   assert.match(src, /changes\.categoryFilterPrefs/);
   assert.match(src, /enrichSegmentCategories/);

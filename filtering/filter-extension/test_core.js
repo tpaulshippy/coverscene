@@ -1011,3 +1011,15 @@ test('enrichSegmentCategories: no match unchanged (copy), first match wins, junk
     core.enrichSegmentCategories([{ start: 5, end: 4 }, { start: 10, end: 12 }], meta),
     [{ start: 10, end: 12, category: 'sex', tags: ['nudity'] }]);
 });
+
+test('enrichSegmentCategories: whitespace-only category is repaired from metadata', () => {
+  const meta = [{ start: 10, end: 12, category: 'violence', tags: ['gore'] }];
+  assert.deepEqual(
+    core.enrichSegmentCategories([{ start: 10, end: 12, category: '   ' }], meta),
+    [{ start: 10, end: 12, category: 'violence', tags: ['gore'] }]);
+  // Whitespace-only metadata category never overwrites / fills.
+  assert.deepEqual(
+    core.enrichSegmentCategories([{ start: 10, end: 12 }],
+      [{ start: 10, end: 12, category: '  ', tags: ['gore'] }]),
+    [{ start: 10, end: 12, tags: ['gore'] }]);
+});

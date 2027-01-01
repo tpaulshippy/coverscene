@@ -176,17 +176,24 @@
   // Publish the merged-list status to the shared DOM (dataset on <html>)
   // so the host control server (main-world CDP) can read it in /state and
   // the player page can badge Filtered / Checked-no-cuts / Unfiltered.
-  // Count/status reflect baseIntervals (pre-test-interval), not the test
-  // interval added by recomputeIntervals().
+  // Count/status reflect the category-ENABLED intervals (pre-test-
+  // interval), not the test interval added by recomputeIntervals():
+  // 'filtered' (count = enabled scenes) when anything is filtering now,
+  // 'off' when the title has cuts but every category is disabled in
+  // prefs, 'checked' for a known title with no cuts, else 'unfiltered'.
+  // totalCount keeps the full base count for consumers that need it.
   function publishFilterStatus() {
     try {
-      var count = baseIntervals.length;
-      var status = count > 0 ? 'filtered' : (hasFilterList ? 'checked' : 'unfiltered');
+      var total = baseIntervals.length;
+      var active = enabledBase.length;
+      var status = active > 0 ? 'filtered'
+        : (total > 0 ? 'off' : (hasFilterList ? 'checked' : 'unfiltered'));
       document.documentElement.dataset.bloodcloneFilter = JSON.stringify({
         asset: assetId,
         status: status,
-        count: count,
-        activeCount: enabledBase.length
+        count: active,
+        activeCount: active,
+        totalCount: total
       });
     } catch (e) { /* never throw into the page */ }
   }
@@ -258,7 +265,12 @@
     out.disabled = filterNormalizeDisabled(raw.disabled);
     if (raw.byAsset && typeof raw.byAsset === 'object' && !Array.isArray(raw.byAsset)) {
       Object.keys(raw.byAsset).forEach(function (id) {
-        if (id) out.byAsset[id] = filterNormalizeDisabled(raw.byAsset[id]);
+        // Skip malformed (non-array) entries: normalizing them to []
+        // would manufacture a filter-everything override that silently
+        // beats the all-titles setting. Non-array = no override.
+        if (id && Array.isArray(raw.byAsset[id])) {
+          out.byAsset[id] = filterNormalizeDisabled(raw.byAsset[id]);
+        }
       });
     }
     return out;
@@ -431,11 +443,12 @@
     var bundledRaw = lookupAsset(globalThis.BLOODCLONE_INTERVALS, assetId);
     var bundledHit = bundledRaw !== undefined;
     var bundled = sane(bundledRaw);
-    function apply(storageList, importedList, prefsRaw) {
-      // prefsRaw undefined = keep the previous in-memory prefs (a failed
-      // or keyless storage read must not wipe a per-title override made
-      // earlier in this tab); anything else is normalized defensively.
-      if (prefsRaw !== undefined) {
+    function apply(storageList, importedList, prefsRaw, keepPrefs) {
+      // keepPrefs (failed/unavailable storage read) retains the previous
+      // in-memory prefs; a successful read replaces them — including a
+      // missing key, which means empty prefs (clearing the key in
+      // another context must reset overrides in this tab).
+      if (!keepPrefs) {
         categoryPrefs = filterNormalizePrefs(prefsRaw);
       }
       var storedHit = storageList !== undefined;
@@ -490,21 +503,22 @@
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.get(['intervalsByAsset', 'importedFilters', 'categoryFilterPrefs'], function (result) {
           if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) {
-            apply(undefined);
+            apply(undefined, undefined, undefined, true);
             return;
           }
           result = result || {};
           apply(
             lookupAsset(result.intervalsByAsset, assetId),
             Array.isArray(result.importedFilters) ? result.importedFilters : undefined,
-            result.categoryFilterPrefs
+            result.categoryFilterPrefs,
+            false
           );
         });
       } else {
-        apply(undefined);
+        apply(undefined, undefined, undefined, true);
       }
     } catch (e) {
-      apply(undefined);
+      apply(undefined, undefined, undefined, true);
     }
   }
 
@@ -3672,6 +3686,9 @@
     var newDisabled = filterWithCategoryToggled(effective.disabled, key, enabled);
     var byAssetCopy = {};
     Object.keys(categoryPrefs.byAsset || {}).forEach(function (id) {
+      // Drop case variants of this asset too: the canonical lowercase
+      // key written below must be the title's only override entry.
+      if (id.toLowerCase() === assetId.toLowerCase()) return;
       byAssetCopy[id] = (categoryPrefs.byAsset[id] || []).slice();
     });
     byAssetCopy[assetId] = newDisabled.slice();
@@ -3692,7 +3709,11 @@
     if (!assetId) return;
     var byAssetCopy = {};
     Object.keys(categoryPrefs.byAsset || {}).forEach(function (id) {
-      if (id !== assetId) byAssetCopy[id] = (categoryPrefs.byAsset[id] || []).slice();
+      // Case-insensitive: a stored uppercase-UUID entry for this title
+      // must not survive the reset and reassert the override.
+      if (id.toLowerCase() !== assetId.toLowerCase()) {
+        byAssetCopy[id] = (categoryPrefs.byAsset[id] || []).slice();
+      }
     });
     var newPrefs = { disabled: (categoryPrefs.disabled || []).slice(), byAsset: byAssetCopy };
     var prefsToStore = filterNormalizePrefs(newPrefs);

@@ -101,9 +101,11 @@ the footer reads “Filtering X of Y scenes”.
   *disabled* keys are stored, so the default (nothing stored) filters
   everything, exactly as before this feature.
 - Turning every category off means nothing is filtered on that title
-  (the fail-open path). Turning **Language** off also turns off the
-  title-wide caption guard (see Fail policy) — profanity then shows
-  in captions unredacted, like the audio.
+  (the fail-open path). Turning **Language** off normally disarms the
+  title-wide caption guard too (see Fail policy) — but the guard is
+  computed from *enabled mute segments*, so a still-enabled
+  multi-category mute segment, or a legacy untagged mute classified
+  as Other, can keep caption redaction armed even with Language off.
 - Older stored intervals that predate category-carrying projections
   are enriched at load time from the matching `importedFilters`
   entry (then the bundled segments) by timestamp match.

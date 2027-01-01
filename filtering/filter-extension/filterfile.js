@@ -170,7 +170,10 @@
       out[flt.identifiers[svc]] = (flt.segments || []).map(function (s) {
         var item = { start: s.start, end: s.end };
         if (ACTIONS.indexOf(s.action) >= 0) item.action = s.action;
-        var cat = SCANNER_CATEGORY_MAP[s.category] || (CATEGORIES.indexOf(s.category) >= 0 ? s.category : null);
+        var cat = (typeof s.category === 'string' &&
+            Object.prototype.hasOwnProperty.call(SCANNER_CATEGORY_MAP, s.category))
+          ? SCANNER_CATEGORY_MAP[s.category]
+          : (CATEGORIES.indexOf(s.category) >= 0 ? s.category : null);
         if (cat) item.category = cat;
         var tags = validTags(s.tags) || [];
         if (tags.length) item.tags = tags.slice();

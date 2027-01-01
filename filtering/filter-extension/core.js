@@ -874,12 +874,12 @@
       for (var field in seg) {
         if (Object.prototype.hasOwnProperty.call(seg, field)) copy[field] = seg[field];
       }
-      var needsCategory = !(typeof seg.category === 'string' && seg.category.length > 0);
+      var needsCategory = !(typeof seg.category === 'string' && seg.category.trim().length > 0);
       var needsTags = !(Array.isArray(seg.tags) && seg.tags.length > 0);
       if (needsCategory || needsTags) {
         var match = byTime.get(roundMs(seg.start) + '|' + roundMs(seg.end));
         if (match) {
-          if (needsCategory && typeof match.category === 'string' && match.category.length > 0) {
+          if (needsCategory && typeof match.category === 'string' && match.category.trim().length > 0) {
             copy.category = match.category;
           }
           if (needsTags && Array.isArray(match.tags)) {

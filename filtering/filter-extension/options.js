@@ -105,7 +105,11 @@
     prefs.disabled = normalizeDisabledCategoryList(raw.disabled);
     if (raw.byAsset && typeof raw.byAsset === 'object' && !Array.isArray(raw.byAsset)) {
       Object.keys(raw.byAsset).forEach(function (id) {
-        if (id) prefs.byAsset[id] = normalizeDisabledCategoryList(raw.byAsset[id]);
+        // Skip malformed (non-array) entries rather than manufacturing
+        // a filter-everything override from them (matches content.js).
+        if (id && Array.isArray(raw.byAsset[id])) {
+          prefs.byAsset[id] = normalizeDisabledCategoryList(raw.byAsset[id]);
+        }
       });
     }
     return prefs;
@@ -139,6 +143,7 @@
       row.className = 'cat-pref';
       var cb = document.createElement('input');
       cb.type = 'checkbox';
+      cb.setAttribute('data-cat', key);
       cb.checked = disabled.indexOf(key) < 0;
       cb.setAttribute('aria-label', 'Filter ' + String(label).toLowerCase() + ' scenes');
       cb.addEventListener('change', function () {
@@ -154,19 +159,43 @@
     });
   }
 
-  async function onCategoryToggle(key, checked, cb) {
-    try {
-      var r = await storageGet(['categoryFilterPrefs']);
-      var prefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
-      var newDisabled = withCategoryToggled(prefs.disabled, key, checked);
-      var newPrefs = { disabled: newDisabled, byAsset: prefs.byAsset };
-      await storageSetChecked({ categoryFilterPrefs: newPrefs });
-      renderCategoryPrefs(newPrefs);
-      setStatus('Saved. Applies to all titles without their own setting.');
-    } catch (e) {
-      if (cb) cb.checked = !checked; // revert to the pre-toggle state
-      throw e;
+  // Serialize preference read-modify-writes: two rapid toggles must not
+  // both read the same snapshot and lose one's change. Each toggle
+  // enqueues its storage round-trip behind the previous toggle's.
+  var categoryPrefsChain = Promise.resolve();
+  function enqueueCategoryPrefsUpdate(task) {
+    var run = categoryPrefsChain.then(task, task);
+    categoryPrefsChain = run.then(function () {}, function () {});
+    return run;
+  }
+
+  // Update existing checkboxes in place (no re-render) so keyboard
+  // focus on the toggled box survives the save.
+  function syncCategoryPrefs(prefs) {
+    var container = document.getElementById('categoryPrefs');
+    if (!container) return;
+    var disabled = normalizeDisabledCategoryList(prefs && prefs.disabled);
+    var boxes = container.querySelectorAll('input[data-cat]');
+    for (var i = 0; i < boxes.length; i++) {
+      boxes[i].checked = disabled.indexOf(boxes[i].getAttribute('data-cat')) < 0;
     }
+  }
+
+  function onCategoryToggle(key, checked, cb) {
+    return enqueueCategoryPrefsUpdate(async function () {
+      try {
+        var r = await storageGet(['categoryFilterPrefs']);
+        var prefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
+        var newDisabled = withCategoryToggled(prefs.disabled, key, checked);
+        var newPrefs = { disabled: newDisabled, byAsset: prefs.byAsset };
+        await storageSetChecked({ categoryFilterPrefs: newPrefs });
+        syncCategoryPrefs(newPrefs);
+        setStatus('Saved. Applies to all titles without their own setting.');
+      } catch (e) {
+        if (cb) cb.checked = !checked; // revert to the pre-toggle state
+        throw e;
+      }
+    });
   }
 
   function filterKey(flt) {
@@ -223,18 +252,20 @@
       del.type = 'button';
       del.textContent = 'Remove';
       del.addEventListener('click', async function () {
-        var r = await storageGet(['importedFilters', 'intervalsByAsset', 'categoryFilterPrefs']);
+        var r = await storageGet(['importedFilters', 'intervalsByAsset']);
         var list = (r.importedFilters || []).filter(function (_f, i) { return i !== idx; });
         var byAsset = r.intervalsByAsset || {};
-        var catPrefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
         var removed = (r.importedFilters || [])[idx];
         if (removed) {
-          Object.keys(FF.intervalsByAsset(removed)).forEach(function (id) {
-            delete byAsset[id];
-            delete catPrefs.byAsset[id]; // prune this title's category override too
-          });
+          Object.keys(FF.intervalsByAsset(removed)).forEach(function (id) { delete byAsset[id]; });
         }
-        await storageSet({ importedFilters: list, intervalsByAsset: byAsset, categoryFilterPrefs: catPrefs });
+        // Per-title category overrides (categoryFilterPrefs.byAsset)
+        // deliberately survive removal: they are keyed by the title's
+        // asset UUID, independent of the imported-filter library --
+        // bundled intervals for the same title still apply, and a
+        // later re-import picks the same settings back up. Only the
+        // in-player "Reset this title" deletes an override.
+        await storageSet({ importedFilters: list, intervalsByAsset: byAsset });
         renderLibrary(list);
         setStatus('Removed.');
       });
@@ -280,14 +311,15 @@
   });
 
   document.getElementById('clearAll').addEventListener('click', async function () {
-    var r = await storageGet(['importedFilters', 'categoryFilterPrefs']);
+    var r = await storageGet(['importedFilters']);
     var byAsset = {};
     (r.importedFilters || []).forEach(function (flt) {
       Object.assign(byAsset, FF.intervalsByAsset(flt));
     });
-    var catPrefs = normalizeCategoryPrefs(r.categoryFilterPrefs);
-    catPrefs.byAsset = {}; // drop every per-title override; keep the all-titles defaults
-    await storageSet({ importedFilters: [], intervalsByAsset: {}, categoryFilterPrefs: catPrefs });
+    // categoryFilterPrefs is independent of the filter library (see
+    // Remove above): clearing imported filters leaves both the
+    // all-titles defaults and per-title overrides untouched.
+    await storageSet({ importedFilters: [], intervalsByAsset: {} });
     renderLibrary([]);
     setStatus('Removed all imported filters' + (Object.keys(byAsset).length ? ' (bundled intervals still apply).' : '.'));
   });
