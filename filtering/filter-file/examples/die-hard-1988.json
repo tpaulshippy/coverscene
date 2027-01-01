@@ -36,8 +36,11 @@
       "category": "language",
       "level": 3,
       "action": "mute",
-      "note": "",
-      "source": "videoskip"
+      "note": "motherfucker",
+      "source": "videoskip",
+      "tags": [
+        "profanity:motherfucker"
+      ]
     }
   ],
   "offsets": {},

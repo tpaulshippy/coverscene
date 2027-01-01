@@ -123,6 +123,9 @@ statuary/art, medical, and breastfeeding edge cases, then tune.
 - `live_sample.py` — live monitor: CDP viewport capture + `currentTime`
   at each tick, scene-diff gating, NudeNet scoring, JSONL records out.
   Frames never touch disk (see "Live sampling" below).
+- `caption_pull.py` — caption harvest for language filtering: enables
+  CC, seek-sweeps Disney+ `text/vtt` windows (DOM-harvest gap-fill),
+  emits merged cues/VTT plus a language filter (see SCAN-TITLE.md).
 - `test_pipeline.py` — unittest suite (synthetic records + fake detector).
 
 ## Run it now (synthetic frames)

@@ -40,7 +40,13 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
 `../filter-file/filterfile.py`.
 
 - Segments are **content-time seconds** (movie timeline, ad pods
-  excluded): `{start, end, category, level, action, note, source}`.
+  excluded): `{start, end, category, level, action, note, source}`,
+  plus optional `pad` (seconds, 0–5) replacing the global ±1s pad
+  for that segment — caption-harvested language segments use
+  `pad: 0.5`, with deliberately wide generator windows (1.0s before
+  and 1.5s after the estimated word position, clamped to the cue)
+  because sung/held words can land later than the proportional
+  estimate.
 - A file with `identifiers` for the playing asset applies
   automatically; playback honors each segment's `action`
   (`skip` seeks past it, `mute` mutes audio only, `blank` blacks
@@ -79,6 +85,23 @@ marking; closing the panel resumes filtering immediately.
   clock intervals are tested against, ad pods already accounted
   for — never raw `video.currentTime`, so chunked Disney+ playback
   and ad breaks can't skew the stamps.
+- **Caption harvesting (language filters):** enable CC in the player,
+  press **Harvest captions**, and play the title with the panel open.
+  The panel watches the visible caption text (Disney+ Hive DOM in
+  shadow DOM; showing `textTracks` elsewhere) and stamps each cue
+  with mapped content time — this is how a title like *Hamilton*
+  gets language segments without hand-marking every word. **Download
+  captions (.vtt)** saves the harvested cue track. **Mute profanity
+  from captions** scans the cues and appends `language`/`mute`
+  segments to the editor: a wide window estimated around each
+  profane word's position in its cue (1.0s before / 1.5s after,
+  clamped to the cue; per-segment `pad: 0.5`), the
+  word's severity as `level` (1 mild – 3 strong), and one
+  `profanity:<word>` tag per distinct word (the seam for future
+  per-word mute options). Edit times if needed, then Save/Export as
+  usual. Limits: cues must be on screen while playing (very short
+  screens can be missed), and word timing inside a cue is estimated
+  proportionally — widen any window the preview shows leaking.
 - **Editing:** the panel loads the segments currently in effect for
   the asset (full segments from a matching imported filter, else the
   bundled/storage intervals seeded from those intervals themselves —
@@ -182,14 +205,25 @@ per-player calibration as players change.
   (e.g. `SKIP · 0:23:25 → 0:23:44`), and the corresponding editor
   row is highlighted. Close the panel to preview the real effect.
 - Text tracks are hidden during any active action and restored
-  after. Disney+ renders captions as DOM (Hive subtitle renderer
+  after — with one exception: a `mute` segment tagged
+  `profanity:<word>` (caption-harvested language segments) keeps
+  captions visible and redacts only the tagged words to `█` on the
+  Disney+ DOM path, so a sung line survives around the muted word.
+  Untagged `mute` segments keep the legacy hide behavior, as do
+  `textTracks` players (cue text can't be safely rewritten there).
+  Disney+ renders captions as DOM (Hive subtitle renderer
   inside the player UI's shadow DOM, `textTracks` empty): the
   extension pierces the shadow roots, sets the wrapper/cue boxes
   to `display:none` while an action is active (reasserted every
   maintenance pass), and restores them after — verified live on
-  Disney+ (2026-12-31). The finder is targeted (Disney player
-  shadow roots + Hive-class queries, with negative searches backed
-  off); other players' captions are handled by the text-track path
+  Disney+ (2026-12-31). The finder is a targeted depth-first walk
+  (per-shadow-root Hive-class queries, descending into shadow
+  roots in DOM order under an element budget — a breadth-first
+  version exhausted its caps on the huge player-ui shadow DOM and
+  never reached the Hive region; negative searches back off).
+  Language-mute redaction re-walks the cached caption elements
+  every frame so Hive re-renders can't leak a word between finder
+  runs; other players' captions are handled by the text-track path
   above.
 
 ## Known limitations
@@ -204,6 +238,11 @@ per-player calibration as players change.
   `fullscreenchange`; verify visually on your player build.
 - **Hulu asset lag:** Hulu can lag `location.pathname` behind the
   actually-playing entity on episode transitions.
+- **Caption harvest is creator-mode only:** it needs CC enabled in
+  the player and a play-through with the panel open (filtering is
+  suspended then, so harvest while scanning, not during a filtered
+  family viewing). Word positions inside a cue are estimated, not
+  exact (see Creator mode).
 - Action overlap precedence is `skip > mute > blank > blur > fast`
   (core `ACTION_PRECEDENCE`); `skip` seeks in player time
   (`end + pad + mapper offset`, clamped to duration, blank overlay

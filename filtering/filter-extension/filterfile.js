@@ -140,6 +140,9 @@
       };
       var tags = validTags(s.tags);
       if (tags !== null) seg.tags = tags;
+      if (typeof s.pad === 'number' && isFinite(s.pad) && s.pad >= 0 && s.pad <= 5) {
+        seg.pad = Math.round(s.pad * 1000) / 1000;
+      }
       segments.push(seg);
     });
     segments.sort(function (a, b) { return a.start - b.start; });
@@ -169,6 +172,9 @@
         if (ACTIONS.indexOf(s.action) >= 0) item.action = s.action;
         var tags = validTags(s.tags) || [];
         if (tags.length) item.tags = tags.slice();
+        if (typeof s.pad === 'number' && isFinite(s.pad) && s.pad >= 0 && s.pad <= 5) {
+          item.pad = Math.round(s.pad * 1000) / 1000;
+        }
         return item;
       });
     });

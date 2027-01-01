@@ -50,6 +50,50 @@ Useful env knobs: `SCAN_SECONDS` (cap the localize pass wall-clock for
 tests), `CDP_PORT` (default 9224), `VM_SSH_KEY`, `SCAN_STEP_S` (default 1),
 `SCAN_RATE` (default 1, Disney play pass).
 
+## Caption pull (`--captions`)
+
+For language filtering (profanity), frames are the wrong signal —
+captions are. `caption_pull.py` harvests them instead of scanning:
+`scan_title.sh ... --captions` runs the normal preflight/navigate/
+profile/play stages, then exits through the caption pull (no
+localize pass). Standalone it attaches to the already-playing guest
+session (`--url` navigates first, then re-enables CC):
+
+```sh
+CDP_PORT=9224 python3 filtering/scanner/caption_pull.py --slug hamilton \
+  --service disneyplus --asset-id <uuid> --title Hamilton \
+  --url 'https://www.disneyplus.com/play/<uuid>'
+```
+
+What it does:
+
+1. **CC enable** via the player settings modal (the "Subtitles,
+   \<language\>" label is verified; already-on just closes the modal).
+2. **Seek-sweep VTT capture** (verified live on Disney+ Hamilton
+   2026-12-31): each slider seek fetches a ~290s `text/vtt` window,
+   so sweeping every 240 presentation seconds (`--step`) and keeping
+   the earliest-span body per seek reconstructs most of the track.
+   Bodies are parsed in memory and not retained on disk unless
+   `--keep-windows` (`runs/<slug>-vtt-windows/seek-<pres>.vtt`).
+3. **DOM gap-fill**: presentation ranges no VTT window covered are
+   played through at `--rate` (default 8x) with an in-page harvester
+   reading the caption DOM (content-time seeded from the
+   remaining-time readout / slider), then merged with the sweep cues.
+4. **Outputs** in `runs/`: `<slug>-captions.json` (merged cues,
+   window spans, remaining gaps, CC label), `<slug>.captions.vtt`,
+   and `<slug>-language.json` — the canonical filter with one
+   `language`/`mute` segment per profane cue (word timing estimated
+   within the cue, ±pad at playback).
+
+Use it for titles where the filterable content is language (e.g.
+Hamilton). Limits: the VTT window behaviour is Disney+-verified;
+tail/credits windows may not fetch, so DOM fill is best-effort
+(time-boxed, may return partial cues); word-in-cue timing is
+estimated by character position, not spoken-word timestamps.
+Exits nonzero with a clear message when no presentation length can
+be found or zero cues are harvested. All outputs land in the
+gitignored `runs/` — commit a curated filter file deliberately.
+
 ## After the localize pass (manual/agent steps the script does not do)
 
 1. **Refine each hit cluster** at `--step-s 0.5`: enter the window by stepping

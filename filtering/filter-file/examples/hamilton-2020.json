@@ -1,0 +1,600 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "Hamilton",
+  "segments": [
+    {
+      "start": 69.805,
+      "end": 71.946,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "bastard",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:bastard"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 72.2,
+      "end": 74.824,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "whore",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:whore"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 290.088,
+      "end": 294.483,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 503.336,
+      "end": 505.425,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 514.166,
+      "end": 516.307,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "shittin",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:shittin"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 742.075,
+      "end": 744.077,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "jesus",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:jesus"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 1594.597,
+      "end": 1596.054,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "shit",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:shit"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 1777.386,
+      "end": 1780.697,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "bastard, whore",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:bastard",
+        "profanity:whore"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 2231.687,
+      "end": 2233.4,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "hell",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:hell"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 2458.288,
+      "end": 2460.377,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "ass",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:ass"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 2530.613,
+      "end": 2531.865,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "shit",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:shit"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 2710.502,
+      "end": 2712.629,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "goddamn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:goddamn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 2857.232,
+      "end": 2859.734,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "shits",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:shits"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 2879.956,
+      "end": 2881.381,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "piss",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:piss"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 2979.604,
+      "end": 2981.481,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "hell",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:hell"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 3647.772,
+      "end": 3650.025,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "shit",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:shit"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 4606.845,
+      "end": 4609.754,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "bastard",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:bastard"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 4626.418,
+      "end": 4628.611,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "pissed",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:pissed"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 4632.193,
+      "end": 4634.634,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "ass",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:ass"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 4903.268,
+      "end": 4906.018,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 4936.261,
+      "end": 4939.011,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "hell",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:hell"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 4979.688,
+      "end": 4981.712,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 4983.559,
+      "end": 4984.901,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "shits",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:shits"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 5107.219,
+      "end": 5109.484,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "ass",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:ass"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 5387.45,
+      "end": 5390.295,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "bastard",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:bastard"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 5435.28,
+      "end": 5585.23,
+      "category": "sex",
+      "level": 2,
+      "action": "skip",
+      "note": "say no to this",
+      "source": "syft-manual",
+      "tags": [
+        "sexual_activity"
+      ]
+    },
+    {
+      "start": 5453.01,
+      "end": 5454.704,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "hell",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:hell"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 5509.847,
+      "end": 5512.512,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "whore",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:whore"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 5529.404,
+      "end": 5530.864,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "goddamn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:goddamn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 5554.002,
+      "end": 5555.68,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "hell",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:hell"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 6077.768,
+      "end": 6080.288,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "goddamn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:goddamn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 6749.207,
+      "end": 6751.001,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "jesus, christ",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:jesus",
+        "profanity:christ"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 6801.166,
+      "end": 6803.428,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "bastard",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:bastard"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 7053.554,
+      "end": 7056.222,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "hell",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:hell"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 7154.571,
+      "end": 7155.697,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 7160.744,
+      "end": 7161.661,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 7187.687,
+      "end": 7188.772,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damn",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damn"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 7571.889,
+      "end": 7574.324,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "piss",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:piss"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 7580.234,
+      "end": 7582.332,
+      "category": "language",
+      "level": 3,
+      "action": "mute",
+      "note": "shit",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:shit"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 8262.09,
+      "end": 8263.43,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damned",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damned"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 8263.952,
+      "end": 8265.432,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damned",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damned"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 8268.518,
+      "end": 8270.103,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damned",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damned"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 8270.844,
+      "end": 8272.397,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "damned",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:damned"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 8320.125,
+      "end": 8322.489,
+      "category": "language",
+      "level": 2,
+      "action": "mute",
+      "note": "bastard, whoreson",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:bastard",
+        "profanity:whoreson"
+      ],
+      "pad": 0.5
+    },
+    {
+      "start": 8406.114,
+      "end": 8407.157,
+      "category": "language",
+      "level": 1,
+      "action": "mute",
+      "note": "jesus",
+      "source": "caption-harvest",
+      "tags": [
+        "profanity:jesus"
+      ],
+      "pad": 0.5
+    }
+  ],
+  "offsets": {},
+  "anchors": [],
+  "year": 2020,
+  "identifiers": {
+    "disneyplus": "f7f12d79-cfbe-4eb4-b275-091fd34b6dde"
+  }
+}

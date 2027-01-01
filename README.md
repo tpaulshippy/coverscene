@@ -44,7 +44,9 @@ Playback behavior is deliberately conservative:
 - Pausing inside a segment stays covered (a still frame would leak);
   playback ending restores everything.
 - Text tracks are hidden during an action and restored afterward,
-  including Disney+'s DOM-rendered captions.
+  including Disney+'s DOM-rendered captions — except a language
+  `mute` segment tagged `profanity:<word>`, which keeps captions
+  visible with just the profane word block-redacted.
 
 ## Install
 
@@ -125,6 +127,15 @@ segment); closing the panel resumes filtering immediately.
 
 Marks capture mapped content time (ad pods already accounted for),
 never raw player time, so chunked Disney+ playback cannot skew them.
+
+For language-heavy titles (e.g. *Hamilton*), the panel can also
+**harvest the caption track** while playing with CC enabled:
+captured cues are stamped in content time, downloadable as `.vtt`,
+and **Mute profanity from captions** turns profane cues into
+per-word-tagged (`profanity:<word>`) `mute` segments — severity as
+the segment level — ready to edit and Save. At playback those
+segments mute the audio while the caption line stays visible with
+only the tagged word redacted.
 
 ### Test mode
 

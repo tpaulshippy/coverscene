@@ -41,6 +41,19 @@ that drives the guest <video> element over the CDP tunnel:
   POST /scan-restart?slug=
                          (stop then relaunch a scan from its registry
                          entry, or a Disney+ scan-state's asset_id)
+  POST /captions?slug=&url=&service=&title=&asset=
+                         (spawn scanner/caption_pull.py; 409 if that
+                         slug is already pulling captions)
+  GET  /captions-state?slug=
+                         (a caption pull's captions-state JSON, plus
+                         ok/running/pid/returncode)
+  GET  /captions-active    (discovery for the scanner monitor: the
+                         live/freshest caption pull to attach to
+                         on page load, else the newest state)
+  POST /captions-stop?slug=
+                         (stop a slug's caption pull process)
+  GET  /captions-file?slug=&kind=json|vtt|filter
+                         (download a caption pull output file)
   POST /promote?slug=    (eyes-free promotion: subprocess
                          scanner/promote_filter.py --apply corroborates
                          localize-confirmed spans against refine and
@@ -302,7 +315,10 @@ _HIDE_CHROME_EXPR = """(() => {
 # opens the modal; the "Subtitles, <language|Off>" nav item's
 # aria-label is the ground-truth state; its submenu rows are
 # button[role=radio].subtitles-selection-list__button labeled
-# Off / English / Espanol. The modal lives inside the (hidden)
+# Off / English / Espanol. Option labels may carry a badge suffix
+# (e.g. "English [CC]\n…cc") and child nodes, so _cc_option_expr
+# matches trimmed textContent.startsWith(target) with no
+# children-count check. The modal lives inside the (hidden)
 # controls chrome, but DOM clicks work regardless of opacity.
 _CC_WALK = ("function* walk(root){ for(const el of root.querySelectorAll('*'))"
              "{ yield el; if(el.shadowRoot) yield* walk(el.shadowRoot); } }")
@@ -326,8 +342,8 @@ _CC_SUBSNAV_EXPR = ("(() => { " + _CC_WALK +
 def _cc_option_expr(text):
     return ("(() => { " + _CC_WALK +
             " for(const el of walk(document)){"
-            " if(el.children.length===0 && (el.textContent||'').trim()==="
-            + repr(text) +
+            " if((el.textContent||'').trim().startsWith("
+            + repr(text) + ")"
             " && (typeof el.className==='string')"
             " && el.className.includes('subtitles-selection-list__label')){"
             " let t=el; for(let i=0;i<4&&t;i++){"
@@ -884,6 +900,366 @@ def _stop_scan_processes(slug):
             except Exception:
                 pass
     return sorted(set(signalled))
+
+
+# --- Caption pulls ----------------------------------------------------
+# Caption pulls spawned by this server: slug -> {"proc", ...}. The
+# pull's own captions-state file carries progress across polls. v1
+# has NO persist/restore sidecar (unlike scans): after a server
+# restart an orphaned pull reads running=false here even though its
+# state file keeps advancing -- acceptable for now.
+_CAPTIONS_PROCS = {}
+_CAPTIONS_LOCK = threading.RLock()
+_CAPTIONS_SERVICES = ("disneyplus", "peacock", "hulu")
+_CAPTIONS_CONTENT_TYPES = {
+    "json": "application/json",
+    "vtt": "text/vtt",
+    "filter": "application/json",
+}
+_CAPTIONS_ACTIVE_MAX_AGE_S = 120
+_CAPTIONS_DONE_PHASES = ("done", "error")
+
+
+def _captions_path():
+    return Path(__file__).resolve().parent.parent / "scanner" \
+        / "caption_pull.py"
+
+
+def _captions_state_path(slug):
+    return _scan_runs_dir() / f"{slug}.captions-state.json"
+
+
+def _captions_log_path(slug):
+    return _scan_runs_dir() / f"{slug}-captions.log"
+
+
+def _captions_file_path(slug, kind):
+    """Output path for kind json/vtt/filter under runs, or None when
+    kind is not one of those."""
+    names = {
+        "json": f"{slug}-captions.json",
+        "vtt": f"{slug}.captions.vtt",
+        "filter": f"{slug}-language.json",
+    }
+    name = names.get(kind)
+    if name is None:
+        return None
+    return _scan_runs_dir() / name
+
+
+def _captions_entry_proc(entry):
+    """Proc object from a registry entry (dict or bare proc), or
+    None."""
+    if isinstance(entry, dict):
+        return entry.get("proc")
+    return entry
+
+
+def _captions_proc(slug):
+    """Live registry entry for slug, or None. Consulting the registry
+    prunes an entry whose process has exited (poll() is not None);
+    a proc without a poll method (test doubles) is treated as live.
+    No persist/restore: see the _CAPTIONS_PROCS note above."""
+    entry = _CAPTIONS_PROCS.get(slug)
+    if entry is None:
+        return None
+    proc = _captions_entry_proc(entry)
+    if proc is None:
+        _CAPTIONS_PROCS.pop(slug, None)
+        return None
+    try:
+        exited = proc.poll() is not None
+    except AttributeError:
+        return entry
+    except Exception:
+        return entry
+    if exited:
+        _CAPTIONS_PROCS.pop(slug, None)
+        return None
+    return entry
+
+
+def _captions_state_data(slug):
+    """Parsed captions-state JSON dict for slug, or None (missing,
+    unreadable, corrupt, or non-dict). Never raises."""
+    try:
+        return _read_scan_state(_captions_state_path(slug))
+    except Exception:
+        return None
+
+
+def _captions_proc_status(slug):
+    """(running, pid, returncode) for slug from the proc registry.
+
+    A live (poll() is None) proc reports running with its pid; an
+    exited proc still reports its pid/returncode (the raw entry is
+    captured before _captions_proc prunes it); no entry reports
+    (False, None, None). A proc without poll() counts as live."""
+    running = False
+    pid = None
+    returncode = None
+    try:
+        raw_entry = _CAPTIONS_PROCS.get(slug)
+    except Exception:
+        raw_entry = None
+    try:
+        live_entry = _captions_proc(slug)
+    except Exception:
+        live_entry = None
+    entry = live_entry if live_entry is not None else raw_entry
+    if entry is not None:
+        proc = _captions_entry_proc(entry)
+        if proc is not None:
+            raw_pid = getattr(proc, "pid", None)
+            if isinstance(raw_pid, int) and not isinstance(raw_pid, bool):
+                pid = raw_pid
+            poll = getattr(proc, "poll", None)
+            if callable(poll):
+                try:
+                    rc = poll()
+                except Exception:
+                    running = True
+                else:
+                    if rc is None:
+                        running = True
+                    elif isinstance(rc, int) \
+                            and not isinstance(rc, bool):
+                        returncode = rc
+            else:
+                running = True
+    return (bool(running), pid, returncode)
+
+
+def _captions_state_body(slug, data):
+    """Captions-state dict plus running/pid/returncode (the
+    _handle_captions_state fields beyond ok)."""
+    body = dict(data)
+    running, pid, returncode = _captions_proc_status(slug)
+    body["running"] = running
+    body["pid"] = pid
+    body["returncode"] = returncode
+    return body
+
+
+def _collect_captions_states():
+    """Readable captions-state rows [{slug, mtime, data}], newest
+    first by file mtime. Slug is derived from the filename (strip
+    ".captions-state.json") and only valid slugs are included.
+    Unreadable/corrupt/non-dict files are skipped. Never raises."""
+    suffix = ".captions-state.json"
+    try:
+        paths = list(_scan_runs_dir().glob("*.captions-state.json"))
+    except Exception:
+        return []
+    rows = []
+    for path in paths:
+        try:
+            name = path.name
+            if not name.endswith(suffix):
+                continue
+            slug = name[:-len(suffix)]
+            if not _SLUG_RE.fullmatch(slug):
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except Exception:
+                continue
+            data = _captions_state_data(slug)
+            if not isinstance(data, dict):
+                continue
+            rows.append((mtime, {"slug": slug, "mtime": mtime,
+                                  "data": data}))
+        except Exception:
+            continue
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return [row[1] for row in rows]
+
+
+def _captions_active_payload():
+    """Discovery payload for GET /captions-active: {ok, active,
+    running, slug, state}.
+
+    Selection: (1) a slug with a live registry proc (newest state
+    updated_at among them, else any live slug); (2) else the newest
+    fresh (<120s) unfinished state file; (3) else the newest state
+    file overall; (4) else nulls. Never raises."""
+    empty = {"ok": True, "active": False, "running": False,
+             "slug": None, "state": None}
+    try:
+        rows = _collect_captions_states()
+        live_slugs = []
+        try:
+            registry_slugs = list(_CAPTIONS_PROCS.keys())
+        except Exception:
+            registry_slugs = []
+        for slug in registry_slugs:
+            if not isinstance(slug, str) \
+                    or not _SLUG_RE.fullmatch(slug):
+                continue
+            try:
+                if _captions_proc(slug) is not None:
+                    live_slugs.append(slug)
+            except Exception:
+                continue
+        slug = None
+        data = None
+        active = False
+        running = False
+        if live_slugs:
+            live = set(live_slugs)
+            cands = [r for r in rows if r["slug"] in live]
+            if cands:
+                def _live_key(row):
+                    upd = row["data"].get("updated_at")
+                    return (upd if isinstance(upd, str) else "",
+                            row["mtime"])
+                chosen = max(cands, key=_live_key)
+                slug = chosen["slug"]
+                data = chosen["data"]
+            else:
+                slug = live_slugs[0]
+            active = True
+            running = True
+        elif rows:
+            now = time.time()
+            chosen = None
+            for row in rows:
+                if row["data"].get("phase") in _CAPTIONS_DONE_PHASES:
+                    continue
+                if now - row["mtime"] >= _CAPTIONS_ACTIVE_MAX_AGE_S:
+                    continue
+                chosen = row
+                break
+            if chosen is not None:
+                slug = chosen["slug"]
+                data = chosen["data"]
+                active = True
+                running = True
+            else:
+                slug = rows[0]["slug"]
+                data = rows[0]["data"]
+        else:
+            return dict(empty)
+        state = None
+        if data is not None:
+            state = _captions_state_body(slug, data)
+            # Selection semantics win over the registry snapshot
+            # (a fresh unfinished file with no registry entry is
+            # running with pid None; a done/stale newest file is not).
+            state["running"] = bool(running)
+        return {"ok": True, "active": bool(active),
+                "running": bool(running), "slug": slug, "state": state}
+    except Exception:
+        return dict(empty)
+
+
+def _captions_args(slug, url, service, title, asset, runs_dir):
+    """caption_pull.py argv for a pull (pure; for tests)."""
+    args = [sys.executable, str(_captions_path()),
+            "--slug", slug, "--url", url, "--service", service,
+            "--out-dir", str(runs_dir),
+            "--state-file",
+            str(Path(runs_dir) / f"{slug}.captions-state.json")]
+    if title:
+        args += ["--title", title]
+    if asset:
+        args += ["--asset-id", asset]
+    return args
+
+
+def _captions_spawn(slug, url, service, title, asset):
+    """Spawn scanner/caption_pull.py for slug and register it;
+    returns the Popen. No env kwarg: the child inherits this
+    server's env (CDP_PORT included)."""
+    runs_dir = _scan_runs_dir()
+    log_path = _captions_log_path(slug)
+    args = _captions_args(slug, url, service, title, asset, runs_dir)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log_fh:
+        proc = subprocess.Popen(args, stdout=log_fh,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    _CAPTIONS_PROCS[slug] = {"proc": proc, "url": url,
+                             "service": service, "title": title or "",
+                             "asset_id": asset or "", "asset": asset or ""}
+    return proc
+
+
+def _captions_service_for(url, service):
+    """Normalized caption-pull service, or None (unknown). "disney"
+    normalizes to "disneyplus"; an empty service is derived from the
+    URL host (peacocktv/disneyplus/hulu)."""
+    svc = str(service or "").strip().lower()
+    if svc == "disney":
+        svc = "disneyplus"
+    if svc:
+        return svc if svc in _CAPTIONS_SERVICES else None
+    lowered = str(url or "").lower()
+    if "peacocktv" in lowered:
+        return "peacock"
+    if "disneyplus" in lowered:
+        return "disneyplus"
+    if "hulu" in lowered:
+        return "hulu"
+    return None
+
+
+def _stop_captions_proc(slug):
+    """Stop a slug's registered caption-pull process; returns
+    [pid] signalled, or [] when nothing was running. SIGTERM
+    (terminate()), a brief wait, then SIGKILL (kill()) if still
+    alive. Never raises, and never deletes state/outputs."""
+    try:
+        entry = _captions_proc(slug)
+    except Exception:
+        entry = None
+    if entry is None:
+        return []
+    proc = _captions_entry_proc(entry)
+    _CAPTIONS_PROCS.pop(slug, None)
+    if proc is None:
+        return []
+    pid = getattr(proc, "pid", None)
+    pid_ok = isinstance(pid, int) and not isinstance(pid, bool) and pid > 1
+    signalled = False
+    terminate = getattr(proc, "terminate", None)
+    if callable(terminate):
+        try:
+            terminate()
+            signalled = True
+        except Exception:
+            signalled = False
+    if not signalled and pid_ok:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            signalled = True
+        except Exception:
+            pass
+    if not signalled:
+        return []
+
+    def _exited():
+        poll = getattr(proc, "poll", None)
+        if callable(poll):
+            try:
+                return poll() is not None
+            except Exception:
+                return not _pid_alive(pid) if pid_ok else True
+        return not _pid_alive(pid) if pid_ok else True
+
+    deadline = time.monotonic() + 3
+    while not _exited() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not _exited():
+        kill = getattr(proc, "kill", None)
+        try:
+            if callable(kill):
+                kill()
+            elif pid_ok:
+                os.kill(pid, signal.SIGKILL)
+        except Exception:
+            pass
+    return [pid] if pid_ok else []
 
 
 # --- Serve mode (:8080 index.html swap) -------------------------------
@@ -3193,6 +3569,99 @@ def _handle_scan_restart(params):
                  "service": service}
 
 
+def _handle_captions_start(params):
+    cleaned_title = _clean_show_title(str(_param(params, "title") or ""))
+    url = str(_param(params, "url") or "").strip()
+    asset = str(_param(params, "asset") or "").strip()
+    if not asset:
+        asset = str(_param(params, "asset_id") or "").strip()
+    slug = str(_param(params, "slug") or "").strip()
+    if not url:
+        return 400, {"ok": False, "error": "url is required"}
+    service = _captions_service_for(url, str(_param(params, "service") or ""))
+    if service is None:
+        return 400, {"ok": False, "error": "unknown service"}
+    if not slug:
+        slug = _derive_slug(cleaned_title)
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    with _CAPTIONS_LOCK:
+        if _captions_proc(slug) is not None:
+            return 409, {"ok": False,
+                         "error": "caption pull already running for slug"}
+        try:
+            proc = _captions_spawn(slug, url, service, cleaned_title, asset)
+        except Exception as exc:
+            return 502, {"ok": False, "error": repr(exc)}
+    pid = getattr(proc, "pid", None)
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        pid = None
+    return 202, {"ok": True, "slug": slug, "pid": pid,
+                 "service": service, "url": url}
+
+
+def _handle_captions_state(params):
+    slug = str(_param(params, "slug") or "")
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    path = _captions_state_path(slug)
+    data = _captions_state_data(slug)
+    if data is None:
+        # Missing -> 404; present but unreadable/corrupt -> 502.
+        try:
+            exists = path.exists()
+        except Exception:
+            exists = False
+        if exists:
+            return 502, {"ok": False,
+                         "error": "corrupt caption state for slug"}
+        return 404, {"ok": False, "error": "no caption state for slug"}
+    body = _captions_state_body(slug, data)
+    body["ok"] = True
+    return 200, body
+
+
+def _handle_captions_active(params):
+    """GET /captions-active: which caption pull the scanner monitor
+    should attach to on page load (see _captions_active_payload)."""
+    return 200, _captions_active_payload()
+
+
+def _handle_captions_stop(params):
+    slug = str(_param(params, "slug") or "").strip()
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}
+    stopped = _stop_captions_proc(slug)
+    if stopped:
+        return 200, {"ok": True, "slug": slug, "stopped": stopped}
+    return 404, {"ok": False,
+                 "error": "no running caption pull for slug"}
+
+
+def _handle_captions_file(params):
+    """GET /captions-file lookup: (code, body, content_type,
+    filename). On error body is a JSON-able dict and filename is
+    None; on success body is the file's bytes."""
+    slug = str(_param(params, "slug") or "")
+    if not _SLUG_RE.fullmatch(slug):
+        return 400, {"ok": False, "error": "invalid slug"}, \
+            "application/json", None
+    kind = str(_param(params, "kind") or "").strip().lower()
+    path = _captions_file_path(slug, kind)
+    if path is None:
+        return 400, {"ok": False, "error": "invalid kind"}, \
+            "application/json", None
+    try:
+        body = path.read_bytes()
+    except FileNotFoundError:
+        return 404, {"ok": False, "error": "no caption file for slug"}, \
+            "application/json", None
+    except OSError as exc:
+        return 502, {"ok": False, "error": repr(exc)}, \
+            "application/json", None
+    return 200, body, _CAPTIONS_CONTENT_TYPES[kind], path.name
+
+
 def _handle_promote(params):
     """POST /promote?slug=: eyes-free promotion via a promote_filter.py
     subprocess (--apply: guest extension storage + library registry,
@@ -3278,6 +3747,16 @@ def handle(action, params):
         return _handle_scan_stop(params)
     if action == "scan-restart":
         return _handle_scan_restart(params)
+    if action == "captions":
+        return _handle_captions_start(params)
+    if action == "captions-stop":
+        return _handle_captions_stop(params)
+    if action == "captions-state":
+        return _handle_captions_state(params)
+    if action == "captions-active":
+        return _handle_captions_active(params)
+    # "captions-file" (GET) is served as bytes by
+    # Handler._serve_captions_file, bypassing this JSON router.
     if action == "promote":
         return _handle_promote(params)
     if action == "control-restart":
@@ -3369,9 +3848,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _reply_bytes(self, code, body, content_type):
+    def _reply_bytes(self, code, body, content_type,
+                     content_disposition=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
+        if content_disposition:
+            self.send_header("Content-Disposition", content_disposition)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Content-Length", str(len(body)))
@@ -3389,11 +3871,29 @@ class Handler(BaseHTTPRequestHandler):
         self._reply_bytes(200, body, "text/html; charset=utf-8")
         return 200
 
+    def _serve_captions_file(self, params):
+        """GET /captions-file: output bytes as an attachment (JSON
+        error dict on failure, via _handle_captions_file)."""
+        code, body, content_type, filename = _handle_captions_file(params)
+        if code == 200:
+            disposition = f'attachment; filename="{filename}"' \
+                if filename else None
+            self._reply_bytes(code, body, content_type,
+                              content_disposition=disposition)
+        else:
+            self._reply(code, body)
+        return code
+
     def _dispatch(self):
         parsed = urlparse(self.path)
         action = parsed.path.strip("/").split("/")[0] or "state"
         if action == "scan" and self.command == "GET":
             _code = self._serve_scan_monitor()
+            print(f"[control] {self.command} {self.path} -> {_code}",
+                  file=sys.stderr, flush=True)
+            return
+        if action == "captions-file" and self.command == "GET":
+            _code = self._serve_captions_file(parse_qs(parsed.query))
             print(f"[control] {self.command} {self.path} -> {_code}",
                   file=sys.stderr, flush=True)
             return

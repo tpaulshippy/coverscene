@@ -77,6 +77,25 @@ ecosystem (Kodi addon, CleanStream); CMN itself does not parse it.
   act on `tags`, precisely because the CMN `category` cannot express
   that distinction. CMN ignores the field (preserved untouched on
   import, like `identifiers`).
+- `segments[].pad` (optional, seconds): per-segment playback pad for
+  this segment instead of the player's global 1s pad. Valid only when a
+  real number (not bool), finite, `0 <= pad <= 5`; normalization
+  preserves it rounded to 3 decimals (ms) and omits it when
+  invalid/absent. Absent = the global pad applies (currently ±1s).
+  Caption-harvest language segments use `pad: 0.5`. Their generator
+  windows (`before: 1.0`, `after: 1.5` around the estimated word
+  position in the cue, clamped to the cue) are deliberately wide —
+  effective margins 1.5s at the head and 2.0s at the tail — because
+  word timing inside a cue is estimated proportionally and sung/held
+  words can land later than the estimate. Not representable in
+  `.skp`/`.mcf` (no field; like `tags` it does not survive those
+  formats — `.json` is lossless).
+- Language segments from caption harvest (`source: "caption-harvest"`):
+  `category` is `language`, `action` is `mute`, `level` is the word
+  severity (1 mild .. 3 strong), and `note` is the bare words joined
+  `", "` (never lyric text). They carry one tag per distinct word,
+  `profanity:<word>` (e.g. `["profanity:fuck", "profanity:shit"]`), so
+  future user options can mute by word, and `pad: 0.5` (above).
 
 ### Scanner taxonomy (visual categories)
 
@@ -126,7 +145,8 @@ the lossless form; `.skp` is for sharing with CMN/VideoSkip users.
 Segment `tags` have no `.skp` field either: as a documented lossy
 interchange they are appended to the note text as `(tags: a,b)`
 (e.g. `sex video 2 (scanner hit (tags: nudity,gore))`), and parsing
-`.skp` back does not reconstruct a `tags` list.
+`.skp` back does not reconstruct a `tags` list. Segment `pad` likewise
+has no `.skp` field and does not survive this format.
 
 ## .mcf (MovieContentFilter)
 
@@ -154,7 +174,8 @@ NOTE lines (`NOTE PEACOCK <uuid>`), our identifiers — importers
 populate `identifiers` from those service NOTE lines, so an imported
 `.mcf` auto-applies to the matching playback asset. As with `.skp`,
 segment `tags` are appended to the cue note as `(tags: a,b)`
-(lossy; `.json` is lossless).
+(lossy; `.json` is lossless), and segment `pad` likewise has no
+`.mcf` field and does not survive this format.
 
 ## Who produces / consumes what
 

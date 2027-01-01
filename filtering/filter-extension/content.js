@@ -37,7 +37,9 @@
   var savedMuted = null; // null = we did not change muted; boolean = value to restore
   var savedFilter = null; // null = we did not change style.filter; string = prior value
   var savedRate = null; // null = we did not change playbackRate; number = prior value
-  var skipAttemptKey = null; // desired key a skip seek was already attempted for
+  var skipAttemptKey = null; // desired key of the last skip seek attempt (diagnostics; cadence is skipAttemptMs)
+  var currentSkipMatched = null; // matched segment of the active 'skip' action (maintain retry source), or null
+  var skipAttemptMs = 0; // ccNowMs() of the last skip seek attempt (maintain retry cadence: 1500ms)
   var overlayLabelEl = null; // action chip inside the overlay (creator indicator mode)
   var indicatorKey = null; // last creator-indicator key shown (action|start|end, or blank|unknown)
   var creatorHighlightIdx = -1; // editor row highlighted by the indicator (-1 = none); cache so ticks only touch DOM on change
@@ -65,6 +67,17 @@
   var ccHiddenEls = []; // [{el, priorDisplay}] DOM-caption elements we set display:none on
   var ccLastSearchMs = 0; // performance.now() of the last DOM-caption finder run (maintain throttle)
   var ccLastSearchFound = false; // last finder run matched any caption el (negative-search backoff)
+  var ccFinderRoots = []; // roots whose targeted query matched in the latest findDomCaptionEls run (reset each run; snapshotted into ccRedactRoots by redaction)
+  var currentRedactWords = null; // null = legacy caption hiding; word array = redaction armed (segment words, or guard words while the title-wide guard is on)
+  var ccGuardWords = null; // union of profanityTagWords over baseIntervals, deduped in encounter order; null = no title-wide guard for this title
+  var ccGuardOn = false; // title-wide caption guard active right now (decoupled from segment windows; transitions in tick)
+  var ccRedactedNodes = []; // [{node, prior, redacted}] text nodes rewritten by redactDomCaptions
+  var ccRedactEls = []; // last finder-matched caption boxes, cached for the per-pass redact fast path (see redactDomCaptions)
+  var ccRedactRoots = []; // stable roots that yielded ccRedactEls (observer targets + targeted re-query roots; snapshot of ccFinderRoots)
+  var ccLastRedactSearchMs = 0; // performance.now() of the last FULL finder run in redaction (its 500ms throttle; warm walks/root re-queries do not stamp it)
+  var ccRedactObserver = null; // MutationObserver on the redact roots (microtask redact fast path), or null
+  var ccRedactObservedNodes = []; // nodes ccRedactObserver currently observes (redact roots, or cached els as fallback; change detection for reconnect)
+  var ccRedacting = false; // reentrancy guard: true while redactDomCaptions walks/writes nodes
 
   // Creator mode (manual scan + mark panel, see creator section below).
   // creatorOpen also suspends filtering in tick() so the scene being
@@ -83,6 +96,15 @@
   var creatorStatusKind = ''; // '', 'error', 'warning', or 'ok' (validation clears only its own)
   var creatorLastReadoutMs = 0;
   var creatorWired = false;   // keyboard listener installed once
+  // Caption harvesting (creator mode): while the panel is open (filtering
+  // suspended, captions restored/readable) and harvestOn, poll the visible
+  // caption text + showing textTracks and accumulate content-time cues.
+  var harvestOn = false;
+  var harvestCues = [];       // closed cues {start, end, text} in content time
+  var harvestOpen = null;     // {text, startT} cue currently on screen, or null
+  var harvestLastSeenT = null; // contentT at which harvestOpen.text was last seen
+  var harvestLastPollMs = 0;  // ccNowMs() of the last harvestPoll (200ms throttle)
+  var harvestTrackKeys = {};  // dedupe set for textTrack cues: "startTenths|text" -> true
 
   function log() {
     try {
@@ -168,6 +190,10 @@
       baseIntervals = storedHit ? stored : bundled;
       hasFilterList = hasList;
       recomputeIntervals();
+      // Title-wide guard words over ALL base intervals (see
+      // computeCcGuardWords). Recomputed on every apply -- storage
+      // edits that add/remove tags flip the guard on the next tick.
+      try { ccGuardWords = computeCcGuardWords(baseIntervals); } catch (e) { ccGuardWords = null; }
       log('intervals loaded', {
         assetId: assetId,
         count: baseIntervals.length,
@@ -419,65 +445,85 @@
       parts.indexOf('hive-subtitle-renderer-cue-positioning-box') >= 0;
   }
 
-  // Shadow-piercing finder. Targeted seeding only: shadow roots of
-  // <disney-web-player-ui> hosts (BFS through nested shadow roots inside
-  // that player subtree, capped) plus a targeted Hive-class query of
-  // the document light DOM. There is deliberately no whole-document '*'
-  // scan: on players without Hive DOM captions (Peacock/Hulu, where the
-  // textTracks path above is primary) that scan found nothing every
-  // time, and maintainActionEffects now also backs negative searches
-  // off (see ccLastSearchFound) instead of repeating them at 2Hz.
+  // Shadow-piercing finder: targeted DFS, not BFS.
+  //
+  // The old BFS finder seeded from the <disney-web-player-ui> shadow
+  // root and drained a queue capped at maxRoots=50 / maxEls=30000
+  // elements counted over '*' enumerations. Live on Disney+
+  // (Hamilton), the huge player-ui shadow DOM exhausted those caps
+  // before the queue ever descended into the nested
+  // TIMED-TEXT-OVERRIDE-REGION shadow root that holds the
+  // .hive-subtitle-renderer-wrapper boxes: hostCount=1 but
+  // matchedCount=0, so captions stayed visible while both hiding and
+  // redaction silently no-oped.
+  //
+  // DFS reaches that nested region first: scanRoot(document, 0) runs
+  // a targeted Hive-class query per root, then enumerates '*' hosts
+  // in DOM order and recurses into each shadowRoot immediately, so
+  // the timed-text region is visited before any breadth blowup (the
+  // same walk the scanner harvester in scanner/caption_pull.py uses
+  // successfully in-page). Budget: 60000 '*' elements enumerated in
+  // total across the whole search, shadow nesting depth capped at 8;
+  // both only bound the host enumeration -- the targeted class query
+  // runs at every visited root regardless. Cost stays acceptable
+  // because callers throttle this finder to <=2Hz and negative
+  // searches back off to 5s (see ccLastSearchFound in
+  // maintainActionEffects); on caption-less players (Peacock/Hulu,
+  // where the textTracks path above is primary) the budget caps a
+  // fruitless search and the backoff keeps it rare. Roots whose
+  // targeted query matched are recorded in ccFinderRoots (reset
+  // every run) so redaction can observe/re-query the stable shadow
+  // root directly instead of re-running this DFS (see ccRedactRoots
+  // in the redaction section).
   function findDomCaptionEls() {
+    ccFinderRoots = [];
     var matched = [];
     var seen = [];
-    function scanQueue(queue, maxRoots, maxEls, expand) {
-      var scanned = 0;
-      for (var qi = 0; qi < queue.length && qi < maxRoots; qi++) {
-        var root = queue[qi];
-        if (!root || typeof root.querySelectorAll !== 'function') continue;
-        var all = null;
-        try { all = root.querySelectorAll('*'); } catch (e) { continue; }
-        if (!all) continue;
-        for (var j = 0; j < all.length && scanned < maxEls; j++, scanned++) {
-          var el = all[j];
-          if (!el) continue;
+    var visitedRoots = [];
+    var scanned = 0;
+    var MAX_SCANNED = 60000; // total '*' elements enumerated across the search
+    var MAX_DEPTH = 8; // shadow-root nesting depth cap (root at cap still gets its targeted query)
+    function scanRoot(root, depth) {
+      if (!root || typeof root.querySelectorAll !== 'function') return;
+      if (depth > MAX_DEPTH) return;
+      if (visitedRoots.indexOf(root) >= 0) return;
+      visitedRoots.push(root);
+      // (1) Targeted Hive-class query for this root only.
+      var rootMatched = false;
+      try {
+        var targeted = root.querySelectorAll(
+          '.hive-subtitle-renderer-wrapper,.hive-subtitle-renderer-cue-positioning-box');
+        for (var ti = 0; ti < targeted.length; ti++) {
+          var tel = targeted[ti];
           try {
-            if (expand && el.shadowRoot && queue.indexOf(el.shadowRoot) < 0) {
-              queue.push(el.shadowRoot);
+            if (tel && ccHasCaptionClass(tel)) {
+              rootMatched = true;
+              if (seen.indexOf(tel) < 0) {
+                seen.push(tel);
+                matched.push(tel);
+              }
             }
-          } catch (e) { /* ignore odd hosts */ }
-          if (ccHasCaptionClass(el) && seen.indexOf(el) < 0) {
-            seen.push(el);
-            matched.push(el);
-          }
+          } catch (e) { /* ignore this element */ }
         }
-        if (scanned >= maxEls) break;
+      } catch (e) { /* ignore this root's targeted query */ }
+      if (rootMatched && ccFinderRoots.indexOf(root) < 0) ccFinderRoots.push(root);
+      if (depth >= MAX_DEPTH || scanned >= MAX_SCANNED) return;
+      // (2) Enumerate shadow hosts in DOM order, descending into
+      // each shadowRoot immediately (DFS) until the budget runs out.
+      var all = null;
+      try { all = root.querySelectorAll('*'); } catch (e) { return; }
+      if (!all) return;
+      for (var j = 0; j < all.length && scanned < MAX_SCANNED; j++, scanned++) {
+        var el = all[j];
+        if (!el) continue;
+        var sr = null;
+        try { sr = el.shadowRoot; } catch (e) { sr = null; }
+        if (sr) {
+          try { scanRoot(sr, depth + 1); } catch (e) { /* ignore this subtree */ }
+        }
       }
     }
-    try {
-      var seedRoots = [];
-      try {
-        if (typeof document.querySelectorAll === 'function') {
-          var hosts = document.querySelectorAll('disney-web-player-ui');
-          for (var h = 0; h < hosts.length; h++) {
-            try { if (hosts[h] && hosts[h].shadowRoot) seedRoots.push(hosts[h].shadowRoot); } catch (e) { /* ignore */ }
-          }
-        }
-      } catch (e) { /* ignore */ }
-      if (seedRoots.length) scanQueue(seedRoots, 50, 30000, true);
-      // Light DOM: targeted class query only (no '*' materialization).
-      try {
-        var lightEls = document.querySelectorAll(
-          '.hive-subtitle-renderer-wrapper,.hive-subtitle-renderer-cue-positioning-box');
-        for (var li = 0; li < lightEls.length; li++) {
-          var lel = lightEls[li];
-          if (lel && ccHasCaptionClass(lel) && seen.indexOf(lel) < 0) {
-            seen.push(lel);
-            matched.push(lel);
-          }
-        }
-      } catch (e) { /* ignore */ }
-    } catch (e) { /* finder is best-effort */ }
+    try { scanRoot(document, 0); } catch (e) { /* finder is best-effort */ }
     return matched;
   }
 
@@ -513,6 +559,303 @@
       });
     } catch (e) { /* ignore */ }
     ccHiddenEls = [];
+  }
+
+  // ---- DOM caption redaction (language mute segments) ---------------------
+  // For a 'mute' segment whose profanity words are tagged on the segment
+  // (profanity:<word>), captions stay visible and only the profane words
+  // are blacked out with '\u2588' (core redactProfanity). CORE missing /
+  // no tagged words => null => legacy hide-whole-caption behavior.
+  //
+  // Cached-element fast path (ccRedactEls): the full DFS finder is
+  // throttled to 500ms in maintainActionEffects, but Hive can re-render
+  // a cue mid-line -- same wrapper box, brand-new text nodes -- and the
+  // tracked-node reassert alone misses new nodes, leaking the profane
+  // word unredacted for ~0.9s until the next throttled search (seen
+  // live on Hamilton: "How does a bastard, orphan"). So the
+  // finder-matched boxes are cached, and while at least one is still
+  // connected redactDomCaptions re-walks ONLY those boxes' text nodes
+  // (a handful, cheap enough to run every pass in maintain). If every
+  // cached box disconnected but the stable roots that yielded them
+  // are known (ccRedactRoots, snapshotted from the finder's
+  // ccFinderRoots), a targeted re-query of those roots alone usually
+  // finds the freshly swapped-in boxes. Only when both miss does the
+  // full finder run -- throttled to 500ms inside redactDomCaptions,
+  // stamped via ccLastRedactSearchMs on full runs only (a forced
+  // segment-entry call bypasses the throttle) -- refreshing cache
+  // and roots; a fruitless search leaves both empty and the throttle
+  // behaves as before. restoreRedactedCaptions (the teardown restore
+  // path) clears cache and roots.
+  //
+  // MutationObserver layer (ccRedactObserver): Hive recreates the
+  // positioning box per cue, and can swap the ENTIRE wrapper subtree
+  // on a re-render -- an observer on the old wrapper then sees only
+  // its removal, and recovery waited ~1.6s for the cold finder
+  // ("How does a bastard, orphan", live). So the observer is placed
+  // on the stable shadow ROOT that yielded the boxes (ccRedactRoots;
+  // the connected cached els are the fallback targets when no roots
+  // are known): Hive swaps wrappers INSIDE that root, so
+  // {childList, characterData, subtree} on the root sees newborn
+  // wrappers. Its callback is a microtask, delivered before paint,
+  // and re-runs redactDomCaptions, whose targeted re-query of the
+  // root finds and redacts the new cue immediately -- no DFS.
+  // Layers, fastest first: MutationObserver on the root
+  // (microtask) -> targeted root re-query -> per-frame cached-els
+  // walk in maintain -> throttled (500ms) cold DFS finder.
+  // ccRedacting guards reentry while our own node writes are in
+  // flight; restoreRedactedCaptions disconnects the observer. Where
+  // MutationObserver is unavailable the ensure step is a no-op and
+  // the lower layers behave exactly as before.
+  //
+  // Title-wide guard (ccGuardWords/ccGuardOn): redaction is decoupled
+  // from segment windows. Word-estimated mute windows can be shorter
+  // than a cue's display lifetime -- teardown used to restore plain
+  // text while the cue was still on screen, flashing profanity just
+  // after the blocked words -- and a newborn cue can paint before
+  // its segment window starts. Two arming modes (see
+  // computeCcGuardWords): SCOPED -- any profanity-tagged interval
+  // arms the guard title-wide with those tagged words; LEXICON
+  // FALLBACK -- no tags but an untagged 'mute' segment (presumed
+  // language: imported .skp/.mcf/CMN mutes and older bundled mutes
+  // predate profanity:<word> tags) arms redaction of ALL
+  // CORE.PROFANITY_WORDS words title-wide instead (audio still
+  // mutes only inside segment windows; tradeoff accepted and
+  // documented: a non-language untagged mute, e.g. a muted dialogue
+  // scene, also arms title-wide caption redaction of lexicon
+  // words). In both modes the guard is on for the whole playback
+  // (paused included: the frame is on screen; except creator mode,
+  // where harvest must read plain text): teardown keeps redaction
+  // across segment transitions, the observer stays connected, and
+  // every cue is redacted whenever it appears.
+  // Segment-scoped words remain only as the no-guard fallback --
+  // subsumed in practice, since a tagged segment implies non-empty
+  // guard words.
+  // Guard words for a title, in priority order:
+  //  1. SCOPED: union of profanityTagWords over the list, deduped in
+  //     encounter order, when any segment is tagged.
+  //  2. LEXICON FALLBACK: when nothing is tagged but the list contains
+  //     a mute segment (normalized action 'mute' -- stored intervals
+  //     carry explicit actions, or none = blank) and CORE exposes a
+  //     non-empty PROFANITY_WORDS lexicon, ALL lexicon keys. An
+  //     untagged mute segment is presumed language (the common case:
+  //     imported language mutes predate word tags), so redacting
+  //     lexicon words in captions title-wide is the safe
+  //     generalization; audio still mutes only inside segment
+  //     windows. Tradeoff (accepted): a non-language untagged mute
+  //     also arms title-wide caption redaction.
+  //  null otherwise (CORE missing, or no mute segments at all:
+  //  titles with only blank/blur/skip/fast are unchanged).
+  function computeCcGuardWords(list) {
+    try {
+      if (!CORE || !Array.isArray(list)) return null;
+      var out = [];
+      var hasMute = false;
+      for (var i = 0; i < list.length; i++) {
+        var seg = list[i];
+        var w = null;
+        try { w = segRedactWords(seg); } catch (e) { w = null; }
+        if (Array.isArray(w)) {
+          for (var j = 0; j < w.length; j++) {
+            if (w[j] && out.indexOf(w[j]) < 0) out.push(w[j]);
+          }
+        }
+        try { if (seg && normalizedPlaybackAction(seg.action) === 'mute') hasMute = true; } catch (e) { /* ignore */ }
+      }
+      if (out.length) return out;
+      var lexicon = CORE.PROFANITY_WORDS;
+      if (hasMute && lexicon && typeof lexicon === 'object' && !Array.isArray(lexicon)) {
+        var lex = Object.keys(lexicon);
+        if (lex.length) return lex;
+      }
+      return null;
+    } catch (e) { return null; }
+  }
+
+  function segRedactWords(matched) {
+    try {
+      if (!CORE || typeof CORE.profanityTagWords !== 'function' || !matched) return null;
+      var words = CORE.profanityTagWords(matched);
+      if (!Array.isArray(words) || !words.length) return null;
+      return words;
+    } catch (e) { return null; }
+  }
+
+  function ccRedactCacheConnected() {
+    for (var i = 0; i < ccRedactEls.length; i++) {
+      try { if (ccRedactEls[i] && ccRedactEls[i].isConnected) return true; } catch (e) { /* ignore */ }
+    }
+    return false;
+  }
+
+  // Keep ccRedactObserver observing exactly the stable redact roots
+  // (ccRedactRoots; connected cached els as fallback when no roots are
+  // known): unchanged set = no-op (this runs on every
+  // redactDomCaptions call, warm or cold), changed set = disconnect +
+  // re-observe. Observing the root -- not the ephemeral boxes -- is
+  // what catches Hive swapping the whole wrapper subtree inside it.
+  // Best-effort throughout: no MutationObserver (odd contexts) =>
+  // no-op, lower fallback layers unchanged.
+  function ccRedactObserverEnsure() {
+    try {
+      if (typeof MutationObserver === 'undefined') return;
+      var source = ccRedactRoots.length ? ccRedactRoots : ccRedactEls;
+      var targets = [];
+      for (var i = 0; i < source.length; i++) {
+        try {
+          var t = source[i];
+          if (t && t.isConnected && targets.indexOf(t) < 0) targets.push(t);
+        } catch (e) { /* ignore this node */ }
+      }
+      var same = targets.length === ccRedactObservedNodes.length;
+      if (same) {
+        for (var j = 0; j < targets.length; j++) {
+          if (ccRedactObservedNodes.indexOf(targets[j]) < 0) { same = false; break; }
+        }
+      }
+      if (same && ccRedactObserver) return;
+      if (ccRedactObserver) {
+        try { ccRedactObserver.disconnect(); } catch (e) { ccRedactObserver = null; }
+      }
+      ccRedactObservedNodes = targets;
+      if (!targets.length) return;
+      if (!ccRedactObserver) {
+        ccRedactObserver = new MutationObserver(function () {
+          try {
+            if (ccRedacting) return;
+            if (!currentRedactWords || !currentRedactWords.length) return;
+            redactDomCaptions(currentRedactWords, false);
+          } catch (e) { /* ignore */ }
+        });
+      }
+      var opts = { childList: true, characterData: true, subtree: true };
+      for (var k = 0; k < targets.length; k++) {
+        try { ccRedactObserver.observe(targets[k], opts); } catch (e) { /* ignore this node */ }
+      }
+    } catch (e) { /* observer is best-effort */ }
+  }
+
+  function ccRedactObserverDisconnect() {
+    try { if (ccRedactObserver) ccRedactObserver.disconnect(); } catch (e) { /* ignore */ }
+    ccRedactObserver = null;
+    ccRedactObservedNodes = [];
+  }
+
+  function redactDomCaptions(words, forceFinder) {
+    try {
+      if (!CORE || typeof CORE.redactProfanity !== 'function') return;
+      if (!Array.isArray(words) || !words.length) return;
+      var els = [];
+      if (ccRedactCacheConnected()) {
+        // Layer 1 (warm fast path): walk only the still-connected
+        // cached boxes (covers text nodes Hive swapped in mid-line
+        // under the same box). Does NOT stamp ccLastRedactSearchMs.
+        for (var ci3 = 0; ci3 < ccRedactEls.length; ci3++) {
+          try { if (ccRedactEls[ci3] && ccRedactEls[ci3].isConnected) els.push(ccRedactEls[ci3]); } catch (e) { /* ignore */ }
+        }
+      } else {
+        // Layer 2 (targeted root re-query): every cached box is gone
+        // (Hive swapped the wrapper subtree), but the stable roots
+        // that yielded them are known -- a cheap targeted query of
+        // those roots alone finds the swapped-in boxes. No full
+        // finder, no throttle timestamp change.
+        var rootEls = [];
+        for (var ri2 = 0; ri2 < ccRedactRoots.length; ri2++) {
+          var rroot = ccRedactRoots[ri2];
+          try {
+            if (!rroot || typeof rroot.querySelectorAll !== 'function') continue;
+            var rels = rroot.querySelectorAll(
+              '.hive-subtitle-renderer-wrapper,.hive-subtitle-renderer-cue-positioning-box');
+            for (var rj = 0; rj < rels.length; rj++) {
+              var rel = rels[rj];
+              try {
+                if (rel && ccHasCaptionClass(rel) && rootEls.indexOf(rel) < 0) rootEls.push(rel);
+              } catch (e) { /* ignore this el */ }
+            }
+          } catch (e) { /* ignore this root */ }
+        }
+        if (rootEls.length) {
+          els = rootEls;
+          ccRedactEls = rootEls;
+        } else if (forceFinder || ccNowMs() - ccLastRedactSearchMs >= 500) {
+          // Layer 3 (cold path): full finder run -- stamp the throttle
+          // clock, refresh cache and roots (an empty result leaves
+          // both empty).
+          ccLastRedactSearchMs = ccNowMs();
+          els = findDomCaptionEls();
+          ccRedactEls = els;
+          try { ccRedactRoots = ccFinderRoots.slice(); } catch (e) { ccRedactRoots = []; }
+        } else {
+          return; // throttled-out: cold finder not due yet, nothing to walk
+        }
+      }
+      // (Re)connect the observer -- after a cold refresh establishes
+      // roots, and on warm passes too, in case the target set changed
+      // since last time (cue churn).
+      try { ccRedactObserverEnsure(); } catch (e) { /* observer is best-effort */ }
+      var textNodes = [];
+      function collect(node, depth) {
+        if (!node || depth > 12) return;
+        try {
+          if (node.nodeType === 3) { textNodes.push(node); return; }
+          var kids = node.childNodes;
+          if (!kids) return;
+          for (var i = 0; i < kids.length; i++) collect(kids[i], depth + 1);
+        } catch (e) { /* ignore this subtree */ }
+      }
+      // Reentrancy guard around the collect/write walk: our own
+      // nodeValue writes queue observer callbacks, which must not
+      // re-enter mid-walk (they would find nodeValue===redacted and
+      // write nothing anyway -- belt and braces). Restored in finally.
+      ccRedacting = true;
+      try {
+        for (var e2 = 0; e2 < els.length; e2++) collect(els[e2], 0);
+        for (var n = 0; n < textNodes.length; n++) {
+          var tn = textNodes[n];
+          try {
+            if (!tn || typeof tn.nodeValue !== 'string') continue;
+            var tracked = null;
+            for (var t = 0; t < ccRedactedNodes.length; t++) {
+              if (ccRedactedNodes[t].node === tn) { tracked = ccRedactedNodes[t]; break; }
+            }
+            if (tracked) {
+              // Already redacted by us: skip unless the player rewrote the
+              // node value underneath us, then re-redact the new text.
+              if (tn.nodeValue === tracked.redacted) continue;
+              var cur = tn.nodeValue;
+              var r0 = CORE.redactProfanity(cur, words);
+              if (typeof r0 !== 'string') continue;
+              tracked.prior = cur;
+              tracked.redacted = r0;
+              tn.nodeValue = r0;
+            } else {
+              var r = CORE.redactProfanity(tn.nodeValue, words);
+              if (typeof r !== 'string' || r === tn.nodeValue) continue;
+              ccRedactedNodes.push({ node: tn, prior: tn.nodeValue, redacted: r });
+              tn.nodeValue = r;
+            }
+          } catch (e) { /* ignore this text node */ }
+        }
+      } finally {
+        ccRedacting = false;
+      }
+    } catch (e) { /* never throw into the page */ }
+  }
+
+  function restoreRedactedCaptions() {
+    try {
+      for (var i = 0; i < ccRedactedNodes.length; i++) {
+        try {
+          var rec = ccRedactedNodes[i];
+          if (rec && rec.node) rec.node.nodeValue = rec.prior;
+        } catch (e) { /* ignore */ }
+      }
+    } catch (e) { /* ignore */ }
+    ccRedactedNodes = [];
+    try { ccRedactObserverDisconnect(); } catch (e) { /* ignore */ }
+    ccRedactEls = [];
+    ccRedactRoots = [];
+    ccRedacting = false;
+    currentRedactWords = null;
   }
 
   // ---- overlay -----------------------------------------------------------
@@ -666,7 +1009,11 @@
       var iv = pool[i];
       if (!iv || typeof iv.start !== 'number' || typeof iv.end !== 'number' ||
           !isFinite(iv.start) || !isFinite(iv.end) || iv.end < iv.start) continue;
-      if (t >= iv.start - PAD && t <= iv.end + PAD) return iv;
+      var p = (CORE && typeof CORE.segmentPad === 'function')
+        ? CORE.segmentPad(iv, PAD)
+        : ((typeof iv.pad === 'number' && isFinite(iv.pad) && iv.pad >= 0) ? iv.pad : PAD);
+      if (typeof p !== 'number' || !isFinite(p) || p < 0) p = PAD;
+      if (t >= iv.start - p && t <= iv.end + p) return iv;
     }
     return null;
   }
@@ -675,7 +1022,13 @@
   // set, then clear action state. Must run while videoEl still points at
   // the element the effects were applied to (attachVideo/reset call it
   // before swapping/resetting videoEl).
-  function teardownActionEffects() {
+  //
+  // keepRedaction=true (tick segment transitions ONLY, while the
+  // title-wide caption guard stays on) preserves redacted caption
+  // text, the observer, and ccGuardOn across the transition. Every
+  // other caller leaves it undefined: redaction is restored and the
+  // guard ends OFF.
+  function teardownActionEffects(keepRedaction) {
     hideOverlay();
     resetOverlayToBlackout(); // gray creator indicator never survives a transition
     try { updateCreatorRowHighlight(null); } catch (e) { /* ignore */ }
@@ -699,15 +1052,87 @@
     }
     restoreTextTracks();
     restoreDomCaptions();
+    // Title-wide guard decoupling: keep redaction (and its observer)
+    // alive across segment transitions while the guard stays on --
+    // restoring plain text at segment exit is what flashed profanity
+    // after the window while the cue was still on screen.
+    if (!keepRedaction) {
+      try { restoreRedactedCaptions(); } catch (e) { /* ignore */ }
+      currentRedactWords = null;
+      ccGuardOn = false;
+    }
     currentAction = null;
     currentActionKey = null;
     skipAttemptKey = null;
+    currentSkipMatched = null;
+    skipAttemptMs = 0;
+  }
+
+  // One skip seek attempt toward just past the segment end. On
+  // chunked players (Disney+: video.duration is only the current
+  // ~44s chunk, so a direct currentTime assign clamps to the chunk
+  // end and the seek never lands) an out-of-chunk target goes
+  // through the Timeline slider click -- creatorSeekPresentation,
+  // the same path creator Jump uses -- and currentTime is assigned
+  // only when the target is in-chunk or the slider seek was not
+  // usable. Stamps skipAttemptMs; callers enforce the 1500ms retry
+  // cadence (apply = first attempt, maintain = retries while still
+  // in the segment; slider clicks some builds ignore get repeated
+  // chances). Returns true when a seek was dispatched.
+  function attemptSkipSeek(matched) {
+    try {
+      if (!videoEl || !matched || typeof matched.end !== 'number' || !isFinite(matched.end)) return false;
+      skipAttemptMs = ccNowMs();
+      try { skipAttemptKey = currentActionKey; } catch (e) { /* ignore */ }
+      var off = 0;
+      try { off = (mapper && typeof mapper.offset === 'function') ? mapper.offset() : 0; } catch (e) { off = 0; }
+      if (typeof off !== 'number' || !isFinite(off)) off = 0;
+      var chunkDur = (typeof videoEl.duration === 'number' && isFinite(videoEl.duration) && videoEl.duration > 0)
+        ? videoEl.duration : Infinity;
+      var segPad = (CORE && typeof CORE.segmentPad === 'function')
+        ? CORE.segmentPad(matched, PAD)
+        : ((typeof matched.pad === 'number' && isFinite(matched.pad) && matched.pad >= 0) ? matched.pad : PAD);
+      if (typeof segPad !== 'number' || !isFinite(segPad) || segPad < 0) segPad = PAD;
+      var targetPres = matched.end + segPad + 0.1; // presentation/content time (creatorSeekPresentation convention)
+      var targetPlayer = targetPres + off;
+      var presDur = (typeof creatorPresentationDuration === 'number' && isFinite(creatorPresentationDuration) && creatorPresentationDuration > 0)
+        ? creatorPresentationDuration : NaN;
+      var chunked = isFinite(presDur) && isFinite(chunkDur) && presDur > chunkDur + 1;
+      var outOfChunk = targetPlayer < 0 || targetPlayer > chunkDur;
+      if (chunked && outOfChunk && typeof creatorSeekPresentation === 'function') {
+        try {
+          if (creatorSeekPresentation(targetPres)) return true; // slider seek dispatched; do NOT also assign currentTime
+        } catch (e) { /* fall through to the currentTime fallback */ }
+      }
+      videoEl.currentTime = Math.min(chunkDur, Math.max(0, targetPlayer));
+      return true;
+    } catch (e) { return false; }
   }
 
   function applyActionEffects(action, matched, desiredKey) {
     if (!videoEl || !action) return;
+    var redactWords = null;
+    try { redactWords = (action === 'mute') ? segRedactWords(matched) : null; } catch (e) { redactWords = null; }
+    // Title-wide guard words are a superset of any one segment's tags
+    // (computed from all intervals), so while the guard is on they
+    // replace the segment-scoped words under 'mute'. For
+    // blank/blur/skip/fast the captions stay hidden exactly as
+    // before, but the guard stays armed underneath
+    // (currentRedactWords = guard words) so hidden cue text remains
+    // redacted and exiting the action never flashes plain.
+    var guardWords = (ccGuardOn && ccGuardWords && ccGuardWords.length) ? ccGuardWords : null;
+    var effectiveWords = guardWords || redactWords;
+    var useRedact = !!(action === 'mute' && effectiveWords && effectiveWords.length &&
+      CORE && typeof CORE.redactProfanity === 'function');
     try { hideTextTracks(); } catch (e) { /* ignore */ }
-    try { hideDomCaptions(); } catch (e) { /* ignore */ }
+    if (useRedact) {
+      // Captions stay visible; only the profane words are redacted.
+      currentRedactWords = effectiveWords;
+      try { redactDomCaptions(effectiveWords, true); } catch (e) { /* ignore */ }
+    } else {
+      currentRedactWords = guardWords;
+      try { hideDomCaptions(); } catch (e) { /* ignore */ }
+    }
     if (action === 'blank') {
       if (overlay) {
         overlay.style.background = '#000'; // explicit: never inherit creator-indicator gray
@@ -736,21 +1161,24 @@
         videoEl.playbackRate = FAST_PLAYBACK_RATE;
       } catch (e) { /* ignore */ }
     } else if (action === 'skip') {
-      // One seek per segment entry (transition-gated by tick), then the
-      // blank overlay covers us until the seek lands / we leave the
-      // segment -- maintainActionEffects keeps it shown every frame.
-      if (matched && typeof matched.end === 'number' && isFinite(matched.end)) {
-        skipAttemptKey = desiredKey;
-        try {
-          var off = 0;
-          try { off = (mapper && typeof mapper.offset === 'function') ? mapper.offset() : 0; } catch (e) { off = 0; }
-          if (typeof off !== 'number' || !isFinite(off)) off = 0;
-          var dur = (typeof videoEl.duration === 'number' && isFinite(videoEl.duration) && videoEl.duration > 0)
-            ? videoEl.duration : Infinity;
-          var targetPlayer = Math.min(dur, Math.max(0, matched.end + PAD + 0.05 + off));
-          videoEl.currentTime = targetPlayer;
-        } catch (e) { /* overlay fallback below still covers the segment */ }
-      }
+      // Muted + blacked-out while seeking (user requirement: at
+      // least mute and hide CC while it tries to skip forward).
+      // attemptSkipSeek does the chunked-aware seek (slider click
+      // for out-of-chunk targets on Disney+, currentTime fallback
+      // otherwise); maintainActionEffects retries every 1.5s while
+      // still in the segment. Fallback if no seek ever lands:
+      // muted + CC-hidden ride-out under the black overlay until
+      // segment exit (teardown unmutes and restores captions).
+      try {
+        // Same save-prior logic as 'mute': save once so maintain can
+        // reapply mute if the player unmutes itself mid-seek;
+        // teardown restores the saved value when the seek lands and
+        // the segment exits.
+        if (savedMuted === null) savedMuted = videoEl.muted;
+        videoEl.muted = true;
+      } catch (e) { /* ignore */ }
+      currentSkipMatched = matched || null;
+      try { attemptSkipSeek(matched); } catch (e) { /* overlay fallback below still covers the segment */ }
       if (overlay) {
         overlay.style.background = '#000'; // skip fallback is a true blackout, not indicator gray
         overlay.style.display = 'block';
@@ -763,43 +1191,106 @@
   // effects a player may have knocked out (overlay visibility, unmute,
   // rate reset, filter rewrite) without re-saving priors.
   function maintainActionEffects() {
-    if (!videoEl || !currentAction) return;
-    try { hideTextTracks(); } catch (e) { /* ignore */ }
-    // DOM captions: reassert display:none on every cached+connected
-    // node each pass (the player may rewrite inline display mid-segment),
-    // and re-search only when nothing is cached+connected (player
-    // recreated its cue DOM mid-segment). Searches throttle to 2Hz, and
-    // negative searches (nothing found, nothing cached) back off to
-    // 5s so caption-less players don't re-scan repeatedly. Cached+
-    // connected targets are never re-searched per frame.
-    try {
-      for (var ci = 0; ci < ccHiddenEls.length; ci++) {
-        try {
-          if (ccHiddenEls[ci].el && ccHiddenEls[ci].el.isConnected) {
-            ccHiddenEls[ci].el.style.display = 'none';
+    if (!videoEl) return;
+    // Guard-only passes (no current action, between segments) still
+    // run the redact branch below via ccGuardOn/currentRedactWords.
+    if (!currentAction && !ccGuardOn) return;
+    // Playing-action upkeep only: hideTextTracks must not run for a
+    // guard-only pass, or text tracks would stay hidden title-wide
+    // whenever the guard is on.
+    if (currentAction) { try { hideTextTracks(); } catch (e) { /* ignore */ } }
+    // Skip retry: slider seeks can be ignored by some builds or land
+    // late, and a chunk-clamped currentTime never lands at all --
+    // re-attempt every 1.5s while still inside the segment
+    // (currentAction/currentSkipMatched survive only until the tick
+    // transition teardowns, so retries are capped by segment
+    // lifetime; attemptSkipSeek stamps skipAttemptMs each attempt).
+    if (currentAction === 'skip' && currentSkipMatched && ccNowMs() - skipAttemptMs >= 1500) {
+      try { attemptSkipSeek(currentSkipMatched); } catch (e) { /* ignore */ }
+    }
+    // Skip forces the legacy hide branch below even when the
+    // title-wide guard is armed (which would otherwise keep captions
+    // visible-redacted): no CC on screen while a skip is attempted.
+    // Guard text redaction continues underneath via the observer, so
+    // on skip exit the restored captions show redacted, never plain.
+    var ccForceHide = (currentAction === 'skip');
+    if (!ccForceHide && currentRedactWords && currentRedactWords.length) {
+      // Redact mode: captions stay visible. Re-assert tracked text nodes
+      // (the player may rewrite nodeValue mid-segment) every pass, then
+      // re-walk the cached caption boxes every pass (redactDomCaptions
+      // warm path) so a cue Hive re-renders mid-line -- same box, new
+      // text nodes -- is redacted within a frame instead of leaking
+      // until the next throttled full search. Cheap paths (cached-els
+      // walk, targeted root re-query) run every pass below; the full
+      // finder runs only when both miss and is throttled to 500ms
+      // inside redactDomCaptions, which stamps ccLastRedactSearchMs
+      // on full runs only; a fruitless search leaves the cache empty
+      // so the throttle/backoff behaves as before.
+      try {
+        if (CORE && typeof CORE.redactProfanity === 'function') {
+          for (var ri = 0; ri < ccRedactedNodes.length; ri++) {
+            try {
+              var rec = ccRedactedNodes[ri];
+              if (rec && rec.node && typeof rec.node.nodeValue === 'string' &&
+                  rec.node.nodeValue !== rec.redacted) {
+                var curVal = rec.node.nodeValue;
+                var rr = CORE.redactProfanity(curVal, currentRedactWords);
+                if (typeof rr === 'string') {
+                  rec.prior = curVal;
+                  rec.redacted = rr;
+                  rec.node.nodeValue = rr;
+                }
+              }
+            } catch (e) { /* ignore */ }
           }
-        } catch (e) { /* ignore */ }
-      }
-      var ccNeedsSearch = ccHiddenEls.length === 0;
-      if (!ccNeedsSearch) {
-        var anyConnected = false;
-        for (var ci2 = 0; ci2 < ccHiddenEls.length; ci2++) {
-          if (ccHiddenEls[ci2].el && ccHiddenEls[ci2].el.isConnected) { anyConnected = true; break; }
         }
-        ccNeedsSearch = !anyConnected;
-      }
-      var ccMinSearchMs = (!ccHiddenEls.length && !ccLastSearchFound && ccLastSearchMs) ? 5000 : 500;
-      if (ccNeedsSearch && ccNowMs() - ccLastSearchMs >= ccMinSearchMs) hideDomCaptions();
-    } catch (e) { /* ignore */ }
+        // Cheap paths run every pass when warm or rooted (cached-els
+        // walk / targeted root re-query inside redactDomCaptions);
+        // the expensive full finder is throttled to 500ms inside.
+        var ccCacheWarm = false;
+        try { ccCacheWarm = ccRedactCacheConnected(); } catch (e) { ccCacheWarm = false; }
+        if (ccCacheWarm || ccRedactRoots.length || ccNowMs() - ccLastRedactSearchMs >= 500) redactDomCaptions(currentRedactWords, false);
+      } catch (e) { /* ignore */ }
+    } else if (currentAction) {
+      // DOM captions: reassert display:none on every cached+connected
+      // node each pass (the player may rewrite inline display mid-segment),
+      // and re-search only when nothing is cached+connected (player
+      // recreated its cue DOM mid-segment). Searches throttle to 2Hz, and
+      // negative searches (nothing found, nothing cached) back off to
+      // 5s so caption-less players don't re-scan repeatedly. Cached+
+      // connected targets are never re-searched per frame.
+      try {
+        for (var ci = 0; ci < ccHiddenEls.length; ci++) {
+          try {
+            if (ccHiddenEls[ci].el && ccHiddenEls[ci].el.isConnected) {
+              ccHiddenEls[ci].el.style.display = 'none';
+            }
+          } catch (e) { /* ignore */ }
+        }
+        var ccNeedsSearch = ccHiddenEls.length === 0;
+        if (!ccNeedsSearch) {
+          var anyConnected = false;
+          for (var ci2 = 0; ci2 < ccHiddenEls.length; ci2++) {
+            if (ccHiddenEls[ci2].el && ccHiddenEls[ci2].el.isConnected) { anyConnected = true; break; }
+          }
+          ccNeedsSearch = !anyConnected;
+        }
+        var ccMinSearchMs = (!ccHiddenEls.length && !ccLastSearchFound && ccLastSearchMs) ? 5000 : 500;
+        if (ccNeedsSearch && ccNowMs() - ccLastSearchMs >= ccMinSearchMs) hideDomCaptions();
+      } catch (e) { /* ignore */ }
+    }
     try {
-      if (currentAction === 'blank' || currentAction === 'skip') {
+      if (currentAction === 'blank') {
         if (overlay) overlay.style.display = 'block';
+      } else if (currentAction === 'mute' || currentAction === 'skip') {
+        // Reapply mute if the player unmutes itself mid-segment (or
+        // mid-seek, for skip: muted while it tries to skip forward).
+        if (savedMuted !== null && videoEl.muted !== true) videoEl.muted = true;
+        if (currentAction === 'skip' && overlay) overlay.style.display = 'block';
       } else if (currentAction === 'blur') {
         if (savedFilter !== null && String(videoEl.style.filter || '').indexOf('blur(24px)') < 0) {
           videoEl.style.filter = savedFilter ? savedFilter + ' blur(24px)' : 'blur(24px)';
         }
-      } else if (currentAction === 'mute') {
-        if (savedMuted !== null && videoEl.muted !== true) videoEl.muted = true;
       } else if (currentAction === 'fast') {
         if (videoEl.playbackRate !== FAST_PLAYBACK_RATE) videoEl.playbackRate = FAST_PLAYBACK_RATE;
       }
@@ -1148,10 +1639,26 @@
 
   function creatorStorageAvailable() {
     try {
-      return typeof chrome !== 'undefined' && !!chrome.storage && !!chrome.storage.local;
+      // chrome.runtime.id is undefined in a content script orphaned by
+      // an extension reload/update: the tab keeps running the old
+      // injected script, but every chrome.* storage call is dead until
+      // the tab itself reloads and gets the fresh script.
+      return typeof chrome !== 'undefined' && !!chrome.storage && !!chrome.storage.local &&
+        !!(chrome.runtime && chrome.runtime.id);
     } catch (e) {
       return false;
     }
+  }
+
+  function creatorStorageUnavailableMessage() {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
+        return 'Extension was reloaded — reload this tab, reopen the panel, then save in place.';
+      }
+    } catch (e) {
+      return 'Extension was reloaded — reload this tab, reopen the panel, then save in place.';
+    }
+    return 'Storage unavailable — export your filter instead.';
   }
 
   function creatorSetStatus(msg, kind) {
@@ -1316,14 +1823,280 @@
     } catch (e) { /* best-effort */ }
   }
 
+  // ---- caption harvesting (creator mode) ----------------------------------
+  // While the creator panel is open, filtering is suspended and captions
+  // are restored, so the visible caption DOM is readable. (The
+  // title-wide caption guard is forced OFF while creatorOpen -- tick
+  // restores plain text before harvestPoll runs -- so the text read
+  // here is never guard-redacted.) harvestPoll
+  // (called from tick) watches cue-text changes and stamps them with
+  // mapped content time. Very short caption screens may be missed: only
+  // cues seen at more than one instant (end > start) are kept, and
+  // polling at 200ms while playing normally sees each cue many frames.
+  function harvestNormalizeText(text) {
+    return String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim();
+  }
+
+  function currentDomCaptionText() {
+    try {
+      var els = findDomCaptionEls();
+      if (!els.length) return '';
+      var cueEls = [];
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        try {
+          if (el && typeof el.className === 'string' &&
+              el.className.indexOf('hive-subtitle-renderer-cue-positioning-box') >= 0) {
+            cueEls.push(el);
+          }
+        } catch (e) { /* ignore */ }
+      }
+      var pool = cueEls.length ? cueEls : els;
+      var seen = {};
+      var parts = [];
+      for (var k = 0; k < pool.length; k++) {
+        try {
+          var t = harvestNormalizeText(pool[k] ? pool[k].textContent : '');
+          if (t && !seen[t]) { seen[t] = true; parts.push(t); }
+        } catch (e) { /* ignore */ }
+      }
+      return parts.join('\n');
+    } catch (e) { return ''; }
+  }
+
+  function updateHarvestButton() {
+    try {
+      var btn = creatorEls.harvestBtn;
+      if (!btn) return;
+      btn.textContent = harvestOn
+        ? 'Stop harvest (' + harvestCues.length + ' cues)'
+        : 'Harvest captions';
+      btn.setAttribute('aria-pressed', harvestOn ? 'true' : 'false');
+    } catch (e) { /* ignore */ }
+  }
+
+  function harvestCloseOpenAt(endT) {
+    try {
+      if (!harvestOpen) return;
+      var open = harvestOpen;
+      var end = (typeof endT === 'number' && isFinite(endT)) ? endT
+        : ((typeof harvestLastSeenT === 'number' && isFinite(harvestLastSeenT))
+          ? harvestLastSeenT : open.startT);
+      if (open.text && typeof open.startT === 'number' && isFinite(open.startT) &&
+          typeof end === 'number' && isFinite(end) && end > open.startT) {
+        harvestCues.push({ start: open.startT, end: end, text: open.text });
+      }
+      harvestOpen = null;
+      harvestLastSeenT = null;
+      updateHarvestButton();
+    } catch (e) { /* ignore */ }
+  }
+
+  function harvestCloseOpen() {
+    try {
+      if (!harvestOpen) return;
+      harvestCloseOpenAt(harvestLastSeenT !== null ? harvestLastSeenT : harvestOpen.startT);
+    } catch (e) { /* ignore */ }
+  }
+
+  function harvestPollTextTracks() {
+    try {
+      if (!videoEl || !videoEl.textTracks) return;
+      var offset = 0;
+      try { offset = (mapper && typeof mapper.offset === 'function') ? mapper.offset() : 0; } catch (e) { offset = 0; }
+      if (typeof offset !== 'number' || !isFinite(offset)) offset = 0;
+      for (var i = 0; i < videoEl.textTracks.length; i++) {
+        try {
+          var track = videoEl.textTracks[i];
+          if (!track || track.mode !== 'showing') continue;
+          var cues = track.activeCues;
+          if (!cues || typeof cues.length !== 'number') continue;
+          for (var c = 0; c < cues.length; c++) {
+            try {
+              var cue = cues[c];
+              if (!cue) continue;
+              var mappedStart = cue.startTime - offset;
+              var mappedEnd = cue.endTime - offset;
+              var text = harvestNormalizeText(cue.text);
+              if (!text) continue;
+              if (!(typeof mappedStart === 'number' && isFinite(mappedStart) &&
+                    typeof mappedEnd === 'number' && isFinite(mappedEnd) &&
+                    mappedEnd > mappedStart && mappedStart >= 0)) continue;
+              var key = Math.round(mappedStart * 10) + '|' + text;
+              if (harvestTrackKeys[key]) continue;
+              harvestTrackKeys[key] = true;
+              harvestCues.push({ start: mappedStart, end: mappedEnd, text: text });
+              updateHarvestButton();
+            } catch (e) { /* ignore this cue */ }
+          }
+        } catch (e) { /* ignore this track */ }
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function harvestPoll(contentT, seekedNow) {
+    try {
+      if (!creatorOpen || !harvestOn) return;
+      if (typeof contentT !== 'number' || !isFinite(contentT)) return;
+      var nowMs = ccNowMs();
+      if (!seekedNow && nowMs - harvestLastPollMs < 200) return;
+      harvestLastPollMs = nowMs;
+      if (seekedNow && harvestOpen) {
+        // Close at the pre-seek position before processing the new text.
+        harvestCloseOpenAt(harvestLastSeenT);
+      }
+      var text = currentDomCaptionText();
+      if (text) {
+        if (harvestOpen && harvestOpen.text === text) {
+          harvestLastSeenT = contentT;
+        } else {
+          if (harvestOpen) {
+            harvestCloseOpenAt(harvestLastSeenT !== null ? harvestLastSeenT : contentT);
+          }
+          harvestOpen = { text: text, startT: contentT };
+          harvestLastSeenT = contentT;
+        }
+      } else if (harvestOpen) {
+        harvestCloseOpenAt(harvestLastSeenT !== null ? harvestLastSeenT : contentT);
+      }
+      harvestPollTextTracks();
+    } catch (e) { /* never throw into the page */ }
+  }
+
+  function harvestMergedCues() {
+    try {
+      if (CORE && typeof CORE.mergeCaptionCues === 'function') {
+        var merged = CORE.mergeCaptionCues(harvestCues.slice());
+        if (Array.isArray(merged)) return merged;
+      }
+    } catch (e) { /* fall through to the sorted copy */ }
+    return harvestCues.slice().sort(function (a, b) {
+      return (a.start - b.start) || (a.end - b.end);
+    });
+  }
+
+  function creatorToggleHarvest() {
+    try {
+      harvestOn = !harvestOn;
+      if (harvestOn) {
+        harvestLastPollMs = 0;
+        updateHarvestButton();
+        creatorSetStatus('Harvesting captions \u2014 captures caption cues with content-time while playing with CC enabled in the player. Play the title to capture, then stop harvest.', 'ok');
+      } else {
+        harvestCloseOpen();
+        updateHarvestButton();
+        creatorSetStatus('Harvest stopped \u2014 ' + harvestCues.length + ' cues captured. Harvesting captures caption cues with content-time while playing with CC enabled in the player. Very short caption screens may be missed.', 'ok');
+      }
+    } catch (e) {
+      try { creatorSetStatus('Could not toggle caption harvesting.', 'error'); } catch (ignored) { /* ignore */ }
+    }
+  }
+
+  function creatorDownloadCaptions() {
+    try {
+      if (!harvestCues.length) {
+        creatorSetStatus('No captions harvested yet \u2014 enable CC in the player, press Harvest captions, and play.', 'error');
+        return;
+      }
+      var cues = harvestMergedCues().filter(function (c) {
+        return c && typeof c.start === 'number' && isFinite(c.start) &&
+          typeof c.end === 'number' && isFinite(c.end) && c.end > c.start &&
+          String(c.text || '').trim() !== '';
+      });
+      if (!cues.length) {
+        creatorSetStatus('No captions harvested yet \u2014 enable CC in the player, press Harvest captions, and play.', 'error');
+        return;
+      }
+      function fmt(t) {
+        if (FF && typeof FF.formatClock === 'function') {
+          try { return FF.formatClock(t); } catch (e) { /* fall through */ }
+        }
+        return creatorFormatClock(t);
+      }
+      var lines = ['WEBVTT', ''];
+      cues.forEach(function (c) {
+        lines.push(fmt(c.start) + ' --> ' + fmt(c.end));
+        lines.push(String(c.text || '').replace(/\r/g, ''));
+        lines.push('');
+      });
+      var title = creatorEls.title ? String(creatorEls.title.value || '') : '';
+      var name = creatorSlugify(title || creatorDefaultTitle()) + '-captions.vtt';
+      var url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/vtt' }));
+      var a = creatorEl('a');
+      a.href = url;
+      a.download = name;
+      a.style.display = 'none';
+      if (creatorPanel) creatorPanel.appendChild(a);
+      else if (document.body) document.body.appendChild(a);
+      a.click();
+      try { a.remove(); } catch (e) { /* ignore */ }
+      setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 1000);
+      creatorSetStatus('Downloaded ' + name + ' (' + cues.length + ' cues).', 'ok');
+    } catch (e) {
+      creatorSetStatus('Caption download failed: ' + (e && e.message ? e.message : 'unknown error'), 'error');
+    }
+  }
+
+  function creatorMuteProfanityFromCaptions() {
+    try {
+      if (creatorLoadedForAsset !== assetId) {
+        creatorSetStatus('Still loading the current filter \u2014 try again in a moment.', 'error');
+        return;
+      }
+      if (!CORE || typeof CORE.cuesToLanguageSegments !== 'function') {
+        creatorSetStatus('Caption profanity muting is unavailable on this page (core helpers missing).', 'error');
+        return;
+      }
+      var merged = harvestMergedCues();
+      var segs = null;
+      try { segs = CORE.cuesToLanguageSegments(merged); } catch (e) { segs = null; }
+      if (!Array.isArray(segs) || !segs.length) {
+        creatorSetStatus('No profanity found in ' + merged.length + ' harvested cues. Harvest again while playing with CC enabled, or mute profanity manually.', 'warning');
+        return;
+      }
+      try { creatorCollectRows(); } catch (e) { /* keep the model as-is */ }
+      var added = 0;
+      segs.forEach(function (seg) {
+        creatorSegments.push(creatorCloneSegment(seg, false));
+        added++;
+      });
+      creatorRenderSegments();
+      if (creatorValidate({}).valid) {
+        creatorSetStatus('Added ' + added + ' mute segment(s) from captions (words tagged profanity:<word>). Edit times if needed, then Save.', 'ok');
+      }
+    } catch (e) {
+      creatorSetStatus('Could not add mute segments from captions.', 'error');
+    }
+  }
+
   function creatorCloneSegment(s, forceManualSource) {
     s = s || {};
     var cats = creatorCmnCategories();
     var acts = creatorActions();
     var tags = creatorStringTags(s.tags); // fresh copy; non-string entries dropped
+    // Bundled/storage intervals carry no category/level/note — only
+    // tags. A profanity:<word> tag therefore has to reconstruct the
+    // language metadata here, or the generic fallback below turns
+    // every seeded mute segment into category 'sex' level 2 on export.
+    var profWords = [];
+    try {
+      if (CORE && typeof CORE.profanityTagWords === 'function') {
+        profWords = CORE.profanityTagWords({ tags: tags }) || [];
+      }
+    } catch (e) { profWords = []; }
+    if (!profWords.length) {
+      for (var tw = 0; tw < tags.length; tw++) {
+        var tm = tags[tw].match(/^profanity:(.+)$/i);
+        if (!tm) continue;
+        var twWord = String(tm[1]).toLowerCase().replace(/'$/, '');
+        if (twWord && profWords.indexOf(twWord) < 0) profWords.push(twWord);
+      }
+    }
     var cat;
     if (cats.indexOf(s.category) >= 0) {
       cat = s.category;
+    } else if (profWords.length && cats.indexOf('language') >= 0) {
+      cat = 'language';
     } else {
       // Derive the CMN bucket from the first scanner tag (then from a
       // tag-word sitting in `category` itself), else the defaults.
@@ -1333,18 +2106,31 @@
         ? derived : (forceManualSource ? 'sex' : 'other');
     }
     var lvl = parseInt(s.level, 10);
-    if (!isFinite(lvl)) lvl = 2;
+    if (!isFinite(lvl)) {
+      lvl = 2;
+      if (profWords.length && CORE && CORE.PROFANITY_WORDS) {
+        for (var pw = 0; pw < profWords.length; pw++) {
+          var pwLevel = CORE.PROFANITY_WORDS[profWords[pw]];
+          if (typeof pwLevel === 'number' && pwLevel > lvl) lvl = pwLevel;
+        }
+      }
+    }
     lvl = Math.min(3, Math.max(1, lvl));
-    return {
+    var cloned = {
       start: +s.start,
       end: +s.end,
       category: cat,
       tags: tags,
       level: lvl,
       action: acts.indexOf(s.action) >= 0 ? s.action : 'blank',
-      note: String(s.note || ''),
-      source: String(s.source || (forceManualSource ? 'syft-manual' : 'syft'))
+      note: String(s.note || (profWords.length ? profWords.join(', ') : '')),
+      source: String(s.source || (profWords.length ? 'caption-harvest'
+        : (forceManualSource ? 'syft-manual' : 'syft')))
     };
+    if (typeof s.pad === 'number' && isFinite(s.pad) && s.pad >= 0 && s.pad <= 5) {
+      cloned.pad = Math.round(s.pad * 1000) / 1000;
+    }
+    return cloned;
   }
 
   function creatorFindImportedIndex(list, id) {
@@ -1408,6 +2194,7 @@
         startText: seg.startText, endText: seg.endText,
         category: seg.category, tags: creatorStringTags(seg.tags),
         level: seg.level, action: seg.action,
+        pad: seg.pad,
         note: seg.note, source: seg.source || 'syft-manual',
         _row: row, _startEl: startEl, _endEl: endEl
       });
@@ -1546,6 +2333,9 @@
       };
       var tags = creatorStringTags(r.tags);
       if (tags.length) clean.tags = tags; // omitted when empty, so legacy buckets stay bare
+      if (typeof r.pad === 'number' && isFinite(r.pad) && r.pad >= 0 && r.pad <= 5) {
+        clean.pad = Math.round(r.pad * 1000) / 1000;
+      }
       return clean;
     }));
   }
@@ -1896,7 +2686,7 @@
       return;
     }
     if (!creatorStorageAvailable()) {
-      creatorSetStatus('Storage unavailable — export your filter instead.', 'error');
+      creatorSetStatus(creatorStorageUnavailableMessage(), 'error');
       return;
     }
     creatorSaving = true;
@@ -1910,7 +2700,7 @@
           if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) {
             creatorSaving = false;
             creatorValidate({ updateStatus: false });
-            creatorSetStatus('Storage unavailable — export your filter instead.', 'error');
+            creatorSetStatus(creatorStorageUnavailableMessage(), 'error');
             return;
           }
           result = result || {};
@@ -1936,6 +2726,9 @@
             var item = { start: s.start, end: s.end };
             if (Array.isArray(s.tags) && s.tags.length) item.tags = s.tags.slice();
             if (isValidPlaybackAction(s.action)) item.action = s.action;
+            if (typeof s.pad === 'number' && isFinite(s.pad) && s.pad >= 0 && s.pad <= 5) {
+              item.pad = Math.round(s.pad * 1000) / 1000;
+            }
             return item;
           });
           var newList = existingList.slice();
@@ -2130,6 +2923,28 @@
     });
     scanSection.appendChild(stepRow);
 
+    var harvestBtn = creatorEl('button', 'bloodclone-creator-btn bloodclone-creator-wide', 'Harvest captions');
+    harvestBtn.type = 'button';
+    harvestBtn.style.marginTop = '8px';
+    harvestBtn.setAttribute('aria-pressed', 'false');
+    harvestBtn.setAttribute('aria-label', 'Harvest captions while playing with CC enabled');
+    harvestBtn.addEventListener('click', function () { creatorToggleHarvest(); });
+    scanSection.appendChild(harvestBtn);
+
+    var harvestDownloadBtn = creatorEl('button', 'bloodclone-creator-btn bloodclone-creator-wide', 'Download captions (.vtt)');
+    harvestDownloadBtn.type = 'button';
+    harvestDownloadBtn.style.marginTop = '8px';
+    harvestDownloadBtn.setAttribute('aria-label', 'Download harvested captions as WebVTT');
+    harvestDownloadBtn.addEventListener('click', function () { creatorDownloadCaptions(); });
+    scanSection.appendChild(harvestDownloadBtn);
+
+    var harvestMuteBtn = creatorEl('button', 'bloodclone-creator-btn bloodclone-creator-wide', 'Mute profanity from captions');
+    harvestMuteBtn.type = 'button';
+    harvestMuteBtn.style.marginTop = '8px';
+    harvestMuteBtn.setAttribute('aria-label', 'Add mute segments for profanity found in harvested captions');
+    harvestMuteBtn.addEventListener('click', function () { creatorMuteProfanityFromCaptions(); });
+    scanSection.appendChild(harvestMuteBtn);
+
     var hints = creatorEl('p', 'bloodclone-creator-hint');
     hints.appendChild(document.createTextNode('Keys while scanning: '));
     var codeTexts = [['[', ' mark start  '], [']', ' mark end  '], [',', ' step back 1s  '], ['.', ' step forward 1s']];
@@ -2195,6 +3010,8 @@
     creatorEls = {
       asset: assetLine, title: titleInput, now: nowEl, pending: pendingEl,
       playBtn: playBtn, markStartBtn: markStartBtn, markEndBtn: markEndBtn,
+      harvestBtn: harvestBtn, harvestDownloadBtn: harvestDownloadBtn,
+      harvestMuteBtn: harvestMuteBtn,
       list: list, count: countEl, undoBtn: undoBtn,
       status: statusEl, saveBtn: saveBtn, closeBtn: closeBtn
     };
@@ -2215,6 +3032,7 @@
       updateCreatorReadout(lastContentT);
       creatorUpdatePlayButton();
       creatorUpdatePendingReadout();
+      updateHarvestButton();
       if (creatorLoadedForAsset !== assetId) {
         creatorLoadEditor();
       } else {
@@ -2233,6 +3051,7 @@
         creatorPanel.contains(document.activeElement));
     } catch (e) { /* ignore */ }
     creatorOpen = false;
+    try { harvestCloseOpen(); } catch (e) { /* ignore */ }
     pendingStart = null;
     creatorUpdatePendingReadout();
     try {
@@ -2253,6 +3072,14 @@
 
   function resetCreatorForNavigation() {
     creatorLoadSeq++; // any in-flight editor load now lands stale and is dropped
+    try { harvestCloseOpen(); } catch (e) { /* ignore */ }
+    harvestOn = false;
+    harvestCues = [];
+    harvestOpen = null;
+    harvestLastSeenT = null;
+    harvestLastPollMs = 0;
+    harvestTrackKeys = {};
+    try { updateHarvestButton(); } catch (e) { /* ignore */ }
     creatorSegments = [];
     creatorBaseFilter = null;
     pendingStart = null;
@@ -2351,6 +3178,29 @@
         if (better && better !== videoEl) attachVideo(better);
       }
 
+      // Title-wide caption guard transitions (see ccGuardWords):
+      // ON force-redacts title-wide once; OFF (creator open -- harvest
+      // must read plain text -- or intervals lost their tags)
+      // restores plain text and disconnects the observer. Runs here,
+      // before harvestPoll below (creator mode always reads plain)
+      // and before the action transition handling (applyActionEffects
+      // sees ccGuardOn; teardown keeps redaction while guard on).
+      // Paused still counts as ON: the frame is on screen. No-video /
+      // ended already returned above via teardown (guard ends OFF).
+      var guardShouldBeOn = !!(ccGuardWords && ccGuardWords.length && !creatorOpen && videoEl && !videoEl.ended);
+      if (guardShouldBeOn && !ccGuardOn) {
+        ccGuardOn = true;
+        currentRedactWords = ccGuardWords;
+        try { redactDomCaptions(ccGuardWords, true); } catch (e) { /* ignore */ }
+        log('caption guard on', { words: ccGuardWords.length });
+      } else if (!guardShouldBeOn && ccGuardOn) {
+        ccGuardOn = false;
+        try { restoreRedactedCaptions(); } catch (e) { /* ignore */ }
+        log('caption guard off');
+      } else if (guardShouldBeOn && ccGuardWords !== currentRedactWords) {
+        currentRedactWords = ccGuardWords; // intervals reloaded: adopt the fresh word set
+      }
+
       ensureOverlay();
       positionOverlay();
 
@@ -2367,6 +3217,7 @@
       var contentT = mapped ? mapped.contentT : videoEl.currentTime;
       lastContentT = contentT;
       updateCreatorReadout(contentT); // throttled inside; no-ops while closed
+      harvestPoll(contentT, seekedNow); // throttled inside; no-ops unless creator open + harvesting
       if (mapped && mapped.resynced) {
         log('mapper resync (unexplained discontinuity)', { offset: mapped.offset, contentT: contentT });
       }
@@ -2397,8 +3248,10 @@
         // Transition (enter/leave/switch segment or action): restore the
         // previous effects first, then apply the new action. Null desired
         // (outside any segment, creator open, unknown+unfiltered) is a
-        // pure teardown.
-        teardownActionEffects();
+        // pure teardown. keepRedaction=guardShouldBeOn: while the
+        // title-wide guard stays on, redacted caption text + observer
+        // survive the transition (no plain-text flash at segment exit).
+        teardownActionEffects(guardShouldBeOn);
         if (desired) {
           currentAction = desired;
           currentActionKey = desiredKey;
@@ -2407,8 +3260,8 @@
         } else {
           log('inactive', { t: contentT });
         }
-      } else if (desired) {
-        maintainActionEffects();
+      } else if (desired || ccGuardOn) {
+        maintainActionEffects(); // action upkeep, or guard-only upkeep between segments
       }
       if (creatorOpen) {
         // Indicator runs AFTER the transition/teardown handling above.
@@ -2527,6 +3380,7 @@
     remainEl = null;
     lastRemainText = null;
     if (mapper) mapper.reset(); // ad offset is per-asset/playback session
+    ccGuardWords = null; // recomputed by loadIntervals for the new asset (teardown above already ended the guard)
     testInterval = null; // old test window is meaningless for a new asset;
     // testCreated stays true: the test interval is created once per page load
     recomputeIntervals();

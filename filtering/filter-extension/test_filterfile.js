@@ -273,6 +273,66 @@ test('intervalsByAsset includes action only when valid, legacy shape otherwise',
   }
 });
 
+test('normalizeFilter preserves valid pad (rounded to ms) and intervalsByAsset carries it', () => {
+  const flt = FF.normalizeFilter({
+    title: 'Example',
+    identifiers: { disneyplus: '11111111-2222-3333-4444-555555555555' },
+    segments: [
+      { start: 1, end: 2, category: 'language', level: 3, action: 'mute', pad: 0.35 },
+      { start: 3, end: 4, category: 'sex', level: 2, action: 'blank', pad: 1.23456 },
+      { start: 5, end: 6, category: 'sex', level: 2, action: 'blank' },
+    ],
+  });
+  assert.strictEqual(flt.segments[0].pad, 0.35);
+  assert.strictEqual(flt.segments[1].pad, 1.235);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(flt.segments[2], 'pad'), false);
+  const byAsset = FF.intervalsByAsset(flt);
+  assert.deepStrictEqual(byAsset['11111111-2222-3333-4444-555555555555'], [
+    { start: 1, end: 2, action: 'mute', pad: 0.35 },
+    { start: 3, end: 4, action: 'blank', pad: 1.235 },
+    { start: 5, end: 6, action: 'blank' },
+  ]);
+});
+
+test('pad 0 is preserved through normalize + intervalsByAsset', () => {
+  const flt = FF.normalizeFilter({
+    title: 'Example',
+    identifiers: { disneyplus: '11111111-2222-3333-4444-555555555555' },
+    segments: [{ start: 1, end: 2, category: 'language', level: 3, action: 'mute', pad: 0 }],
+  });
+  assert.strictEqual(flt.segments[0].pad, 0);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(flt.segments[0], 'pad'), true);
+  const byAsset = FF.intervalsByAsset(flt);
+  assert.deepStrictEqual(byAsset['11111111-2222-3333-4444-555555555555'], [
+    { start: 1, end: 2, action: 'mute', pad: 0 },
+  ]);
+});
+
+test('invalid pad (-1, 6, string, NaN) is dropped by normalize + intervalsByAsset', () => {
+  for (const bad of [-1, 6, '1', NaN]) {
+    const flt = FF.normalizeFilter({
+      title: 'Example',
+      identifiers: { disneyplus: '11111111-2222-3333-4444-555555555555' },
+      segments: [{ start: 1, end: 2, category: 'language', level: 3, action: 'mute', pad: bad }],
+    });
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(flt.segments[0], 'pad'), false,
+      `pad ${String(bad)} must be dropped by normalizeFilter`);
+    const byAsset = FF.intervalsByAsset(flt);
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(byAsset['11111111-2222-3333-4444-555555555555'][0], 'pad'), false,
+      `pad ${String(bad)} must be dropped by intervalsByAsset`);
+    // Also dropped when passed raw (unnormalized) to intervalsByAsset.
+    const raw = FF.intervalsByAsset({
+      identifiers: { disneyplus: '11111111-2222-3333-4444-555555555555' },
+      segments: [{ start: 1, end: 2, action: 'mute', pad: bad }],
+    });
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(raw['11111111-2222-3333-4444-555555555555'][0], 'pad'), false,
+      `raw pad ${String(bad)} must be dropped by intervalsByAsset`);
+  }
+});
+
 test('intervalsByAsset includes tags only when non-empty (copied)', () => {
   const srcTags = ['nudity'];
   const byAsset = FF.intervalsByAsset({

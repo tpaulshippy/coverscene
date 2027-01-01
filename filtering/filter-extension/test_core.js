@@ -412,3 +412,357 @@ test('findOverlaps: none, one pair, touching is not overlap, sorted indices', ()
     core.findOverlaps([{ start: 0, end: 10 }, { start: 5, end: 5 }, { start: 5, end: 15 }]),
     [[0, 1]]);
 });
+
+// ---- profanity / language filtering ---------------------------------------
+
+test('PROFANITY_WORDS: required words present at required levels', () => {
+  const level3 = ['fuck', 'fucks', 'fucked', 'fucking', 'fuckin', 'fucker',
+    'fuckers', 'motherfucker', 'motherfuckers', 'motherfuckin', 'shit',
+    'shits', 'shittin', 'shitty', 'bullshit'];
+  const level2 = ['bitch', 'bitches', 'asshole', 'assholes', 'bastard',
+    'bastards', 'cocksucker', 'cocksuckers', 'goddamn', 'goddammit', 'piss',
+    'pissed', 'whore', 'whoreson'];
+  const level1 = ['damn', 'dammit', 'hell', 'ass', 'crap', 'jesus', 'christ'];
+  for (const w of level3) assert.equal(core.PROFANITY_WORDS[w], 3, w);
+  for (const w of level2) assert.equal(core.PROFANITY_WORDS[w], 2, w);
+  for (const w of level1) assert.equal(core.PROFANITY_WORDS[w], 1, w);
+  // Sanity: every key is lowercase and every level is 1, 2 or 3.
+  for (const [w, level] of Object.entries(core.PROFANITY_WORDS)) {
+    assert.equal(w, w.toLowerCase(), w);
+    assert.ok([1, 2, 3].includes(level), `${w}=${level}`);
+  }
+});
+
+test('profanityWordsInText: whole-token, case, punctuation, order', () => {
+  assert.deepEqual(core.profanityWordsInText('Hello, FUCK! goddamn?'), [
+    { word: 'fuck', index: 7, token: 'FUCK' },
+    { word: 'goddamn', index: 13, token: 'goddamn' },
+  ]);
+  assert.deepEqual(core.profanityWordsInText('damn, hell.'), [
+    { word: 'damn', index: 0, token: 'damn' },
+    { word: 'hell', index: 6, token: 'hell' },
+  ]);
+  assert.deepEqual(core.profanityWordsInText(''), []);
+  assert.deepEqual(core.profanityWordsInText('a clean line'), []);
+});
+
+test('profanityWordsInText: false-positive guards (pass/class/hello)', () => {
+  assert.deepEqual(core.profanityWordsInText('pass the class, hello'), []);
+  assert.deepEqual(core.profanityWordsInText('assassin passes the hellish class'), []);
+  // ...while a real standalone "ass" token still matches.
+  assert.deepEqual(core.profanityWordsInText('you ass'), [
+    { word: 'ass', index: 4, token: 'ass' },
+  ]);
+});
+
+test('profanityWordsInText: hyphen splits, trailing apostrophe tokenizes', () => {
+  assert.deepEqual(core.profanityWordsInText('mother-fucker'), [
+    { word: 'fucker', index: 7, token: 'fucker' },
+  ]);
+  assert.deepEqual(core.profanityWordsInText("fuckin' off"), [
+    { word: 'fuckin', index: 0, token: "fuckin'" },
+  ]);
+  assert.deepEqual(core.profanityWordsInText("don't be a bitch"), [
+    { word: 'bitch', index: 11, token: 'bitch' },
+  ]);
+});
+
+test('profanityWordsInText: words-scoped matching (array/Set, normalized)', () => {
+  assert.deepEqual(core.profanityWordsInText('hello fuck world', ['hello']), [
+    { word: 'hello', index: 0, token: 'hello' },
+  ]);
+  assert.deepEqual(core.profanityWordsInText('hello fuck world', new Set(['WORLD'])), [
+    { word: 'world', index: 11, token: 'world' },
+  ]);
+  // Provided words are normalized the same way (trailing apostrophe stripped).
+  assert.deepEqual(core.profanityWordsInText("fuckin' now", ["fuckin'"]), [
+    { word: 'fuckin', index: 0, token: "fuckin'" },
+  ]);
+  // An explicitly empty word list overrides the default lexicon.
+  assert.deepEqual(core.profanityWordsInText('fuck shit', []), []);
+  assert.deepEqual(core.profanityWordsInText('fuck shit', new Set()), []);
+  // Non-string words in the list are ignored.
+  assert.deepEqual(core.profanityWordsInText('fuck', [null, 42, 'fuck']), [
+    { word: 'fuck', index: 0, token: 'fuck' },
+  ]);
+});
+
+test('profanityWordsInText: non-string text -> []', () => {
+  for (const v of [undefined, null, 42, {}, [], true]) {
+    assert.deepEqual(core.profanityWordsInText(v), []);
+  }
+});
+
+test('redactProfanity: letters -> blocks, punctuation/apostrophes kept, same length', () => {
+  const cases = [
+    ["Fuckin' off", '██████\' off'],
+    ['damn,', '████,'],
+    ['damn, shit!', '████, ████!'],
+    ['mother-fucker', 'mother-██████'], // hyphen splits: only "fucker" matches
+    ['goddamn it, FUCK.', '███████ it, ████.'],
+  ];
+  for (const [input, expected] of cases) {
+    const out = core.redactProfanity(input);
+    assert.equal(out, expected, input);
+    assert.equal(out.length, input.length, input);
+  }
+});
+
+test('redactProfanity: no match unchanged, words-scoped, non-string as-is', () => {
+  const clean = 'pass the class, hello';
+  assert.equal(core.redactProfanity(clean), clean);
+  assert.equal(core.redactProfanity(''), '');
+  assert.equal(core.redactProfanity('hello fuck', ['hello']), '█████ fuck');
+  assert.equal(core.redactProfanity('hello fuck', []), 'hello fuck');
+  assert.equal(core.redactProfanity(null), null);
+  assert.equal(core.redactProfanity(undefined), undefined);
+  assert.equal(core.redactProfanity(42), 42);
+});
+
+test('segmentPad: seg.pad wins (incl. 0), else valid default, else 0', () => {
+  assert.equal(core.segmentPad({ pad: 0 }, 1), 0);       // 0 is valid, not default
+  assert.equal(core.segmentPad({ pad: 2 }, 1), 2);
+  assert.equal(core.segmentPad({ pad: 0.35 }, 1), 0.35);
+  assert.equal(core.segmentPad({}, 1), 1);
+  assert.equal(core.segmentPad({ pad: -1 }, 1), 1);      // negative seg pad ignored
+  assert.equal(core.segmentPad({ pad: NaN }, 1), 1);
+  assert.equal(core.segmentPad({ pad: Infinity }, 2), 2);
+  assert.equal(core.segmentPad({ pad: '2' }, 3), 3);
+  assert.equal(core.segmentPad(null, 0.5), 0.5);
+  assert.equal(core.segmentPad(undefined, 0.5), 0.5);
+  assert.equal(core.segmentPad({}, -1), 0);              // invalid default -> 0
+  assert.equal(core.segmentPad({}, NaN), 0);
+  assert.equal(core.segmentPad({}, undefined), 0);
+  assert.equal(core.segmentPad({ pad: -1 }, -5), 0);
+  assert.equal(core.segmentPad(null, null), 0);
+});
+
+test('activeSegmentAt: per-segment pad overrides shared pad', () => {
+  // pad:0 segment does not match 0.5s outside its range, even with a
+  // generous shared pad; the pad-less segment uses the shared pad.
+  const tight = { start: 100, end: 110, action: 'mute', pad: 0 };
+  const loose = { start: 200, end: 210, action: 'mute' };
+  assert.equal(core.activeSegmentAt(99.5, [tight], 1), null);
+  assert.equal(core.activeSegmentAt(110.5, [tight], 1), null);
+  assert.equal(core.activeSegmentAt(100, [tight], 1), tight);
+  assert.equal(core.activeSegmentAt(110, [tight], 1), tight);
+  assert.equal(core.activeSegmentAt(199.5, [loose], 1), loose);
+  assert.equal(core.activeSegmentAt(210.5, [loose], 1), loose);
+  // A larger per-segment pad widens beyond a zero shared pad.
+  const wide = { start: 100, end: 110, action: 'blur', pad: 2 };
+  assert.equal(core.activeSegmentAt(98, [wide], 0), wide);
+  assert.equal(core.activeSegmentAt(112, [wide], 0), wide);
+  assert.equal(core.activeSegmentAt(97.9, [wide], 0), null);
+});
+
+test('activeSegmentAt: earlier default-pad vs later pad:0 segment (deterministic)', () => {
+  const early = { start: 100, end: 110, action: 'mute' };            // shared pad 1
+  const late = { start: 105, end: 115, action: 'skip', pad: 0 };     // exact window
+  // 0.5s before early.start: only early matches (via shared pad); late's
+  // higher precedence cannot fire outside its pad:0 window.
+  assert.equal(core.activeSegmentAt(99.5, [early, late], 1), early);
+  assert.equal(core.activeSegmentAt(99.5, [late, early], 1), early);
+  // Inside both: late wins on precedence (skip > mute).
+  assert.equal(core.activeSegmentAt(107, [early, late], 1), late);
+  // 0.5s after early.end but inside late: both match, late still wins.
+  assert.equal(core.activeSegmentAt(110.5, [early, late], 1), late);
+  // 0.5s after late.end: late (pad 0) no longer matches, early expired too.
+  assert.equal(core.activeSegmentAt(115.5, [early, late], 1), null);
+});
+
+test('mergeCaptionCues: non-array -> [], junk dropped, text normalized, sorted, rounded', () => {
+  assert.deepEqual(core.mergeCaptionCues(undefined), []);
+  assert.deepEqual(core.mergeCaptionCues(null), []);
+  assert.deepEqual(core.mergeCaptionCues('nope'), []);
+  assert.deepEqual(core.mergeCaptionCues([]), []);
+  const out = core.mergeCaptionCues([
+    { start: 10.0004, end: 11.23456, text: '  hello\n\t world  ' },
+    { start: 1, end: 2, text: 'first' },
+    null, undefined, 'junk', 42,
+    { start: NaN, end: 2, text: 'nan start' },
+    { start: -1, end: 2, text: 'negative' },
+    { start: 5, end: 5, text: 'zero length' },
+    { start: 6, end: 5, text: 'reversed' },
+    { start: 7, end: 8, text: '   ' },
+    { start: 7, end: 8, text: 42 },
+    { start: '7', end: 8, text: 'string start' },
+    { start: 7, end: Infinity, text: 'infinite end' },
+    { start: 20, end: 21 }, // no text
+  ]);
+  assert.deepEqual(out, [
+    { start: 1, end: 2, text: 'first' },
+    { start: 10, end: 11.235, text: 'hello world' },
+  ]);
+});
+
+test('mergeCaptionCues: identical text overlapping/adjacent (<=0.05s) merges to union', () => {
+  // Overlapping, after whitespace normalization.
+  assert.deepEqual(core.mergeCaptionCues([
+    { start: 1.5, end: 3, text: 'hello   world' },
+    { start: 0, end: 2, text: 'hello world' },
+  ]), [{ start: 0, end: 3, text: 'hello world' }]);
+  // Adjacent with exactly 0.05s gap merges.
+  assert.deepEqual(core.mergeCaptionCues([
+    { start: 0, end: 1, text: 'x' },
+    { start: 1.05, end: 2, text: 'x' },
+  ]), [{ start: 0, end: 2, text: 'x' }]);
+  // 0.06s gap does not merge.
+  assert.deepEqual(core.mergeCaptionCues([
+    { start: 0, end: 1, text: 'x' },
+    { start: 1.06, end: 2, text: 'x' },
+  ]), [
+    { start: 0, end: 1, text: 'x' },
+    { start: 1.06, end: 2, text: 'x' },
+  ]);
+  // Chain of overlaps merges into one union.
+  assert.deepEqual(core.mergeCaptionCues([
+    { start: 0, end: 2, text: 'same' },
+    { start: 1, end: 3, text: 'same' },
+    { start: 2.5, end: 4, text: 'same' },
+  ]), [{ start: 0, end: 4, text: 'same' }]);
+  // Different text overlapping does not merge; same text far apart does not merge.
+  assert.deepEqual(core.mergeCaptionCues([
+    { start: 0, end: 2, text: 'one' },
+    { start: 1, end: 3, text: 'two' },
+    { start: 10, end: 12, text: 'one' },
+  ]), [
+    { start: 0, end: 2, text: 'one' },
+    { start: 1, end: 3, text: 'two' },
+    { start: 10, end: 12, text: 'one' },
+  ]);
+});
+
+test('cuesToLanguageSegments: clean cue skipped, default window/fields exact', () => {
+  assert.deepEqual(core.cuesToLanguageSegments([]), []);
+  assert.deepEqual(core.cuesToLanguageSegments(null), []);
+  assert.deepEqual(core.cuesToLanguageSegments([{ start: 0, end: 2, text: 'clean line' }]), []);
+  const segs = core.cuesToLanguageSegments([
+    { start: 0, end: 2, text: 'a clean line' },
+    { start: 10, end: 14, text: 'oh fuck yeah' },
+  ]);
+  // fuck at index 3/12: wordT=11.667, wordDur=1.333 -> [10.667, 14.5 clamped to 14]
+  assert.deepEqual(segs, [{
+    start: 10.667,
+    end: 14,
+    category: 'language',
+    level: 3,
+    action: 'mute',
+    note: 'fuck',
+    source: 'caption-harvest',
+    tags: ['profanity:fuck'],
+    pad: 0.5,
+  }]);
+});
+
+test('cuesToLanguageSegments: window clamped to cue start and cue end', () => {
+  const head = core.cuesToLanguageSegments([
+    { start: 20, end: 22, text: 'fuck this now please' },
+  ]);
+  assert.equal(head.length, 1);
+  assert.equal(head[0].start, 20);   // wordT-before (19.2) clamped up to cue start
+  assert.equal(head[0].end, 22);     // wordT+wordDur+after (22.1) clamped to cue end
+  const tail = core.cuesToLanguageSegments([
+    { start: 30, end: 31, text: 'please say fuck' },
+  ]);
+  assert.equal(tail.length, 1);
+  assert.equal(tail[0].start, 30);   // wordT-before (29.867) clamped up to cue start
+  assert.equal(tail[0].end, 31);     // wordT+wordDur+after (32.633) clamped to cue end
+});
+
+test('cuesToLanguageSegments: multi-word cue -> one segment, multiple tags, level=max', () => {
+  const segs = core.cuesToLanguageSegments([
+    { start: 40, end: 44, text: 'damn this fuck shit' },
+  ]);
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].level, 3); // max(damn=1, fuck=3, shit=3)
+  assert.deepEqual(segs[0].tags, ['profanity:damn', 'profanity:fuck', 'profanity:shit']);
+  assert.equal(segs[0].note, 'damn, fuck, shit');
+  // Repeated word in one cue: tag/note deduped, still one segment.
+  const repeated = core.cuesToLanguageSegments([
+    { start: 40, end: 44, text: 'fuck and fuck again' },
+  ]);
+  assert.equal(repeated.length, 1);
+  assert.deepEqual(repeated[0].tags, ['profanity:fuck']);
+  assert.equal(repeated[0].note, 'fuck');
+  // Mild-only cue keeps level 1.
+  const mild = core.cuesToLanguageSegments([{ start: 0, end: 2, text: 'damn it all' }]);
+  assert.equal(mild[0].level, 1);
+  assert.equal(mild[0].note, 'damn');
+});
+
+test('cuesToLanguageSegments: note contains words only, never lyric text', () => {
+  const segs = core.cuesToLanguageSegments([
+    { start: 0, end: 3, text: 'you motherfucker spectacular thing' },
+  ]);
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].note, 'motherfucker');
+  assert.ok(!segs[0].note.includes('spectacular'));
+  assert.ok(!segs[0].note.includes('you'));
+  assert.deepEqual(segs[0].tags, ['profanity:motherfucker']);
+});
+
+test('cuesToLanguageSegments: overlapping profane cues merge (gap < 0.25s)', () => {
+  const segs = core.cuesToLanguageSegments([
+    { start: 50, end: 52, text: 'fuck off now' },
+    { start: 51.8, end: 53.8, text: 'shit off now' },
+  ]);
+  // Cue windows [50, 52] and [51.8, 53.8]: overlapping -> one segment.
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].start, 50);
+  assert.equal(segs[0].end, 53.8);
+  assert.equal(segs[0].level, 3);
+  assert.deepEqual(segs[0].tags, ['profanity:fuck', 'profanity:shit']);
+  assert.equal(segs[0].note, 'fuck, shit');
+  // Far-apart profane cues stay separate, sorted by start.
+  const separate = core.cuesToLanguageSegments([
+    { start: 100, end: 102, text: 'shit happens here' },
+    { start: 0, end: 2, text: 'fuck happens here' },
+  ]);
+  assert.equal(separate.length, 2);
+  assert.ok(separate[0].start < separate[1].start);
+  assert.equal(separate[0].note, 'fuck');
+  assert.equal(separate[1].note, 'shit');
+});
+
+test('cuesToLanguageSegments: custom opts and opt sanitization', () => {
+  const cue = [{ start: 10, end: 14, text: 'oh fuck yeah' }];
+  // before/after 0: window is exactly [wordT, wordT+wordDur] = [11.667, 13].
+  const custom = core.cuesToLanguageSegments(cue, { pad: 0, before: 0, after: 0 });
+  assert.equal(custom.length, 1);
+  assert.equal(custom[0].pad, 0);
+  assert.equal(custom[0].start, 11.667);
+  assert.equal(custom[0].end, 13);
+  // Invalid pad (>5) -> 0.5; invalid before/after -> 1.0/1.5 (default window).
+  const sanitized = core.cuesToLanguageSegments(cue, { pad: 99, before: -1, after: NaN });
+  assert.equal(sanitized[0].pad, 0.5);
+  assert.equal(sanitized[0].start, 10.667);
+  assert.equal(sanitized[0].end, 14);
+  // Valid extremes kept: pad 5, large before/after (clamped to cue bounds).
+  const wide = core.cuesToLanguageSegments(cue, { pad: 5, before: 10, after: 10 });
+  assert.equal(wide[0].pad, 5);
+  assert.equal(wide[0].start, 10);
+  assert.equal(wide[0].end, 14);
+  // Non-object opts behave like defaults.
+  const noOpts = core.cuesToLanguageSegments(cue, 'nope');
+  assert.equal(noOpts[0].pad, 0.5);
+  assert.equal(noOpts[0].start, 10.667);
+});
+
+test('profanityTagWords: parses, lowercases, strips apostrophe, dedupes', () => {
+  const seg = {
+    tags: ['profanity:Fuck', 'language', "profanity:shit'", 'PROFANITY:DAMN',
+      'profanity:fuck', 'profanity:', 'xprofanity:ass', 'profanity:ass', 123, null],
+  };
+  assert.deepEqual(core.profanityTagWords(seg), ['fuck', 'shit', 'damn', 'ass']);
+  assert.deepEqual(core.profanityTagWords({}), []);
+  assert.deepEqual(core.profanityTagWords({ tags: [] }), []);
+  assert.deepEqual(core.profanityTagWords({ tags: 'profanity:fuck' }), []);
+  assert.deepEqual(core.profanityTagWords({ tags: ['mute', 'language'] }), []);
+  assert.deepEqual(core.profanityTagWords(null), []);
+  assert.deepEqual(core.profanityTagWords(undefined), []);
+  // Round-trip with generated segments.
+  const generated = core.cuesToLanguageSegments([
+    { start: 0, end: 4, text: 'damn that fuck shit' },
+  ])[0];
+  assert.deepEqual(core.profanityTagWords(generated), ['damn', 'fuck', 'shit']);
+});

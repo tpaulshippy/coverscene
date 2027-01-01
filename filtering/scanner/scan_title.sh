@@ -11,7 +11,7 @@
 # Peacock step refinement stays manual regardless.
 #
 # Usage:
-#   ./scan_title.sh --slug SLUG --service peacock|disney --url URL --profile NAME
+#   ./scan_title.sh --slug SLUG --service peacock|disney --url URL --profile NAME [--captions]
 #
 # Env knobs: VM_SSH_KEY, CDP_PORT (9224), SCAN_SECONDS (0 = whole episode
 # to asset/presentation end; setting it caps active sampling seconds),
@@ -26,18 +26,19 @@
 # see SCAN-TITLE.md).
 set -eu
 
-SLUG="" SERVICE="peacock" URL="" PROFILE=""
+SLUG="" SERVICE="peacock" URL="" PROFILE="" CAPTIONS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --slug) SLUG=$2; shift 2 ;;
     --service) SERVICE=$2; shift 2 ;;
     --url) URL=$2; shift 2 ;;
     --profile) PROFILE=$2; shift 2 ;;
+    --captions) CAPTIONS=1; shift ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$SLUG" ] && [ -n "$URL" ] || {
-  echo "usage: scan_title.sh --slug SLUG --service peacock|disney --url URL [--profile NAME]" >&2; exit 2; }
+  echo "usage: scan_title.sh --slug SLUG --service peacock|disney --url URL [--profile NAME] [--captions]" >&2; exit 2; }
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
@@ -203,6 +204,16 @@ for _i in $(seq 1 20); do
 done
 [ -n "$_ok" ] || log "WARNING: player not confirmed playing; scan may record pauses"
 log "player playing: $(state_json | python3 -c 'import sys,json; s=json.load(sys.stdin); print(s.get("title"), "t=", s.get("t"))' 2>/dev/null || echo '?')"
+
+# --- caption pull (--captions) -------------------------------------------------
+# Harvest captions + emit a language filter instead of scanning frames
+# (see SCAN-TITLE.md). Title is best-effort from the control state.
+if [ "$CAPTIONS" = 1 ]; then
+  TITLE=$(state_json | python3 -c 'import sys,json; print((json.load(sys.stdin) or {}).get("title") or "")' 2>/dev/null || true)
+  log "caption pull -> $RUNS/$SLUG-captions.json (+ .captions.vtt, -language.json)"
+  CDP_PORT="$CDP_PORT" python3 filtering/scanner/caption_pull.py --slug "$SLUG" --service "$STATE_SERVICE" --asset-id "$ASSET_ID" --title "$TITLE" --out-dir "$RUNS" --state-file "$RUNS/$SLUG.captions-state.json" || exit $?
+  exit 0
+fi
 
 # --- position + clock offset ---------------------------------------------------
 OFFSET=0

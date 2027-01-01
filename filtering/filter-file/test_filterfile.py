@@ -260,6 +260,89 @@ class TestTags(unittest.TestCase):
                              action)
 
 
+class TestPad(unittest.TestCase):
+    def test_normalize_preserves_valid_pad_including_zero(self):
+        flt = normalize_filter({
+            "segments": [
+                {"start": 1.0, "end": 2.0, "category": "language",
+                 "action": "mute", "pad": 0.35},
+                {"start": 3.0, "end": 4.0, "category": "language",
+                 "action": "mute", "pad": 0},
+                {"start": 5.0, "end": 6.0, "category": "language",
+                 "action": "mute", "pad": 5},
+                {"start": 7.0, "end": 8.0, "category": "language",
+                 "action": "mute", "pad": 1.23456},
+                {"start": 9.0, "end": 10.0, "category": "language",
+                 "action": "mute"},
+            ],
+        })
+        # Rounded to 3 decimals (ms); 0 and the 5s upper bound are valid;
+        # an absent pad stays absent.
+        self.assertEqual([s.get("pad", "<absent>") for s in flt["segments"]],
+                         [0.35, 0.0, 5.0, 1.235, "<absent>"])
+        self.assertIn("pad", flt["segments"][1])  # pad 0 preserved, not dropped
+        # JSON is lossless for pad (unlike .skp/.mcf).
+        back = parse_filter_text(serialize_filter(flt, "json"), "x.json")
+        self.assertEqual([s.get("pad", "<absent>") for s in back["segments"]],
+                         [0.35, 0.0, 5.0, 1.235, "<absent>"])
+
+    def test_normalize_and_intervals_drop_invalid_pads(self):
+        for bad in (-1, 6, "1", None, True):
+            with self.subTest(pad=bad):
+                flt = normalize_filter({
+                    "segments": [
+                        {"start": 1.0, "end": 2.0, "category": "language",
+                         "action": "mute", "pad": bad},
+                    ],
+                })
+                self.assertNotIn("pad", flt["segments"][0])
+                # intervals_by_asset applies the same validation to a raw
+                # (un-normalized) segment.
+                m = intervals_by_asset({
+                    "identifiers": {"peacock": "asset-1"},
+                    "segments": [{"start": 1.0, "end": 2.0, "pad": bad}],
+                })
+                self.assertNotIn("pad", m["asset-1"][0])
+
+    def test_intervals_by_asset_includes_valid_pad_only(self):
+        flt = normalize_filter({
+            "identifiers": {"peacock": "602fd345-3ad6-33fd-a70d-a0e059b8d38a"},
+            "segments": [
+                {"start": 10.0, "end": 10.35, "category": "language",
+                 "action": "mute", "pad": 0.35},
+                {"start": 20.0, "end": 20.35, "category": "language",
+                 "action": "mute", "pad": 0},
+                {"start": 30.0, "end": 32.0, "category": "sex"},
+            ],
+        })
+        m = intervals_by_asset(flt)
+        self.assertEqual(
+            m["602fd345-3ad6-33fd-a70d-a0e059b8d38a"],
+            [{"start": 10.0, "end": 10.35, "action": "mute", "pad": 0.35},
+             {"start": 20.0, "end": 20.35, "action": "mute", "pad": 0.0},
+             {"start": 30.0, "end": 32.0, "action": "blank"}])
+        self.assertIn("pad", m["602fd345-3ad6-33fd-a70d-a0e059b8d38a"][1])
+        # Raw segment: a valid pad rides along even without an action
+        # (legacy-shape segments gain only the pad field).
+        raw = intervals_by_asset({
+            "identifiers": {"peacock": "asset-1"},
+            "segments": [{"start": 1.0, "end": 2.0, "pad": 0.35}],
+        })
+        self.assertEqual(raw["asset-1"],
+                         [{"start": 1.0, "end": 2.0, "pad": 0.35}])
+
+    def test_caption_harvest_language_segment_roundtrips_normalize(self):
+        # profanity:<word> tags (one per distinct word), category language,
+        # action mute, level = word severity, source caption-harvest,
+        # note = bare words joined ", " (never lyric text), tighter pad.
+        seg = {"start": 10.0, "end": 10.4, "category": "language", "level": 3,
+               "action": "mute", "note": "fuck, shit",
+               "source": "caption-harvest",
+               "tags": ["profanity:fuck", "profanity:shit"], "pad": 0.35}
+        flt = normalize_filter({"segments": [dict(seg)]})
+        self.assertEqual(flt["segments"][0], seg)
+
+
 class TestMcfActionsIdentifiersUnderscore(unittest.TestCase):
     def test_skp_roundtrip_every_action(self):
         expected = {"skip": "sex 2", "mute": "sex audio 2", "blank": "sex video 2",

@@ -48,9 +48,13 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   assert.match(src, /matched = activeSegmentAt\(contentT, creatorSegments\)/);
   // A5: connected cached caption nodes are re-hidden every maintenance pass.
   assert.match(src, /ccHiddenEls\[ci\]\.el\.style\.display = 'none'/);
-  // A12: no repeated whole-document BFS in the caption finder; targeted
-  // Hive-class selector instead, with a negative-search backoff.
-  assert.doesNotMatch(src, /scanQueue\(\[document\], 200, 100000, true\)/);
+  // A12: caption finder is a targeted DFS from the document (recursing
+  // into each shadowRoot immediately, so the nested timed-text region
+  // is reached before any breadth blowup), with a negative-search
+  // backoff. The capped BFS queue it replaced exhausted its caps on
+  // the huge player-ui shadow DOM and never reached the Hive boxes.
+  assert.doesNotMatch(src, /scanQueue/);
+  assert.match(src, /scanRoot\(document, 0\)/);
   assert.match(src, /\.hive-subtitle-renderer-wrapper/);
   assert.match(src, /ccLastSearchFound/);
   // A6: the fallback creator seed round-trips iv (action/tags preserved),
@@ -65,6 +69,57 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   // A14: Jump must not clamp its presentation-time target to the
   // chunk-local videoEl.duration.
   assert.doesNotMatch(src, /Math\.min\(dur, Math\.max\(0, current\.start \+ off\)\)/);
+  // CoverScene caption profanity: language mute segments redact profane
+  // words in DOM captions instead of hiding the whole caption line, and
+  // creator mode can harvest captions to generate those mute segments.
+  assert.match(src, /function redactDomCaptions/);
+  assert.match(src, /currentRedactWords/);
+  assert.match(src, /function harvestPoll/);
+  assert.match(src, /cuesToLanguageSegments/);
+  assert.match(src, /profanityTagWords|segRedactWords/);
+  // A15: cached-element redact fast path (ccRedactEls) lets maintain
+  // re-walk known caption boxes every pass, so a cue Hive re-renders
+  // mid-line is redacted within a frame instead of leaking until the
+  // next throttled full-finder search.
+  assert.match(src, /ccRedactEls/);
+  // A16: MutationObserver on the cached caption boxes (ccRedactObserver)
+  // re-runs redaction in a microtask when Hive swaps in a brand-new cue
+  // box, so it is redacted before paint instead of leaking until the
+  // next throttled cold finder run; restore disconnects it.
+  assert.match(src, /ccRedactObserver/);
+  // A17: stable-root layer (ccRedactRoots) -- the finder records the
+  // roots that yielded matches, the observer watches those roots, and
+  // redaction re-queries them directly when Hive swaps the whole
+  // wrapper subtree, instead of waiting on the throttled cold DFS.
+  assert.match(src, /ccRedactRoots/);
+  // A18: seeded bundled profanity intervals carry only profanity:<word>
+  // tags (no category/level/note); creatorCloneSegment must reconstruct
+  // language metadata from them instead of falling back to sex/2.
+  assert.match(src, /cat = 'language'/);
+  assert.match(src, /'caption-harvest'/);
+  // A19: title-wide caption guard (ccGuardWords, union of profanity tags
+  // over all intervals) decouples redaction from segment windows, so a
+  // cue outliving its mute window never flashes plain at teardown;
+  // creator mode forces it off so harvest reads plain text.
+  assert.match(src, /ccGuardWords/);
+  // A20: lexicon fallback in computeCcGuardWords -- a title whose mute
+  // segments are untagged (predating profanity:<word> tags) arms the
+  // guard with ALL CORE.PROFANITY_WORDS keys instead of no guard.
+  const guardBlock = src.match(/function computeCcGuardWords[\s\S]*?\n  \}/);
+  assert.ok(guardBlock && guardBlock[0].includes('PROFANITY_WORDS'),
+    'computeCcGuardWords must include the lexicon fallback');
+  // A21: skip actually seeks on chunked players -- out-of-chunk targets
+  // go through creatorSeekPresentation (slider click, as creator Jump
+  // does) via attemptSkipSeek with 1.5s maintain retries; skip mutes
+  // while seeking and forces the legacy caption-hide branch in
+  // maintain even under the title-wide guard.
+  assert.match(src, /function attemptSkipSeek/);
+  assert.match(src, /creatorSeekPresentation\(targetPres\)/);
+  assert.match(src, /currentAction === 'skip' && currentSkipMatched/);
+  assert.match(src, /ccForceHide/);
+  const skipBlock = src.match(/else if \(action === 'skip'\) \{[\s\S]*?\n    \}\n  \}/);
+  assert.ok(skipBlock && skipBlock[0].includes('savedMuted === null') && skipBlock[0].includes('attemptSkipSeek'),
+    'skip branch must mute while seeking and attempt the seek');
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

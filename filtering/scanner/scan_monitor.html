@@ -59,6 +59,28 @@
   #initMsg { min-height: 20px; font-size: 14px; color: #d7d7de;
              line-height: 1.45; }
   #initMsg.err { color: #ff9d97; }
+  /* Caption status sub-section inside the Status panel (same kv-row
+     idiom; heading matches the stepper-title style). Hidden with
+     #capStatus until the first successful caption poll. Download
+     links are styled as buttons. */
+  #capError { color: #ff9d97; }
+  #capStatus { margin-top: 16px; border-top: 1px solid #555;
+               padding-top: 12px; }
+  .cap-status-head { font-size: 13px; font-weight: 700;
+                     letter-spacing: .08em; text-transform: uppercase;
+                     color: #b9b9c2; margin: 0 0 10px; }
+  .cap-stop-row { margin-top: 12px; margin-bottom: 0; }
+  .cap-downloads { display: flex; gap: 10px; flex-wrap: wrap;
+                   margin-top: 12px; }
+  .cap-downloads a { display: inline-flex; align-items: center;
+                     min-height: 42px; padding: 0 16px; box-sizing: border-box;
+                     border-radius: 12px; border: 1px solid #555;
+                     background: #34343c; color: #fff; font-size: 15px;
+                     font-weight: 600; text-decoration: none;
+                     white-space: nowrap; }
+  .cap-downloads a:hover { background: #3f3f48; }
+  .cap-downloads a:focus-visible { outline: 2px solid #fc0;
+                                   outline-offset: 1px; }
   /* Operator controls (bottom panel): routine kicks/restarts an
      operator should not need an agent session for. */
   .op-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
@@ -179,13 +201,9 @@
   .stat-lab { font-size: 12px; color: #b9b9c2; margin-top: 2px; }
   .stat-val.small { font-size: 15px; padding-top: 4px; }
   .empty { color: #b9b9c2; font-size: 14px; padding: 6px 0; }
-  .found-row { display: flex; gap: 14px; padding: 10px 2px;
-               border-top: 1px solid rgba(255,255,255,.14);
-               align-items: flex-start; }
-  .found-row:first-child { border-top: none; }
-  .found-time { flex: 0 0 118px; font-weight: 700; font-size: 15px;
-                font-variant-numeric: tabular-nums; padding-top: 3px; }
-  .found-main { flex: 1; min-width: 0; }
+  .found-counts { margin: 0 0 10px; color: #b9b9c2; font-size: 13px;
+                  font-weight: 600; line-height: 1.5;
+                  overflow-wrap: anywhere; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; }
   /* Tag chips: neutral-dark surface, meaning carried by the text
      label; the coloured left border + dot are reinforcement only. */
@@ -208,23 +226,6 @@
   .tag-substance .dot { background: #2fd4c4; }
   .tag-intense { border-left-color: #ff453a; }
   .tag-intense .dot { background: #ff453a; }
-  /* Tier chips in the flagged list: text carries the meaning,
-     colour is reinforcement (green = confirmed, amber = review). */
-  .tier-chip { display: inline-flex; align-items: center; padding: 3px 9px;
-               border-radius: 999px; border: 1px solid #555;
-               background: #16161a; font-size: 12.5px; font-weight: 700;
-               white-space: nowrap; }
-  .tier-confirmed { border-color: #34c759;
-                    background: rgba(52,199,89,.22); }
-  .tier-review { border-color: #fc0; background: rgba(252,204,0,.18); }
-  .found-reason { margin-top: 4px; color: #b9b9c2; font-size: 12.5px;
-                  line-height: 1.45; }
-  .cat-chip { display: inline-flex; align-items: center; padding: 3px 9px;
-              border-radius: 999px; border: 1px solid #555;
-              background: #16161a; color: #b9b9c2; font-size: 12.5px;
-              font-weight: 600; white-space: nowrap; }
-  .found-desc { margin-top: 5px; color: #b9b9c2; font-size: 13px;
-                line-height: 1.45; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -270,6 +271,7 @@
                placeholder="some-series-s1e1">
       </div>
       <button id="startBtn" class="primary" type="button">Start scan</button>
+      <button id="capStartBtn2" type="button">Start caption pull</button>
     </div>
     <div id="initMsg" aria-live="polite"></div>
   </section>
@@ -319,6 +321,27 @@
     </div>
     <div class="kv" style="margin-top:8px"><span class="k">Library status</span>
       <span class="v" id="filterLine">—</span></div>
+    <div id="capStatus" class="hidden" aria-live="polite">
+      <h3 class="cap-status-head">Caption pull</h3>
+      <div class="kv hidden" id="capCuesRow"><span class="k">Cues captured</span>
+        <span class="v" id="capCues">—</span></div>
+      <div class="kv hidden" id="capSegmentsRow"><span class="k">Segments found</span>
+        <span class="v" id="capSegments">—</span></div>
+      <div class="kv hidden" id="capGapsRow"><span class="k">Gaps remaining</span>
+        <span class="v" id="capGaps">—</span></div>
+      <div class="kv hidden" id="capUpdatedRow"><span class="k">Updated</span>
+        <span class="v" id="capUpdated">—</span></div>
+      <div class="kv hidden" id="capErrorRow"><span class="k">Error</span>
+        <span class="v" id="capError"></span></div>
+      <div class="form-row cap-stop-row">
+        <button id="capStopBtn" type="button" disabled>Stop</button>
+      </div>
+    </div>
+    <div id="capDownloads" class="cap-downloads hidden">
+      <a id="capDlJson" href="#">Captions (.json)</a>
+      <a id="capDlVtt" href="#">Captions (.vtt)</a>
+      <a id="capDlFilter" href="#">Language filter (.json)</a>
+    </div>
   </section>
 
   <section class="panel" aria-labelledby="countsHead">
@@ -341,8 +364,8 @@
 
   <section class="panel" aria-labelledby="foundHead">
     <h2 id="foundHead">Flagged items</h2>
+    <div id="foundCounts" class="found-counts hidden"></div>
     <div id="foundEmpty" class="empty">Nothing flagged yet.</div>
-    <div id="foundList"></div>
   </section>
 
   <section class="panel" aria-labelledby="opHead">
@@ -401,7 +424,7 @@
   var cErrorsEl = document.getElementById('cErrors');
   var cUpdatedEl = document.getElementById('cUpdated');
   var foundEmptyEl = document.getElementById('foundEmpty');
-  var foundListEl = document.getElementById('foundList');
+  var foundCountsEl = document.getElementById('foundCounts');
   var nowDescEl = document.getElementById('nowDesc');
   var nowMetaEl = document.getElementById('nowMeta');
   var nowChipsEl = document.getElementById('nowChips');
@@ -420,6 +443,23 @@
   var opRestartControlBtn = document.getElementById('opRestartControlBtn');
   var opSeekInput = document.getElementById('opSeekInput');
   var opSeekBtn = document.getElementById('opSeekBtn');
+  var capStartBtn2 = document.getElementById('capStartBtn2');
+  var capStopBtn = document.getElementById('capStopBtn');
+  var capStatusEl = document.getElementById('capStatus');
+  var capCuesRowEl = document.getElementById('capCuesRow');
+  var capCuesEl = document.getElementById('capCues');
+  var capSegmentsRowEl = document.getElementById('capSegmentsRow');
+  var capSegmentsEl = document.getElementById('capSegments');
+  var capGapsRowEl = document.getElementById('capGapsRow');
+  var capGapsEl = document.getElementById('capGaps');
+  var capUpdatedRowEl = document.getElementById('capUpdatedRow');
+  var capUpdatedEl = document.getElementById('capUpdated');
+  var capErrorRowEl = document.getElementById('capErrorRow');
+  var capErrorEl = document.getElementById('capError');
+  var capDownloadsEl = document.getElementById('capDownloads');
+  var capDlJsonEl = document.getElementById('capDlJson');
+  var capDlVttEl = document.getElementById('capDlVtt');
+  var capDlFilterEl = document.getElementById('capDlFilter');
 
   var catalogueEpisodes = [];
   var scanInFlight = false;
@@ -444,6 +484,13 @@
   // show episode time; payloads themselves stay chunk-local raw truth.
   var lastAbsOffset = null;
   var lastOffsetT = null;
+  // Combined Phase row state: last raw scan phase ('' = none rendered)
+  // plus the explanatory note shown when there is none, and the last
+  // caption-pull phase text ('' = caption sub-section hidden/never
+  // polled). renderCombinedPhase() merges them into the one Phase row.
+  var lastScanPhase = '';
+  var lastScanPhaseNote = '';
+  var lastCapPhaseText = '';
 
   function querySlug() {
     var m = location.search.match(/[?&]slug=([^&]*)/);
@@ -483,6 +530,10 @@
     storeSlug(slug);
     if (changed) {
       clearSafeFrame();
+      // Previous title's flagged items must not outlive a slug switch:
+      // renderFlagged only reruns on new scan-state data, which may
+      // never arrive for the new slug (e.g. it 404s).
+      renderFlagged([], true);
       // The presentation-offset anchor belongs to the previous
       // asset: carrying it over would shift this scan's displayed
       // times by the old episode's offset until a fresh /state
@@ -490,6 +541,12 @@
       lastAbsOffset = null;
       lastOffsetT = null;
       lastSeenSlug = slug;
+      // Both phase sources belong to the previous slug: reset the
+      // combined Phase row now (polls refill it for the new slug).
+      lastScanPhase = '';
+      lastScanPhaseNote = '';
+      lastCapPhaseText = '';
+      renderCombinedPhase();
     }
     currentSlugEl.textContent = slug || '—';
     updateOpControls();
@@ -861,75 +918,49 @@
     if (typeof f.category === 'string') add(f.category, null);
     return out;
   }
-  function foundStart(f) {
-    return firstNumber(f, ['start', 'start_s', 'start_sec', 't_start',
-                           'begin', 'from', 't0', 't']);
-  }
-  function foundEnd(f) {
-    var e = firstNumber(f, ['end', 'end_s', 'end_sec', 't_end', 'to',
-                            'until', 't1']);
-    return e === null ? foundStart(f) : e;
-  }
-  // Flagged list: flagged[] (confirmed + review tiers) supersedes
-  // found[] when present; a found[] fallback renders as confirmed.
-  function renderFlagged(list, isFoundFallback) {
-    foundListEl.textContent = '';
-    if (!Array.isArray(list) || !list.length) {
-      foundEmptyEl.classList.remove('hidden');
-      return;
+  // Per-tag counts across the rendered list: one count per item per
+  // key, with any "profanity:" prefix stripped (profanity:shit counts
+  // under "shit"). Sorted by count desc, then name asc. Malformed
+  // items are skipped so counts can never break list rendering.
+  function renderFlaggedCounts(list) {
+    var counts = {};
+    if (Array.isArray(list)) {
+      list.forEach(function (f) {
+        if (!f || typeof f !== 'object') return;
+        var perItem = {};
+        try {
+          foundTags(f).forEach(function (t) {
+            var key = String(t.name).replace(/^profanity:/i, '');
+            if (!key || perItem[key]) return;
+            perItem[key] = true;
+            counts[key] = (counts[key] || 0) + 1;
+          });
+        } catch (e) { /* malformed item: no counts from it */ }
+      });
     }
-    foundEmptyEl.classList.add('hidden');
-    list.forEach(function (f) {
-      if (!f || typeof f !== 'object') return;
-      var row = document.createElement('div');
-      row.className = 'found-row';
-      var time = document.createElement('div');
-      time.className = 'found-time';
-      time.textContent = fmtClock(foundStart(f)) + '–' + fmtClock(foundEnd(f));
-      row.appendChild(time);
-      var main = document.createElement('div');
-      main.className = 'found-main';
-      var isReview = !isFoundFallback &&
-        String(f.tier || '').toLowerCase() === 'review';
-      var chips = document.createElement('div');
-      chips.className = 'chips';
-      var tierChip = document.createElement('span');
-      tierChip.className = 'tier-chip ' +
-        (isReview ? 'tier-review' : 'tier-confirmed');
-      tierChip.textContent = isReview ? 'Needs review' : 'Confirmed';
-      chips.appendChild(tierChip);
-      var tags = foundTags(f);
-      tags.forEach(function (t) { chips.appendChild(tagChip(t.name, t.severity)); });
-      var cat = typeof f.category === 'string' ? f.category : '';
-      var catInTags = tags.some(function (t) { return t.name === cat; });
-      if (cat && !catInTags) {
-        var catChip = document.createElement('span');
-        catChip.className = 'cat-chip';
-        catChip.textContent = 'category: ' + humanizeTag(cat);
-        chips.appendChild(catChip);
-      }
-      main.appendChild(chips);
-      var desc = firstValue(f, ['description', 'desc']) ||
-        ((f.vlm && typeof f.vlm === 'object') ? f.vlm.description : '');
-      if (desc) {
-        var d = document.createElement('div');
-        d.className = 'found-desc';
-        d.textContent = String(desc);
-        main.appendChild(d);
-      }
-      if (isReview) {
-        var reason = firstValue(f, ['reason']);
-        if (reason !== undefined && reason !== null && reason !== '') {
-          var r = document.createElement('div');
-          r.className = 'found-reason';
-          r.textContent = String(reason);
-          main.appendChild(r);
-        }
-      }
-      row.appendChild(main);
-      foundListEl.appendChild(row);
+    var keys = Object.keys(counts);
+    if (!keys.length) {
+      foundCountsEl.textContent = '';
+      foundCountsEl.classList.add('hidden');
+      return false;
+    }
+    keys.sort(function (a, b) {
+      if (counts[b] !== counts[a]) return counts[b] - counts[a];
+      return a < b ? -1 : (a > b ? 1 : 0);
     });
-    if (!foundListEl.children.length) foundEmptyEl.classList.remove('hidden');
+    foundCountsEl.textContent = keys.map(function (k) {
+      return k + ' ×' + counts[k];
+    }).join(' · ');
+    foundCountsEl.classList.remove('hidden');
+    return true;
+  }
+  // Flagged items: counts only — the per-tag summary, with the empty
+  // state when no items (or no countable tags) are present. Per-item
+  // timestamps, tiers, descriptions and reasons are no longer shown
+  // in the monitor (they remain in the scan-state files).
+  function renderFlagged(list, isFoundFallback) {
+    var hasCounts = renderFlaggedCounts(list);
+    foundEmptyEl.classList.toggle('hidden', !!hasCounts);
   }
   // "Now scanning": the sticky latest VLM description (current.
   // description) is the headline; before the first VLM run, fall back
@@ -1092,9 +1123,13 @@
     setCount(cErrorsEl, undefined); cUpdatedEl.textContent = '—';
     renderFlagged([], false);
     resetNowScanning();
+    // Scan side of the combined Phase row is gone (404 path); the
+    // caller set lastScanPhaseNote, caption contribution survives.
+    lastScanPhase = '';
+    renderCombinedPhase();
   }
-  // Stage stepper summary of the raw phase (the Phase kv row below
-  // still shows the raw string). Mapping: stages before the current
+  // Stage stepper summary of the raw phase (the combined Phase kv row
+  // below still includes the raw string). Mapping: stages before the current
   // phase are completed, the phase itself is current (aria-current),
   // later stages are upcoming. Two honest exceptions:
   // - error: no current stage and no invented progress -- the whole
@@ -1142,9 +1177,28 @@
       if (noteEl) noteEl.textContent = note;
     }
   }
+  // The one Phase row: caption text alone when the scan has no phase
+  // (no placeholder noise), scan text alone when the caption
+  // sub-section is hidden, both labelled when both are live.
+  function renderCombinedPhase() {
+    if (lastCapPhaseText && lastScanPhase) {
+      scanPhaseEl.textContent =
+        'Caption pull: ' + lastCapPhaseText + ' · Scan: ' + lastScanPhase;
+    } else if (lastCapPhaseText) {
+      scanPhaseEl.textContent = lastCapPhaseText;
+    } else if (lastScanPhase) {
+      scanPhaseEl.textContent = lastScanPhase;
+    } else if (lastScanPhaseNote) {
+      scanPhaseEl.textContent = lastScanPhaseNote;
+    } else {
+      scanPhaseEl.textContent = '—';
+    }
+  }
   function renderScanState(data) {
     var phase = firstValue(data, ['phase', 'status', 'state']);
-    scanPhaseEl.textContent = phase !== undefined ? String(phase) : '—';
+    lastScanPhase = phase !== undefined ? String(phase) : '';
+    lastScanPhaseNote = '';
+    renderCombinedPhase();
     renderStepper(phase);
     var err = firstValue(data, ['error']);
     if (err !== undefined && err !== null && err !== '') {
@@ -1206,7 +1260,9 @@
     updateOpControls();
     if (scanInFlight || activeInFlight) return;
     if (!slug) {
-      scanPhaseEl.textContent = 'No scan running — start one above and it will appear here automatically.';
+      lastScanPhase = '';
+      lastScanPhaseNote = 'No scan running — start one above and it will appear here automatically.';
+      renderCombinedPhase();
       resetNowScanning();
       pollActiveScan();
       return;
@@ -1219,7 +1275,7 @@
         // the display after the operator switches slugs.
         if (currentSlug() !== slug) return null;
         if (r.status === 404) {
-          scanPhaseEl.textContent = 'No scan running for this slug yet.';
+          lastScanPhaseNote = 'No scan running for this slug yet.';
           scanErrorEl.textContent = '';
           scanErrorRow.classList.add('hidden');
           clearScanDisplay();
@@ -1242,6 +1298,323 @@
       .then(function () { scanInFlight = false; },
             function () { scanInFlight = false; });
   }
+
+  // ---- Caption pull ---------------------------------------------------
+  // Pulls a title's caption track and builds profanity mute segments.
+  // Launched from the Start-a-scan panel's Start caption pull button;
+  // status renders in the Status panel sub-section. Its own 3s poll
+  // timer never disturbs scan polling. The slug being followed
+  // (capActiveSlug) is committed only by a successful start or by
+  // load-time discovery, so a stray poll never hijacks it.
+  var capActiveSlug = '';
+  var capPollTimer = null;
+  var capPollInFlight = false;
+  var capPollAgain = false;
+  var capLastRunning = false;
+  var capStopInFlight = false;
+
+  function capHas(v) {
+    return v !== undefined && v !== null && v !== '';
+  }
+  // Short caption-phase text for the combined Phase row, with the
+  // windows x/y appended while sweeping. '' when the payload carries
+  // no phase (treated as no caption contribution).
+  function capCombinedText(data, phaseKey) {
+    if (!phaseKey) return '';
+    var t;
+    if (phaseKey === 'starting') t = 'Starting…';
+    else if (phaseKey === 'sweep') t = 'sweep';
+    else if (phaseKey === 'dom_fill') t = 'filling gaps';
+    else if (phaseKey === 'done') t = 'done';
+    else if (phaseKey === 'error') t = 'Failed';
+    else t = phaseKey;
+    if (phaseKey === 'sweep' &&
+        (capHas(data.windows_done) || capHas(data.windows_total))) {
+      var w = (capHas(data.windows_done) && capHas(data.windows_total))
+        ? String(data.windows_done) + ' / ' + String(data.windows_total)
+        : String(capHas(data.windows_done) ? data.windows_done : data.windows_total);
+      t += ' (' + w + ')';
+    }
+    return t;
+  }
+  function capSegmentsCount(segments) {
+    if (Array.isArray(segments)) return segments.length;
+    if (capHas(segments) && isFinite(Number(segments))) return Number(segments);
+    return null;
+  }
+  // Gaps remaining: count plus the ranges as m:ss–m:ss (fmtClock).
+  // Capped like promoteRanges so a long tail cannot swamp the panel.
+  function capGapsText(gaps) {
+    var ranges = [];
+    var n = Math.min(gaps.length, 6);
+    for (var i = 0; i < n; i++) {
+      var g = gaps[i];
+      if (Array.isArray(g) && g.length >= 2) {
+        ranges.push(fmtClock(g[0]) + '–' + fmtClock(g[1]));
+      }
+    }
+    var extra = gaps.length - n;
+    var text = gaps.length + (gaps.length === 1 ? ' gap' : ' gaps');
+    if (ranges.length) text += ': ' + ranges.join(', ');
+    if (extra > 0) text += '… (+' + extra + ' more)';
+    return text;
+  }
+  function updateCapDownloads(slug) {
+    var qs = '?slug=' + encodeURIComponent(slug);
+    capDlJsonEl.href = CONTROL + '/captions-file' + qs + '&kind=json';
+    capDlVttEl.href = CONTROL + '/captions-file' + qs + '&kind=vtt';
+    capDlFilterEl.href = CONTROL + '/captions-file' + qs + '&kind=filter';
+  }
+  function renderCaptionsState(data, polledSlug) {
+    var slug = (typeof data.slug === 'string' && data.slug.trim())
+      ? data.slug.trim() : polledSlug;
+    var phaseKey = capHas(data.phase)
+      ? String(data.phase).trim().toLowerCase() : '';
+    capStatusEl.classList.remove('hidden');
+    lastCapPhaseText = capCombinedText(data, phaseKey);
+    renderCombinedPhase();
+    if (capHas(data.cues)) {
+      capCuesEl.textContent = String(data.cues);
+      capCuesRowEl.classList.remove('hidden');
+    } else {
+      capCuesRowEl.classList.add('hidden');
+    }
+    var segCount = capSegmentsCount(data.segments);
+    if (phaseKey === 'done' && segCount !== null) {
+      capSegmentsEl.textContent = String(segCount);
+      capSegmentsRowEl.classList.remove('hidden');
+    } else {
+      capSegmentsRowEl.classList.add('hidden');
+    }
+    if (phaseKey === 'done' && Array.isArray(data.gaps)) {
+      capGapsEl.textContent = capGapsText(data.gaps);
+      capGapsRowEl.classList.remove('hidden');
+    } else {
+      capGapsRowEl.classList.add('hidden');
+    }
+    if (capHas(data.updated_at)) {
+      capUpdatedEl.textContent = formatUpdated(data.updated_at);
+      capUpdatedRowEl.classList.remove('hidden');
+    } else {
+      capUpdatedRowEl.classList.add('hidden');
+    }
+    if (capHas(data.error)) {
+      capErrorEl.textContent = typeof data.error === 'string'
+        ? data.error : JSON.stringify(data.error);
+      capErrorRowEl.classList.remove('hidden');
+    } else {
+      capErrorEl.textContent = '';
+      capErrorRowEl.classList.add('hidden');
+    }
+    capLastRunning = !!data.running;
+    capStopBtn.disabled = !capLastRunning || capStopInFlight;
+    if (slug) updateCapDownloads(slug);
+    if (phaseKey === 'done') {
+      capDownloadsEl.classList.remove('hidden');
+    } else {
+      capDownloadsEl.classList.add('hidden');
+    }
+  }
+  function stopCapPolling() {
+    if (capPollTimer !== null) {
+      clearInterval(capPollTimer);
+      capPollTimer = null;
+    }
+  }
+  function ensureCapPolling() {
+    if (capPollTimer === null) {
+      capPollTimer = setInterval(pollCaptionsState, 3000);
+    }
+  }
+  function capPollFinished() {
+    capPollInFlight = false;
+    if (capPollAgain) {
+      capPollAgain = false;
+      pollCaptionsState();
+    }
+  }
+  function pollCaptionsState() {
+    var slug = capActiveSlug;
+    if (!slug) return;
+    if (capPollInFlight) { capPollAgain = true; return; }
+    capPollInFlight = true;
+    fetch(CONTROL + '/captions-state?slug=' + encodeURIComponent(slug))
+      .then(function (r) {
+        // Guard like pollScanState: a delayed response for the
+        // previous slug must not render after the slug commits change.
+        if (capActiveSlug !== slug) return null;
+        if (r.status === 404) {
+          capStatusEl.classList.add('hidden');
+          capDownloadsEl.classList.add('hidden');
+          // Sub-section hidden again: drop the caption contribution
+          // so the combined Phase row falls back to the scan alone.
+          lastCapPhaseText = '';
+          renderCombinedPhase();
+          capLastRunning = false;
+          capStopBtn.disabled = true;
+          stopCapPolling();
+          setControlStatus(true);
+          return null;
+        }
+        if (!r.ok) throw new Error('captions-state ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data) return;
+        if (capActiveSlug !== slug) return;
+        renderCaptionsState(data, slug);
+        setControlStatus(true);
+        var phaseKey = capHas(data.phase)
+          ? String(data.phase).trim().toLowerCase() : '';
+        // Keep following until a terminal phase renders for the last time.
+        if (phaseKey === 'done' || phaseKey === 'error') {
+          stopCapPolling();
+        } else {
+          ensureCapPolling();
+        }
+      })
+      .catch(function () {
+        if (capActiveSlug !== slug) return;
+        setControlStatus(false);
+      })
+      .then(capPollFinished, capPollFinished);
+  }
+  // Auto-attach on page load: fetch the running (or most recent)
+  // caption pull once, and follow it without the operator having to
+  // type its slug. Silent when nothing has run or on failure — the
+  // panel simply stays idle (the scan/state polls already surface
+  // control status). A pull the operator already started while this
+  // fetch was in flight wins, mirroring pollActiveScan.
+  function discoverActiveCaptions() {
+    fetch(CONTROL + '/captions-active')
+      .then(function (r) {
+        if (!r.ok) throw new Error('captions-active ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        if (!data || data.ok === false) return;
+        var slug = (typeof data.slug === 'string') ? data.slug.trim() : '';
+        if (!slug) return;
+        if (capActiveSlug) return;
+        capActiveSlug = slug;
+        // Follow the pull with the scan panel too: switch the monitored
+        // slug so a previous title's finished scan can't pose as current
+        // beside this title's live position/poll. (pollActiveScan won't
+        // override it afterwards — it only fills an empty monitored slug.)
+        setMonitoredSlug(slug);
+        pollCaptionsState();
+        pollScanState();
+      })
+      .catch(function () { /* silent: panel stays idle */ });
+  }
+  // Caption-start POST for the Start-a-scan panel's looked-up episode.
+  // Progress and errors report on the shared init message line. On
+  // 202/409: commit the caption slug, switch the monitored scan slug,
+  // and poll both.
+  function postStartCaptions(slug, url, service, title) {
+    var qs = '?slug=' + encodeURIComponent(slug) +
+      '&url=' + encodeURIComponent(url) +
+      '&service=' + encodeURIComponent(service) +
+      '&title=' + encodeURIComponent(title) +
+      '&asset=';
+    capStartBtn2.disabled = true;
+    setInitMsg('Starting caption pull for slug “' + slug + '”…', false);
+    fetch(CONTROL + '/captions' + qs, { method: 'POST' })
+      .then(function (r) {
+        if (r.status === 202) {
+          capActiveSlug = slug;
+          setMonitoredSlug(slug);
+          setInitMsg('Caption pull started for slug “' + slug + '” (202). Monitoring it below.', false);
+          setControlStatus(true);
+          pollCaptionsState();
+          ensureCapPolling();
+          pollScanState();
+          return null;
+        }
+        if (r.status === 409) {
+          capActiveSlug = slug;
+          setMonitoredSlug(slug);
+          setInitMsg('Caption pull already running for slug “' + slug + '” (409) — monitoring below.', false);
+          setControlStatus(true);
+          pollCaptionsState();
+          ensureCapPolling();
+          pollScanState();
+          return null;
+        }
+        return responseErrorText(r).then(function (t) {
+          setInitMsg('Caption pull failed (' + r.status + ')' + (t ? ': ' + t : ''), true);
+        });
+      })
+      .catch(function () {
+        setInitMsg('Control offline — could not start the caption pull.', true);
+        setControlStatus(false);
+      })
+      .then(function () { capStartBtn2.disabled = false; },
+            function () { capStartBtn2.disabled = false; });
+  }
+  // Service from the play URL's host, like the backend: the catalogue
+  // flow is Disney+, but a looked-up episode link may point elsewhere.
+  function capServiceOfUrl(url) {
+    var m = String(url || '').match(/^[a-z][a-z0-9+.-]*:\/\/([^/]+)/i);
+    var host = m ? m[1].toLowerCase() : '';
+    if (host.indexOf('peacocktv') !== -1) return 'peacock';
+    if (host.indexOf('hulu') !== -1) return 'hulu';
+    return 'disneyplus';
+  }
+  // Start-a-scan panel button: same validation as doStartScan, reusing
+  // the looked-up episode's play URL and the scan slug field.
+  function doStartCaptionsFromScan() {
+    var slug = slugify(slugInput.value);
+    var title = titleInput.value.trim();
+    var ep = selectedEpisode();
+    if (!title) { setInitMsg('Enter a title first (Look up fills the episode list).', true); titleInput.focus(); return; }
+    if (!ep) { setInitMsg('Look up the title and choose an episode first.', true); episodeSelect.focus(); return; }
+    if (!slug) { setInitMsg('Enter a slug (or look up the title to derive one).', true); slugInput.focus(); return; }
+    var url = playUrlOf(ep);
+    if (!url) { setInitMsg('That episode has no Disney+ play link to scan from.', true); return; }
+    slugInput.value = slug;
+    postStartCaptions(slug, url, capServiceOfUrl(url), title);
+  }
+  function capStopDone(slug, n) {
+    setInitMsg('Stopped caption pull for slug “' + slug + '”' +
+      (n ? ' — stopped ' + n + (n === 1 ? ' process' : ' processes') : '') + '.', false);
+    // Keep polling until the state reports not running.
+    ensureCapPolling();
+    pollCaptionsState();
+  }
+  function doStopCaptions() {
+    var slug = capActiveSlug;
+    if (!slug || capStopInFlight) return;
+    capStopInFlight = true;
+    capStopBtn.disabled = true;
+    setInitMsg('Stopping caption pull for slug “' + slug + '”…', false);
+    fetch(CONTROL + '/captions-stop?slug=' + encodeURIComponent(slug), { method: 'POST' })
+      .then(function (r) {
+        if (r.ok) {
+          return r.json().then(function (data) {
+            var n = (data && Array.isArray(data.stopped)) ? data.stopped.length : 0;
+            capStopDone(slug, n);
+          }).catch(function () { capStopDone(slug, 0); });
+        }
+        return responseErrorText(r).then(function (t) {
+          setInitMsg('Stop caption pull failed (' + r.status + ')' + (t ? ': ' + t : ''), true);
+        });
+      })
+      .catch(function () {
+        setInitMsg('Control offline — could not stop the caption pull.', true);
+        setControlStatus(false);
+      })
+      .then(function () {
+          capStopInFlight = false;
+          capStopBtn.disabled = !capLastRunning;
+        },
+        function () {
+          capStopInFlight = false;
+          capStopBtn.disabled = !capLastRunning;
+        });
+  }
+  capStartBtn2.addEventListener('click', doStartCaptionsFromScan);
+  capStopBtn.addEventListener('click', doStopCaptions);
 
   // ---- Operator controls (bottom panel) -------------------------------
   // Routine kicks/restarts that used to need an agent session. All
@@ -1442,6 +1815,7 @@
   updateOpControls();
   pollScanState();
   pollState();
+  discoverActiveCaptions();
   setInterval(pollScanState, 2000);
   setInterval(pollState, 2000);
 </script>

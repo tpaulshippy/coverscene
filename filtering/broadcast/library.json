@@ -42,6 +42,16 @@
       "url": "https://www.disneyplus.com/play/efc8250c-aeed-4ab7-a492-07064c826bc1"
     },
     {
+      "service": "disneyplus",
+      "asset_id": "f7f12d79-cfbe-4eb4-b275-091fd34b6dde",
+      "title": "Hamilton",
+      "season": null,
+      "episode": null,
+      "year": 2020,
+      "cuts": 45,
+      "url": "https://www.disneyplus.com/play/f7f12d79-cfbe-4eb4-b275-091fd34b6dde"
+    },
+    {
       "service": "peacock",
       "asset_id": "602fd345-3ad6-33fd-a70d-a0e059b8d38a",
       "title": "Oppenheimer",

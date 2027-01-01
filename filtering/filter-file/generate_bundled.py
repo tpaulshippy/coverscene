@@ -116,6 +116,18 @@ ASSET_COMMENTS = {
         ],
         "before_segment": {},
     },
+    "f7f12d79-cfbe-4eb4-b275-091fd34b6dde": {  # Hamilton, canonical: filters/hamilton-2020.json
+        "pre": [
+            "Hamilton (2020) (Disney+, caption-harvested language segments",
+            "via scanner caption_pull.py: seek-sweep WebVTT capture + DOM",
+            "gap-fill; 3,088 cues, 42 profanity mute segments tagged",
+            "profanity:<word>, pad 0.35). Source:",
+            "filtering/filter-file/filters/hamilton-2020.json.",
+            "Content-time seconds = Disney+ presentation timeline",
+            "(slider pres_max 9616, intermission included).",
+        ],
+        "before_segment": {},
+    },
 }
 
 HEADER = [
@@ -129,10 +141,11 @@ HEADER = [
     "// Intervals are content-time seconds (the movie's own timeline, i.e.",
     "// video.currentTime on the main feature -- not wall-clock, not ad-pod time),",
     "// as { start, end } objects (plus \"action\" when the canonical segment",
-    "// has a valid one, and \"tags\" when it has them). Pads (+/- PAD seconds)",
-    "// are applied in content.js, not here: an",
-    "// interval {start: 100, end: 110} blacks out roughly [99, 111] at the",
-    "// current PAD=1.0.",
+    "// has a valid one, \"tags\" when it has them, and \"pad\" when it has a",
+    "// valid one). Pads (+/- PAD seconds) are applied in content.js, not",
+    "// here: an interval {start: 100, end: 110} blacks out roughly [99, 111]",
+    "// at the current PAD=1.0. A per-segment \"pad\" when present overrides",
+    "// the global +/-1s PAD for that segment.",
     "//",
     "// Storage overrides win: at runtime content.js merges these bundled values",
     "// with chrome.storage.local `intervalsByAsset` (same shape) and, per asset,",
@@ -157,6 +170,8 @@ def _segment_js(item):
         parts += f', "action": {json.dumps(item["action"])}'
     if item.get("tags"):
         parts += f', "tags": {json.dumps(item["tags"])}'
+    if "pad" in item:
+        parts += f', "pad": {_num(item["pad"])}'
     return "{ " + parts + " }"
 
 

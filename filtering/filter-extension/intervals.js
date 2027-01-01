@@ -8,10 +8,11 @@
 // Intervals are content-time seconds (the movie's own timeline, i.e.
 // video.currentTime on the main feature -- not wall-clock, not ad-pod time),
 // as { start, end } objects (plus "action" when the canonical segment
-// has a valid one, and "tags" when it has them). Pads (+/- PAD seconds)
-// are applied in content.js, not here: an
-// interval {start: 100, end: 110} blacks out roughly [99, 111] at the
-// current PAD=1.0.
+// has a valid one, "tags" when it has them, and "pad" when it has a
+// valid one). Pads (+/- PAD seconds) are applied in content.js, not
+// here: an interval {start: 100, end: 110} blacks out roughly [99, 111]
+// at the current PAD=1.0. A per-segment "pad" when present overrides
+// the global +/-1s PAD for that segment.
 //
 // Storage overrides win: at runtime content.js merges these bundled values
 // with chrome.storage.local `intervalsByAsset` (same shape) and, per asset,
@@ -58,7 +59,61 @@ globalThis.BLOODCLONE_INTERVALS = {
     { "start": 1404.93, "end": 1424.34, "action": "skip" },
     { "start": 2536.57, "end": 2555.07, "action": "skip" },
     { "start": 2879.91, "end": 2886.68, "action": "skip" },
-    { "start": 7089.73, "end": 7096.41, "action": "mute" }
+    { "start": 7089.73, "end": 7096.41, "action": "mute", "tags": ["profanity:motherfucker"] }
+  ],
+  // Hamilton (2020) (Disney+, caption-harvested language segments
+  // via scanner caption_pull.py: seek-sweep WebVTT capture + DOM
+  // gap-fill; 3,088 cues, 42 profanity mute segments tagged
+  // profanity:<word>, pad 0.35). Source:
+  // filtering/filter-file/filters/hamilton-2020.json.
+  // Content-time seconds = Disney+ presentation timeline
+  // (slider pres_max 9616, intermission included).
+  "f7f12d79-cfbe-4eb4-b275-091fd34b6dde": [
+    { "start": 69.805, "end": 71.946, "action": "mute", "tags": ["profanity:bastard"], "pad": 0.5 },
+    { "start": 72.2, "end": 74.824, "action": "mute", "tags": ["profanity:whore"], "pad": 0.5 },
+    { "start": 290.088, "end": 294.483, "action": "mute", "tags": ["profanity:damn"], "pad": 0.5 },
+    { "start": 503.336, "end": 505.425, "action": "mute", "tags": ["profanity:damn"], "pad": 0.5 },
+    { "start": 514.166, "end": 516.307, "action": "mute", "tags": ["profanity:shittin"], "pad": 0.5 },
+    { "start": 742.075, "end": 744.077, "action": "mute", "tags": ["profanity:jesus"], "pad": 0.5 },
+    { "start": 1594.597, "end": 1596.054, "action": "mute", "tags": ["profanity:shit"], "pad": 0.5 },
+    { "start": 1777.386, "end": 1780.697, "action": "mute", "tags": ["profanity:bastard", "profanity:whore"], "pad": 0.5 },
+    { "start": 2231.687, "end": 2233.4, "action": "mute", "tags": ["profanity:hell"], "pad": 0.5 },
+    { "start": 2458.288, "end": 2460.377, "action": "mute", "tags": ["profanity:ass"], "pad": 0.5 },
+    { "start": 2530.613, "end": 2531.865, "action": "mute", "tags": ["profanity:shit"], "pad": 0.5 },
+    { "start": 2710.502, "end": 2712.629, "action": "mute", "tags": ["profanity:goddamn"], "pad": 0.5 },
+    { "start": 2857.232, "end": 2859.734, "action": "mute", "tags": ["profanity:shits"], "pad": 0.5 },
+    { "start": 2879.956, "end": 2881.381, "action": "mute", "tags": ["profanity:piss"], "pad": 0.5 },
+    { "start": 2979.604, "end": 2981.481, "action": "mute", "tags": ["profanity:hell"], "pad": 0.5 },
+    { "start": 3647.772, "end": 3650.025, "action": "mute", "tags": ["profanity:shit"], "pad": 0.5 },
+    { "start": 4606.845, "end": 4609.754, "action": "mute", "tags": ["profanity:bastard"], "pad": 0.5 },
+    { "start": 4626.418, "end": 4628.611, "action": "mute", "tags": ["profanity:pissed"], "pad": 0.5 },
+    { "start": 4632.193, "end": 4634.634, "action": "mute", "tags": ["profanity:ass"], "pad": 0.5 },
+    { "start": 4903.268, "end": 4906.018, "action": "mute", "tags": ["profanity:damn"], "pad": 0.5 },
+    { "start": 4936.261, "end": 4939.011, "action": "mute", "tags": ["profanity:hell"], "pad": 0.5 },
+    { "start": 4979.688, "end": 4981.712, "action": "mute", "tags": ["profanity:damn"], "pad": 0.5 },
+    { "start": 4983.559, "end": 4984.901, "action": "mute", "tags": ["profanity:shits"], "pad": 0.5 },
+    { "start": 5107.219, "end": 5109.484, "action": "mute", "tags": ["profanity:ass"], "pad": 0.5 },
+    { "start": 5387.45, "end": 5390.295, "action": "mute", "tags": ["profanity:bastard"], "pad": 0.5 },
+    { "start": 5435.28, "end": 5585.23, "action": "skip", "tags": ["sexual_activity"] },
+    { "start": 5453.01, "end": 5454.704, "action": "mute", "tags": ["profanity:hell"], "pad": 0.5 },
+    { "start": 5509.847, "end": 5512.512, "action": "mute", "tags": ["profanity:whore"], "pad": 0.5 },
+    { "start": 5529.404, "end": 5530.864, "action": "mute", "tags": ["profanity:goddamn"], "pad": 0.5 },
+    { "start": 5554.002, "end": 5555.68, "action": "mute", "tags": ["profanity:hell"], "pad": 0.5 },
+    { "start": 6077.768, "end": 6080.288, "action": "mute", "tags": ["profanity:goddamn"], "pad": 0.5 },
+    { "start": 6749.207, "end": 6751.001, "action": "mute", "tags": ["profanity:jesus", "profanity:christ"], "pad": 0.5 },
+    { "start": 6801.166, "end": 6803.428, "action": "mute", "tags": ["profanity:bastard"], "pad": 0.5 },
+    { "start": 7053.554, "end": 7056.222, "action": "mute", "tags": ["profanity:hell"], "pad": 0.5 },
+    { "start": 7154.571, "end": 7155.697, "action": "mute", "tags": ["profanity:damn"], "pad": 0.5 },
+    { "start": 7160.744, "end": 7161.661, "action": "mute", "tags": ["profanity:damn"], "pad": 0.5 },
+    { "start": 7187.687, "end": 7188.772, "action": "mute", "tags": ["profanity:damn"], "pad": 0.5 },
+    { "start": 7571.889, "end": 7574.324, "action": "mute", "tags": ["profanity:piss"], "pad": 0.5 },
+    { "start": 7580.234, "end": 7582.332, "action": "mute", "tags": ["profanity:shit"], "pad": 0.5 },
+    { "start": 8262.09, "end": 8263.43, "action": "mute", "tags": ["profanity:damned"], "pad": 0.5 },
+    { "start": 8263.952, "end": 8265.432, "action": "mute", "tags": ["profanity:damned"], "pad": 0.5 },
+    { "start": 8268.518, "end": 8270.103, "action": "mute", "tags": ["profanity:damned"], "pad": 0.5 },
+    { "start": 8270.844, "end": 8272.397, "action": "mute", "tags": ["profanity:damned"], "pad": 0.5 },
+    { "start": 8320.125, "end": 8322.489, "action": "mute", "tags": ["profanity:bastard", "profanity:whoreson"], "pad": 0.5 },
+    { "start": 8406.114, "end": 8407.157, "action": "mute", "tags": ["profanity:jesus"], "pad": 0.5 }
   ],
   // Oppenheimer (2023) (BluRay) (asset id from the Peacock URL).
   // Supplied as sequential parts; even-numbered parts are the nudity

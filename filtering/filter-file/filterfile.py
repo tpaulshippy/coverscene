@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -165,6 +166,24 @@ def _valid_tags(raw):
     return [t for t in raw if isinstance(t, str)]
 
 
+def _valid_pad(raw):
+    """Optional per-segment playback pad (seconds) from ``raw``, or None.
+
+    Valid only when a real number (not bool), finite, 0 <= pad <= 5;
+    returned rounded to 3 decimals (ms). Used by normalize_filter (an
+    invalid/absent pad drops the field entirely) and intervals_by_asset
+    (``pad`` included only when present/valid). Mirrors the JS
+    validPad in filtering/filter-extension/filterfile.js.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    pad = float(raw)
+    if not math.isfinite(pad) or pad < 0 or pad > 5:
+        return None
+    rounded = round(pad, 3)
+    return 0.0 if rounded == 0 else rounded
+
+
 def _tags_suffix(tags):
     """`` (tags: a,b)`` for a non-empty string tags list, else ""."""
     valid = [t for t in (tags or []) if isinstance(t, str) and t]
@@ -211,6 +230,9 @@ def normalize_filter(obj, default_action="blank"):
         tags = _valid_tags(s.get("tags"))
         if tags is not None:
             seg["tags"] = tags
+        pad = _valid_pad(s.get("pad"))
+        if pad is not None:
+            seg["pad"] = pad
         segments.append(seg)
     segments.sort(key=lambda s: s["start"])
     out = {
@@ -230,15 +252,17 @@ def normalize_filter(obj, default_action="blank"):
 
 
 def intervals_by_asset(flt):
-    """{playback asset UUID: [{start,end[,action][,tags]}, ...]}.
+    """{playback asset UUID: [{start,end[,action][,tags][,pad]}, ...]}.
 
     From identifiers. A segment's ``action`` is included only when it is
     in ACTIONS (segments straight from normalize_filter always carry a
     valid action, so panel-saved filters carry it into playback storage);
     its ``tags`` are included only when non-empty (guest storage carries
-    them for a future player preference). Actionless/untagged segments
-    keep the legacy {start, end} shape exactly. Mirrors the JS
-    intervalsByAsset in filtering/filter-extension/filterfile.js.
+    them for a future player preference); its ``pad`` is included only
+    when present/valid on the (normalized) segment (0 is valid and
+    preserved). Actionless/untagged/padless segments keep the legacy
+    {start, end} shape exactly. Mirrors the JS intervalsByAsset in
+    filtering/filter-extension/filterfile.js.
     """
     out = {}
     for _service, asset_id in (flt.get("identifiers") or {}).items():
@@ -250,6 +274,9 @@ def intervals_by_asset(flt):
             tags = _valid_tags(s.get("tags")) or []
             if tags:
                 item["tags"] = list(tags)
+            pad = _valid_pad(s.get("pad"))
+            if pad is not None:
+                item["pad"] = pad
             items.append(item)
         out[asset_id] = items
     return out
@@ -371,7 +398,8 @@ def serialize_skp(flt):
             continue
         note = re.sub(r"[()]", "", str(s.get("note") or ""))
         # Lossy interchange: tags ride along in the note text (the
-        # .json form is lossless; .skp has no tags field).
+        # .json form is lossless; .skp has no tags field). ``pad`` likewise
+        # has no .skp field and does not survive this format.
         suffix = _tags_suffix(s.get("tags"))
         if suffix:
             # With no base note, the outer "(...)" wrap below supplies the
@@ -487,14 +515,15 @@ def serialize_mcf(flt):
             line = f"{s.get('category', 'other')}={_MCF_LEVEL_WORD.get(s.get('level') or 2, 'medium')}"
             if s.get("note"):
                 line += f" {re.sub(r'[()]', '', str(s['note']))}"
-            # Lossy interchange, as in .skp: tags appended to the note text.
+            # Lossy interchange, as in .skp: tags appended to the note text;
+            # ``pad`` has no .mcf field and does not survive either.
             line += _tags_suffix(s.get("tags"))
         else:
             # Non-blank actions ride the action-bearing cue form the parser
             # also accepts ("<category-word>[ action] <level> [(note)]",
             # e.g. "profanity audio 3"): the category=level form would
             # force every cue back to blank on import. Tags ride the
-            # note parens, as in .skp.
+            # note parens, as in .skp; ``pad`` does not survive .mcf.
             note_text = re.sub(r"[()]", "", str(s.get("note") or ""))
             suffix = _tags_suffix(s.get("tags"))
             if suffix:

@@ -1,8 +1,9 @@
 // BloodClone pure core logic (no DOM, no chrome.*) -- shared by content.js
 // and node:test (filtering/filter-extension/test_core.js). Loaded first by manifest.json.
 //
-// Two concerns live here so they can be unit-tested without a live player:
-//   1. Interval checks against content-time seconds.
+// Three concerns live here so they can be unit-tested without a live player:
+//   1. Interval checks against content-time seconds (with optional
+//      per-segment pad overriding the shared pad).
 //   2. Ad-pod content-time mapping. SSAI ads (Peacock/Disney+/Hulu) are
 //      stitched into the
 //      same <video> timeline, so player time (currentTime) = content time +
@@ -22,6 +23,10 @@
 //           stays continuous across a spliced pod boundary. Reported via
 //           `resynced` so content.js can log it -- this path needs live
 //           verification on a real streaming player before it is trusted.
+//   3. Language (profanity) filtering: a small lexicon matched whole-token
+//      against harvested caption text, on-screen redaction, and conversion
+//      of caption cues into 'language'/'mute' segments (words only in
+//      notes/tags, never lyric text).
 (function () {
   'use strict';
 
@@ -61,17 +66,31 @@
     return idx >= 0 ? idx : ACTION_PRECEDENCE.indexOf('blank');
   }
 
+  // segmentPad(seg, defaultPad) -> the pad to use for one segment: seg.pad
+  // when it is a finite number >= 0 (0 is valid and wins over the default),
+  // else defaultPad when finite >= 0, else 0.
+  function segmentPad(seg, defaultPad) {
+    if (seg && typeof seg.pad === 'number' && isFinite(seg.pad) && seg.pad >= 0) {
+      return seg.pad;
+    }
+    if (typeof defaultPad === 'number' && isFinite(defaultPad) && defaultPad >= 0) {
+      return defaultPad;
+    }
+    return 0;
+  }
+
   // activeSegmentAt(t, intervals, pad) -> the matched segment object (the
   // actual object from the list) or null. Matching/pad semantics mirror
-  // isIntervalActiveAt (t in [start-pad, end+pad]), except entries with
-  // non-finite/non-numeric times or end < start are skipped (saneIntervals
-  // logic), so a zero-length segment (end == start) can still match.
+  // isIntervalActiveAt (t in [start-pad, end+pad]), except each segment's
+  // window uses segmentPad(seg, pad) -- a per-segment pad (including 0)
+  // overrides the shared pad -- and entries with non-finite/non-numeric
+  // times or end < start are skipped (saneIntervals logic), so a
+  // zero-length segment (end == start) can still match.
   // On multiple matches the highest ACTION_PRECEDENCE wins (invalid/
   // missing action counts as 'blank'); ties go to the earliest start,
   // then the earliest end, then the first encountered.
   function activeSegmentAt(t, intervals, pad) {
     if (typeof t !== 'number' || !isFinite(t) || !Array.isArray(intervals)) return null;
-    var p = typeof pad === 'number' && isFinite(pad) ? pad : 0;
     var best = null;
     var bestRank = 0;
     for (var i = 0; i < intervals.length; i++) {
@@ -79,6 +98,7 @@
       if (!seg || typeof seg !== 'object') continue;
       if (typeof seg.start !== 'number' || typeof seg.end !== 'number' ||
           !isFinite(seg.start) || !isFinite(seg.end) || seg.end < seg.start) continue;
+      var p = segmentPad(seg, pad);
       if (!(t >= seg.start - p && t <= seg.end + p)) continue;
       var rank = actionPrecedenceRank(seg.action);
       if (!best || rank < bestRank ||
@@ -343,6 +363,276 @@
     return pairs;
   }
 
+  // ---- profanity / caption harvest ---------------------------------------
+  // PROFANITY_WORDS: lowercase word -> level (1 mild, 2 moderate, 3 strong).
+  var PROFANITY_WORDS = {
+    // level 3 (strong)
+    fuck: 3, fucks: 3, fucked: 3, fucking: 3, fuckin: 3, fucker: 3,
+    fuckers: 3, motherfucker: 3, motherfuckers: 3, motherfuckin: 3,
+    motherfuck: 3, shit: 3, shits: 3, shittin: 3, shitty: 3, bullshit: 3,
+    // level 2 (moderate)
+    bitch: 2, bitches: 2, asshole: 2, assholes: 2, bastard: 2, bastards: 2,
+    cocksucker: 2, cocksuckers: 2, goddamn: 2, goddammit: 2, goddamned: 2,
+    piss: 2, pissed: 2, whore: 2, whoreson: 2,
+    // level 1 (mild; religious exclamations observed in Hamilton cues:
+    // "Jesus Christ, this will be fun", "Sweet Jesus" -- tagged level 1
+    // so a future per-word/level option can leave them alone)
+    damn: 1, dammit: 1, damned: 1, hell: 1, ass: 1, crap: 1,
+    jesus: 1, christ: 1,
+  };
+
+  // Word normalization shared by tokens, caller-supplied word lists and
+  // 'profanity:<word>' tags: lowercase, one trailing apostrophe stripped
+  // ("fuckin'" -> "fuckin"). Input must be a string.
+  function normalizeProfanityWord(word) {
+    return word.toLowerCase().replace(/'$/, '');
+  }
+
+  // Build a normalized Set from a caller-supplied words collection (array
+  // or Set). Returns null when words is null/undefined (meaning: use the
+  // default lexicon); any other provided value -- including an empty
+  // collection -- yields a (possibly empty) set used instead of the lexicon.
+  function profanityWordSet(words) {
+    if (words === undefined || words === null) return null;
+    var set = new Set();
+    if (typeof words.forEach === 'function') {
+      words.forEach(function (w) {
+        if (typeof w !== 'string') return;
+        var normalized = normalizeProfanityWord(w);
+        if (normalized) set.add(normalized);
+      });
+    }
+    return set;
+  }
+
+  // profanityWordsInText(text, words?) -> [{word, index, token}] in
+  // encounter order. Tokenized with /[A-Za-z]+(?:'[A-Za-z]*)?/g, so
+  // hyphenated compounds split ("mother-fucker" yields "fucker") and a
+  // trailing apostrophe tokenizes ("fuckin'"). Matching is whole-token
+  // only against PROFANITY_WORDS, or against `words` (array/Set of words,
+  // normalized the same way) when provided: "pass"/"class"/"hello" never
+  // match ass/hell. word is the normalized token, token the original
+  // substring, index its char offset in text. Non-string -> [].
+  function profanityWordsInText(text, words) {
+    if (typeof text !== 'string') return [];
+    var custom = profanityWordSet(words);
+    var re = /[A-Za-z]+(?:'[A-Za-z]*)?/g;
+    var out = [];
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      var token = m[0];
+      var word = normalizeProfanityWord(token);
+      if (!word) continue;
+      var matched = custom
+        ? custom.has(word)
+        : Object.prototype.hasOwnProperty.call(PROFANITY_WORDS, word);
+      if (matched) out.push({ word: word, index: m.index, token: token });
+    }
+    return out;
+  }
+
+  // redactProfanity(text, words?) -> text with each matched token's letters
+  // replaced by '█' (U+2588), same length; punctuation and apostrophes are
+  // preserved ("Fuckin' off" -> "██████' off", "damn," -> "████,").
+  // No match -> text unchanged. Non-string -> returned as-is.
+  function redactProfanity(text, words) {
+    if (typeof text !== 'string') return text;
+    var finds = profanityWordsInText(text, words);
+    if (!finds.length) return text;
+    var out = '';
+    var pos = 0;
+    for (var i = 0; i < finds.length; i++) {
+      var find = finds[i];
+      out += text.slice(pos, find.index);
+      for (var j = 0; j < find.token.length; j++) {
+        var ch = find.token[j];
+        out += /[A-Za-z]/.test(ch) ? '█' : ch;
+      }
+      pos = find.index + find.token.length;
+    }
+    out += text.slice(pos);
+    return out;
+  }
+
+  function roundMs(value) {
+    var rounded = Math.round(value * 1000) / 1000;
+    return rounded === 0 ? 0 : rounded; // normalize a rounded -0 to 0
+  }
+
+  // mergeCaptionCues(cues) -> cleaned [{start, end, text}]: only object
+  // entries with finite start >= 0, end > start and non-empty string text
+  // are kept; text whitespace is collapsed to single spaces and trimmed;
+  // start/end are rounded to ms; entries are sorted by start then end;
+  // entries with identical normalized text whose ranges overlap or are
+  // adjacent (gap <= 0.05s) merge into their union range. Non-array -> [].
+  function mergeCaptionCues(cues) {
+    if (!Array.isArray(cues)) return [];
+    var cleaned = [];
+    for (var i = 0; i < cues.length; i++) {
+      var cue = cues[i];
+      if (!cue || typeof cue !== 'object') continue;
+      if (typeof cue.start !== 'number' || typeof cue.end !== 'number' ||
+          !isFinite(cue.start) || !isFinite(cue.end)) continue;
+      if (cue.start < 0 || !(cue.end > cue.start)) continue;
+      if (typeof cue.text !== 'string') continue;
+      var text = cue.text.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      var start = roundMs(cue.start);
+      var end = roundMs(cue.end);
+      if (!(end > start)) continue; // dropped by rounding, as in sortSegments
+      cleaned.push({ start: start, end: end, text: text });
+    }
+    cleaned.sort(function (a, b) {
+      if (a.start !== b.start) return a.start - b.start;
+      return a.end - b.end;
+    });
+    // Merge identical-text ranges (gap <= 0.05s, incl. overlap) per text.
+    var groups = [];
+    for (var g = 0; g < cleaned.length; g++) {
+      var group = null;
+      for (var k = 0; k < groups.length; k++) {
+        if (groups[k].text === cleaned[g].text) { group = groups[k]; break; }
+      }
+      if (!group) {
+        group = { text: cleaned[g].text, cues: [] };
+        groups.push(group);
+      }
+      group.cues.push(cleaned[g]);
+    }
+    var out = [];
+    for (var gi = 0; gi < groups.length; gi++) {
+      var list = groups[gi].cues; // already start/end sorted
+      var cur = null;
+      for (var ci = 0; ci < list.length; ci++) {
+        var item = list[ci];
+        if (cur && item.start - cur.end <= 0.05 + 1e-9) {
+          if (item.end > cur.end) cur.end = item.end;
+        } else {
+          if (cur) out.push(cur);
+          cur = { start: item.start, end: item.end, text: item.text };
+        }
+      }
+      if (cur) out.push(cur);
+    }
+    out.sort(function (a, b) {
+      if (a.start !== b.start) return a.start - b.start;
+      return a.end - b.end;
+    });
+    return out;
+  }
+
+  // profanityTagWords(seg) -> words from seg.tags entries matching
+  // /^profanity:(.+)$/i (lowercased, one trailing apostrophe stripped),
+  // deduped in encounter order. Missing seg/tags or no matches -> [].
+  function profanityTagWords(seg) {
+    if (!seg || !Array.isArray(seg.tags)) return [];
+    var out = [];
+    for (var i = 0; i < seg.tags.length; i++) {
+      var tag = seg.tags[i];
+      if (typeof tag !== 'string') continue;
+      var m = tag.match(/^profanity:(.+)$/i);
+      if (!m) continue;
+      var word = normalizeProfanityWord(m[1]);
+      if (!word) continue;
+      if (out.indexOf(word) < 0) out.push(word);
+    }
+    return out;
+  }
+
+  // cuesToLanguageSegments(cues, opts?) -> [{start, end,
+  // category:'language', level, action:'mute', note, source:
+  // 'caption-harvest', tags, pad}] harvested from profane caption cues.
+  // Input is first cleaned via mergeCaptionCues. opts {pad=0.5,
+  // before=1.0, after=1.5}: pad sanitizes to finite 0..5 else 0.5,
+  // before/after to finite >= 0 else 1.0/1.5. Per cue, each profane word gets
+  // a window around its estimated time (by char position within the cue),
+  // clamped to the cue; one segment per cue unions those windows, with
+  // tags 'profanity:<word>' (unique, encounter order), level = max word
+  // level (default 2), and note = unique words joined ', ' (never lyric
+  // text). Segments overlapping or with gap < 0.25s then merge (union
+  // range/tags, level = max). Sorted by start.
+  function cuesToLanguageSegments(cues, opts) {
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var pad = (typeof o.pad === 'number' && isFinite(o.pad) &&
+               o.pad >= 0 && o.pad <= 5) ? o.pad : 0.5;
+    var before = (typeof o.before === 'number' && isFinite(o.before) &&
+                  o.before >= 0) ? o.before : 1.0;
+    var after = (typeof o.after === 'number' && isFinite(o.after) &&
+                 o.after >= 0) ? o.after : 1.5;
+    var cleaned = mergeCaptionCues(cues);
+    var perCue = [];
+    for (var i = 0; i < cleaned.length; i++) {
+      var cue = cleaned[i];
+      var finds = profanityWordsInText(cue.text);
+      if (!finds.length) continue;
+      var textLen = Math.max(1, cue.text.length);
+      var cueDur = cue.end - cue.start;
+      var winStart = Infinity;
+      var winEnd = -Infinity;
+      var words = [];
+      var level = 0;
+      for (var f = 0; f < finds.length; f++) {
+        var find = finds[f];
+        if (words.indexOf(find.word) < 0) words.push(find.word);
+        var wordLevel = Object.prototype.hasOwnProperty.call(PROFANITY_WORDS, find.word)
+          ? PROFANITY_WORDS[find.word] : 2;
+        if (wordLevel > level) level = wordLevel;
+        var frac = (find.index + find.token.length / 2) / textLen;
+        var wordT = cue.start + frac * cueDur;
+        var wordDur = Math.max(0.25, (find.token.length / textLen) * cueDur);
+        var wStart = Math.max(cue.start, wordT - before);
+        var wEnd = Math.min(cue.end, wordT + wordDur + after);
+        if (!(wEnd > wStart)) {
+          // Expand the end by up to 0.5s, within the cue if possible.
+          wEnd = Math.min(cue.end, wStart + 0.5);
+          if (!(wEnd > wStart)) wEnd = wStart + 0.5;
+        }
+        if (wStart < winStart) winStart = wStart;
+        if (wEnd > winEnd) winEnd = wEnd;
+      }
+      if (!level) level = 2;
+      var start = roundMs(winStart);
+      var end = roundMs(winEnd);
+      if (!(end > start)) end = roundMs(start + 0.001);
+      var tags = words.map(function (w) { return 'profanity:' + w; });
+      perCue.push({
+        start: start,
+        end: end,
+        category: 'language',
+        level: level,
+        action: 'mute',
+        note: words.join(', '),
+        source: 'caption-harvest',
+        tags: tags,
+        pad: pad,
+      });
+    }
+    perCue.sort(function (a, b) {
+      if (a.start !== b.start) return a.start - b.start;
+      return a.end - b.end;
+    });
+    var merged = [];
+    for (var s = 0; s < perCue.length; s++) {
+      var seg = perCue[s];
+      var last = merged.length ? merged[merged.length - 1] : null;
+      if (last && seg.start - last.end < 0.25 - 1e-9) {
+        if (seg.end > last.end) last.end = seg.end;
+        for (var t = 0; t < seg.tags.length; t++) {
+          if (last.tags.indexOf(seg.tags[t]) < 0) last.tags.push(seg.tags[t]);
+        }
+        if (seg.level > last.level) last.level = seg.level;
+        last.note = profanityTagWords(last).join(', ');
+      } else {
+        merged.push(seg);
+      }
+    }
+    merged.sort(function (a, b) {
+      if (a.start !== b.start) return a.start - b.start;
+      return a.end - b.end;
+    });
+    return merged;
+  }
+
   globalThis.BLOODCLONE_CORE = {
     parseAssetId: parseAssetId,
     saneIntervals: saneIntervals,
@@ -355,6 +645,13 @@
     sortSegments: sortSegments,
     validateSegmentTimes: validateSegmentTimes,
     findOverlaps: findOverlaps,
+    PROFANITY_WORDS: PROFANITY_WORDS,
+    profanityWordsInText: profanityWordsInText,
+    redactProfanity: redactProfanity,
+    segmentPad: segmentPad,
+    mergeCaptionCues: mergeCaptionCues,
+    cuesToLanguageSegments: cuesToLanguageSegments,
+    profanityTagWords: profanityTagWords,
     JUMP_TOLERANCE_S: JUMP_TOLERANCE_S,
     MAX_AD_POD_S: MAX_AD_POD_S
   };
