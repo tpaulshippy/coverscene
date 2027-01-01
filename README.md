@@ -50,7 +50,9 @@ category. Language gets finer control: its row expands into the
 individual profane words tagged on the title, grouped by severity
 (Strong / Moderate / Mild / Other), each with its own switch — turning a word
 off leaves segments made of other words filtered, and the master
-Language switch still turns everything off at once.
+Language switch turns off every language-only segment at once
+(multi-category segments can still stay filtered via their other
+category).
 
 Playback behavior is deliberately conservative:
 
