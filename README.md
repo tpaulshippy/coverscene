@@ -96,7 +96,9 @@ streaming tab.
 
 A small bundled set of filters applies automatically, including:
 
-- *Die Hard* (1988) — language muting with caption redaction, plus sex skips
+- *Die Hard* (1988) — language muting with caption redaction, plus sex
+  skips carried over from VideoSkip (timings pending verification
+  against the Disney+ clock)
 - *Oppenheimer* (2023)
 - *24*, Season 1 Episodes 1–3
 - *Hamilton* (2020) — language muting with caption redaction, plus one skip

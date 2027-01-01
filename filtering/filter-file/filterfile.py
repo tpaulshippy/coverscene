@@ -190,6 +190,27 @@ def _tags_suffix(tags):
     return f" (tags: {','.join(valid)})" if valid else ""
 
 
+def _extract_tags_from_note(note):
+    """Inverse of _tags_suffix for the lossy .skp/.mcf interchanges.
+
+    Pull a trailing ``tags: a,b`` suffix (parenthesized or bare) out of
+    a parsed note back into a tags list, so per-word language controls
+    survive an export/import round-trip. Only a suffix at the END of
+    the note counts, and whitespace-bearing tokens are dropped.
+    Returns (cleaned_note, tags). Mirrors extractTagsFromNote in
+    filterfile.js.
+    """
+    text = note or ""
+    m = re.search(r"\s*\(?tags:\s*([^()]*?)\)?\s*$", text)
+    if not m:
+        return text, []
+    tags = [t.strip() for t in m.group(1).split(",")]
+    tags = [t for t in tags if t and not re.search(r"\s", t)]
+    if not tags:
+        return text, []
+    return text[:m.start()].strip(), tags
+
+
 def _clamp_level(level, default=2):
     try:
         level = int(level)
@@ -379,15 +400,20 @@ def parse_skp(text, filename=""):
             continue
         lvl = re.search(r"\d", core)
         note_m = re.search(r"\((.*)\)", label)
-        segments.append({
+        clean_note, note_tags = _extract_tags_from_note(
+            note_m.group(1).strip() if note_m else "")
+        seg = {
             "start": parse_clock(m.group(1)),
             "end": parse_clock(m.group(2)),
             "category": cat,
             "level": _clamp_level(lvl.group(0)) if lvl else 2,
             "action": _action_from_label(core),
-            "note": (note_m.group(1).strip() if note_m else ""),
+            "note": clean_note,
             "source": "videoskip",
-        })
+        }
+        if note_tags:
+            seg["tags"] = note_tags
+        segments.append(seg)
     title = re.sub(r"\.skp$", "", filename or "", flags=re.I)
     title = re.sub(r" \[[^\]]*\]", "", title).replace("_", " ").strip()
     return normalize_filter({
@@ -498,15 +524,19 @@ def _parse_mcf_payload(payload, m):
         note_m = re.search(r"\((.*)\)", payload)
         note = note_m.group(1).strip() if note_m else ""
         action = _action_from_label(core)
-    return {
+    clean_note, note_tags = _extract_tags_from_note(note)
+    seg = {
         "start": parse_clock(m.group(1)),
         "end": parse_clock(m.group(2)),
         "category": cat,
         "level": level,
         "action": action,
-        "note": note,
+        "note": clean_note,
         "source": "mcf",
     }
+    if note_tags:
+        seg["tags"] = note_tags
+    return seg
 
 
 def serialize_mcf(flt):

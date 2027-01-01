@@ -392,3 +392,35 @@ test('intervalsByAsset: prototype-polluting category names are omitted, never in
     { start: 7, end: 8 }, { start: 9, end: 10 },
   ]);
 });
+
+test('parseMcf/parseSkp reconstruct tags from the (tags: ...) note suffix', () => {
+  const mcf = [
+    'WEBVTT MovieContentFilter 1.1.0', 'NOTE', 'TITLE T', 'TYPE movie', '',
+    '0:00:01.00 --> 0:00:02.00', 'profanity audio 1 (christ (tags: profanity:christ))', '',
+    '0:00:03.00 --> 0:00:04.00', 'sex=high (tags: nudity)', '',
+  ].join('\n');
+  const m = FF.parseMcf(mcf);
+  assert.deepStrictEqual(m.segments.map((s) => [s.note, s.tags]), [
+    ['christ', ['profanity:christ']],
+    ['', ['nudity']],
+  ]);
+  const skp = FF.parseSkp(
+    '0:00:01.00 --> 0:00:02.00\nprofanity audio 1 (christ (tags: profanity:christ))\n\n{}',
+    't.skp');
+  assert.deepStrictEqual(skp.segments.map((s) => [s.note, s.tags]), [
+    ['christ', ['profanity:christ']],
+  ]);
+  // Round-trip through both lossy formats preserves the tags list.
+  const flt = {
+    title: 'T',
+    segments: [
+      { start: 1, end: 2, category: 'language', level: 1, action: 'mute', note: 'christ', source: 'x', tags: ['profanity:christ'] },
+      { start: 3, end: 4, category: 'sex', level: 2, action: 'blank', note: '', source: 'x', tags: ['nudity'] },
+    ],
+  };
+  for (const fmt of ['mcf', 'skp']) {
+    const back = FF.parseFilterText(FF.serializeFilter(flt, fmt), 'roundtrip.' + fmt);
+    assert.deepStrictEqual(back.segments.map((s) => s.tags),
+      [['profanity:christ'], ['nudity']], fmt);
+  }
+});
