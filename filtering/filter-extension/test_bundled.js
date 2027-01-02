@@ -161,13 +161,83 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   // desired except 'mute' to null while creatorOpen (visual actions
   // suspended, mute always applies, unknown+creator never fail-black).
   // The caption guard no longer forces off on creatorOpen -- only
-  // harvestOn (harvestPoll must read plain text).
+  // active harvesting (isHarvesting: creatorOpen && harvestOn).
+  // Scoped to the tick desired-computation block (var unknown through
+  // the creatorOpen gate): restoring an `if (!creatorOpen)` wrapper
+  // around the matched/desired computation would keep a loose
+  // gate-line match passing while mute never applied in creator
+  // mode, so assert the computation is ungated and precedes the gate
+  // within this block (finding 4).
   assert.doesNotMatch(src, /creatorPreviewEffects/);
   assert.doesNotMatch(src, /Preview effects/);
-  assert.match(src, /if \(creatorOpen && desired !== 'mute'\) desired = null;/);
-  assert.match(src, /var guardShouldBeOn = !!\(ccGuardWords && ccGuardWords\.length && videoEl && !videoEl\.ended && !harvestOn\);/);
+  const tickDesiredBlock = src.match(/(?:if \(!creatorOpen\) \{\s*)?var unknown[\s\S]*?if \(creatorOpen && desired !== 'mute'\) desired = null;/);
+  assert.ok(tickDesiredBlock,
+    'tick desired-computation block (var unknown through the creatorOpen gate) must exist');
+  assert.ok(tickDesiredBlock[0].indexOf('matched = activeSegmentAt(contentT)') >= 0 &&
+    tickDesiredBlock[0].indexOf('matched = activeSegmentAt(contentT)') <
+      tickDesiredBlock[0].indexOf("if (creatorOpen && desired !== 'mute')"),
+    'tick must compute matched via activeSegmentAt(contentT) ungated, before the creatorOpen gate');
+  assert.match(tickDesiredBlock[0], /desired = \(!creatorOpen && intervals\.length > 0\) \? 'blank' : null;/);
+  assert.doesNotMatch(tickDesiredBlock[0], /if \(!creatorOpen\) \{[\s\S]*?activeSegmentAt\(contentT\)|if \(!creatorOpen\)\s*matched = activeSegmentAt\(contentT\)/);
+  assert.match(src, /var guardShouldBeOn = !!\(ccGuardWords && ccGuardWords\.length && videoEl && !videoEl\.ended && !isHarvesting\(\)\);/);
   assert.doesNotMatch(src, /var guardShouldBeOn = !!\(ccGuardWords && ccGuardWords\.length && !creatorOpen &&/);
-  assert.match(src, /desired = \(!creatorOpen && intervals\.length > 0\) \? 'blank' : null;/);
+  // A25: harvest exceptions gate on isHarvesting() (creatorOpen &&
+  // harvestOn), never bare harvestOn, and closeCreatorPanel
+  // finalizes the open cue then clears harvestOn so the caption
+  // guard resumes once filtering does (finding 1).
+  assert.match(src, /function isHarvesting\(\) \{ return !!\(creatorOpen && harvestOn\); \}/);
+  assert.doesNotMatch(src, /var guardShouldBeOn = !!\(ccGuardWords && ccGuardWords\.length && videoEl && !videoEl\.ended && !harvestOn\);/);
+  assert.match(src, /var useRedact = !!\(action === 'mute' && !isHarvesting\(\) &&/);
+  const harvestPollBlock = src.match(/function harvestPoll\(contentT, seekedNow\) \{[\s\S]*?\n  \}/);
+  assert.ok(harvestPollBlock && harvestPollBlock[0].includes('if (!isHarvesting()) return;'),
+    'harvestPoll must gate on isHarvesting()');
+  const closeCreatorBlock = src.match(/function closeCreatorPanel\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(closeCreatorBlock &&
+    closeCreatorBlock[0].indexOf('harvestCloseOpen()') >= 0 &&
+    closeCreatorBlock[0].indexOf('harvestCloseOpen()') < closeCreatorBlock[0].indexOf('harvestOn = false') &&
+    closeCreatorBlock[0].includes('updateHarvestButton()'),
+    'closeCreatorPanel must finalize the open cue, then clear harvestOn (and refresh the harvest button)');
+  // A26: harvesting inside a saved mute segment leaves captions
+  // readable/plain for harvestPoll -- apply does not hide text
+  // tracks/DOM captions and maintain actively restores them (which
+  // also covers harvest toggled on mid-segment) instead of
+  // re-hiding -- while the mute branches still mute audio.
+  // Non-harvest mute is unchanged (redact or hide as before) and
+  // harvest toggled off mid-segment re-hides/redacts again via the
+  // non-harvesting branches (finding 2).
+  const applyBlock = src.match(/function applyActionEffects\(action, matched, desiredKey\) \{[\s\S]*?\n  \}/);
+  assert.ok(applyBlock, 'applyActionEffects block must exist');
+  assert.match(applyBlock[0], /var harvestingMute = !!\(action === 'mute' && isHarvesting\(\)\);/);
+  assert.match(applyBlock[0], /if \(!harvestingMute\) \{ try \{ hideTextTracks\(\);/);
+  const applyHarvestBranch = applyBlock[0].match(/else if \(harvestingMute\) \{([\s\S]*?)\n    \} else \{/);
+  assert.ok(applyHarvestBranch &&
+    applyHarvestBranch[1].includes('currentRedactWords = null') &&
+    !applyHarvestBranch[1].includes('hideTextTracks') &&
+    !applyHarvestBranch[1].includes('hideDomCaptions'),
+    'applyActionEffects harvesting+mute branch must keep captions plain, not hide tracks/DOM');
+  const maintainBlock = src.match(/function maintainActionEffects\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(maintainBlock, 'maintainActionEffects block must exist');
+  assert.match(maintainBlock[0], /var harvestingMute = !!\(currentAction === 'mute' && isHarvesting\(\)\);/);
+  assert.match(maintainBlock[0], /if \(harvestingMute\) \{ try \{ restoreTextTracks\(\);/);
+  assert.match(maintainBlock[0], /if \(!ccForceHide && !harvestingMute && currentRedactWords/);
+  const maintainHarvestBranch = maintainBlock[0].match(/else if \(harvestingMute\) \{([\s\S]*?)\n    \} else if \(currentAction\) \{/);
+  assert.ok(maintainHarvestBranch &&
+    maintainHarvestBranch[1].includes('restoreDomCaptions()') &&
+    maintainHarvestBranch[1].includes('restoreRedactedCaptions()') &&
+    !maintainHarvestBranch[1].includes('hideDomCaptions') &&
+    !maintainHarvestBranch[1].includes('hideTextTracks'),
+    'maintainActionEffects harvesting+mute must restore DOM/redacted captions, not re-hide them');
+  // A27: desiredKey encodes creator-vs-playback state when desired
+  // is non-null, so closing/opening the creator panel mid-mute
+  // forces teardown+reapply (teardown clears the gray creator
+  // overlay via hideOverlay+resetOverlayToBlackout) instead of
+  // leaving the opaque gray overlay over resumed playback
+  // (finding 3).
+  const desiredKeyBlock = src.match(/var desiredKey[\s\S]*?if \(desiredKey !== currentActionKey\)/);
+  assert.ok(desiredKeyBlock, 'desiredKey block must exist');
+  assert.ok(/desired \+ '\|' \+ \(creatorOpen \? 'creator' : 'playback'\) \+ '\|' \+ \(matched \?/.test(desiredKeyBlock[0]),
+    'desiredKey must include creator/playback state');
+  assert.doesNotMatch(desiredKeyBlock[0], /var desiredKey = desired\s*\?\s*desired \+ '\|' \+ \(matched/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

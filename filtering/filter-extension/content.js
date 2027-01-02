@@ -120,6 +120,11 @@
   var harvestLastSeenT = null; // contentT at which harvestOpen.text was last seen
   var harvestLastPollMs = 0;  // ccNowMs() of the last harvestPoll (200ms throttle)
   var harvestTrackKeys = {};  // dedupe set for textTrack cues: "startTenths|text" -> true
+  // Actively harvesting: panel open AND toggled on. Every harvest
+  // exception (caption guard off, plain readable captions for
+  // harvestPoll) gates on this, never harvestOn alone, so a stale
+  // harvestOn cannot keep the guard off after the panel closes.
+  function isHarvesting() { return !!(creatorOpen && harvestOn); }
 
   function log() {
     try {
@@ -1558,13 +1563,22 @@
     // Harvesting forces visible redaction off (guard is already off
     // then; segment-scoped words must not rewrite cue text either,
     // or harvestPoll would record redacted words). Audio still mutes.
-    var useRedact = !!(action === 'mute' && !harvestOn && effectiveWords && effectiveWords.length &&
+    var harvestingMute = !!(action === 'mute' && isHarvesting());
+    var useRedact = !!(action === 'mute' && !isHarvesting() && effectiveWords && effectiveWords.length &&
       CORE && typeof CORE.redactProfanity === 'function');
-    try { hideTextTracks(); } catch (e) { /* ignore */ }
+    if (!harvestingMute) { try { hideTextTracks(); } catch (e) { /* ignore */ } }
     if (useRedact) {
       // Captions stay visible; only the profane words are redacted.
       currentRedactWords = effectiveWords;
       try { redactDomCaptions(effectiveWords, true); } catch (e) { /* ignore */ }
+    } else if (harvestingMute) {
+      // Harvesting inside a mute segment: captions stay readable/plain
+      // for harvestPoll (textTracks stay 'showing', DOM cues not hidden);
+      // audio still mutes below.
+      currentRedactWords = null;
+      try { restoreTextTracks(); } catch (e) { /* ignore */ }
+      try { restoreDomCaptions(); } catch (e) { /* ignore */ }
+      try { restoreRedactedCaptions(); } catch (e) { /* ignore */ }
     } else {
       currentRedactWords = guardWords;
       try { hideDomCaptions(); } catch (e) { /* ignore */ }
@@ -1631,10 +1645,17 @@
     // Guard-only passes (no current action, between segments) still
     // run the redact branch below via ccGuardOn/currentRedactWords.
     if (!currentAction && !ccGuardOn) return;
+    // Harvesting inside a mute segment leaves captions readable/plain
+    // for harvestPoll; actively restore tracks here too, since harvest
+    // may have been toggled on mid-segment after apply hid them.
+    var harvestingMute = !!(currentAction === 'mute' && isHarvesting());
     // Playing-action upkeep only: hideTextTracks must not run for a
     // guard-only pass, or text tracks would stay hidden title-wide
     // whenever the guard is on.
-    if (currentAction) { try { hideTextTracks(); } catch (e) { /* ignore */ } }
+    if (currentAction) {
+      if (harvestingMute) { try { restoreTextTracks(); } catch (e) { /* ignore */ } }
+      else { try { hideTextTracks(); } catch (e) { /* ignore */ } }
+    }
     // Skip retry: slider seeks can be ignored by some builds or land
     // late, and a chunk-clamped currentTime never lands at all --
     // re-attempt every 1.5s while still inside the segment
@@ -1650,7 +1671,7 @@
     // Guard text redaction continues underneath via the observer, so
     // on skip exit the restored captions show redacted, never plain.
     var ccForceHide = (currentAction === 'skip');
-    if (!ccForceHide && currentRedactWords && currentRedactWords.length) {
+    if (!ccForceHide && !harvestingMute && currentRedactWords && currentRedactWords.length) {
       // Redact mode: captions stay visible. Re-assert tracked text nodes
       // (the player may rewrite nodeValue mid-segment) every pass, then
       // re-walk the cached caption boxes every pass (redactDomCaptions
@@ -1687,6 +1708,14 @@
         try { ccCacheWarm = ccRedactCacheConnected(); } catch (e) { ccCacheWarm = false; }
         if (ccCacheWarm || ccRedactRoots.length || ccNowMs() - ccLastRedactSearchMs >= 500) redactDomCaptions(currentRedactWords, false);
       } catch (e) { /* ignore */ }
+    } else if (harvestingMute) {
+      // Harvesting inside a mute segment: keep DOM captions readable/plain
+      // for harvestPoll instead of re-hiding them. Actively restoring also
+      // covers harvest toggled on mid-segment (apply already hid them);
+      // toggled off, this branch stops and the branches above/below
+      // redact or hide again. Audio mute reasserts below regardless.
+      try { restoreDomCaptions(); } catch (e) { /* ignore */ }
+      try { restoreRedactedCaptions(); } catch (e) { /* ignore */ }
     } else if (currentAction) {
       // DOM captions: reassert display:none on every cached+connected
       // node each pass (the player may rewrite inline display mid-segment),
@@ -2373,7 +2402,7 @@
 
   function harvestPoll(contentT, seekedNow) {
     try {
-      if (!creatorOpen || !harvestOn) return;
+      if (!isHarvesting()) return;
       if (typeof contentT !== 'number' || !isFinite(contentT)) return;
       var nowMs = ccNowMs();
       if (!seekedNow && nowMs - harvestLastPollMs < 200) return;
@@ -3492,6 +3521,8 @@
     } catch (e) { /* ignore */ }
     creatorOpen = false;
     try { harvestCloseOpen(); } catch (e) { /* ignore */ }
+    harvestOn = false;
+    try { updateHarvestButton(); } catch (e) { /* ignore */ }
     pendingStart = null;
     creatorUpdatePendingReadout();
     try {
@@ -4309,13 +4340,14 @@
       // must read plain text -- or intervals lost their words)
       // restores plain text and disconnects the observer. Creator
       // mode no longer forces the guard off (mute testing needs the
-      // redaction visible); only harvestOn does, and this runs
+      // redaction visible); only active harvesting (creatorOpen &&
+      // harvestOn, via isHarvesting()) does, and this runs
       // before harvestPoll below so harvesting always reads plain
       // text. Runs here, before the action transition handling
       // (applyActionEffects sees ccGuardOn; teardown keeps redaction
       // while guard on). Paused still counts as ON: the frame is on
       // screen. No-video / ended already returned above via teardown.
-      var guardShouldBeOn = !!(ccGuardWords && ccGuardWords.length && videoEl && !videoEl.ended && !harvestOn);
+      var guardShouldBeOn = !!(ccGuardWords && ccGuardWords.length && videoEl && !videoEl.ended && !isHarvesting());
       if (guardShouldBeOn && !ccGuardOn) {
         ccGuardOn = true;
         currentRedactWords = ccGuardWords;
@@ -4373,7 +4405,7 @@
       }
       if (creatorOpen && desired !== 'mute') desired = null;
       var desiredKey = desired
-        ? desired + '|' + (matched ? (matched.start + '|' + matched.end) : 'unknown')
+        ? desired + '|' + (creatorOpen ? 'creator' : 'playback') + '|' + (matched ? (matched.start + '|' + matched.end) : 'unknown')
         : null;
       if (desiredKey !== currentActionKey) {
         // Transition (enter/leave/switch segment or action): restore the
@@ -4402,9 +4434,10 @@
         // hideOverlay and maintain's mute path (muted reassert only,
         // no overlay writes) run before this; the indicator may then
         // own the overlay each tick. Handoff on panel close/open is
-        // seamless: desiredKey changes (mute is unaffected by the
-        // panel, visual actions are not), teardown resets the overlay
-        // to black and clears indicator state, and the real action
+        // seamless: desiredKey encodes creator-vs-playback state, so
+        // toggling the panel mid-mute forces a teardown (which resets
+        // the gray indicator overlay to black and clears indicator
+        // state) + reapply, and the real action (or its suspension)
         // applies -- all before this line is reached.
         updateCreatorIndicator(contentT);
       }
