@@ -51,6 +51,21 @@ globalThis.BLOODCLONE_INTERVALS = {
   "d4875a4b-b073-409d-a490-7b5afa0ad467": [
     { "start": 1137.81, "end": 1151.55, "action": "blank", "category": "sex", "tags": ["kissing"] }
   ],
+  // Alien (1979) (Peacock, VideoSkip Exchange skip 511 by
+  // egm-for-16+ converted via filterfile.py parse_skp: 2 nudity
+  // segments (level 3); source action skip changed to blank per
+  // repo nudity convention (picture blacked out, audio keeps
+  // playing) -- flip to skip in creator mode if preferred.
+  // Tags: nudity. Peacock asset id from its watch URL
+  // (runtime 1h56m). WARNING: source file was synced with None
+  // (no service clock measured) -- timings are UNVERIFIED
+  // against the Peacock clock; spot-check around 1:45:37
+  // before relying on them. Content-time seconds;
+  // content.js adds +/-1.0s PAD.
+  "8fd34a3f-be00-3c6e-b23b-a8b50681177b": [
+    { "start": 6337.62, "end": 6398.69, "action": "blank", "category": "sex", "tags": ["nudity"] },
+    { "start": 6411.25, "end": 6501.46, "action": "blank", "category": "sex", "tags": ["nudity"] }
+  ],
   // Die Hard (1988) (Disney+, caption-harvested language segments
   // via scanner caption_pull.py: two seek-sweep WebVTT passes + DOM
   // gap-fill, incl. a targeted rate-1 pass over the 5 remaining

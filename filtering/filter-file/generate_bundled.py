@@ -139,6 +139,22 @@ ASSET_COMMENTS = {
         ],
         "before_segment": {},
     },
+    "8fd34a3f-be00-3c6e-b23b-a8b50681177b": {  # Alien, canonical: filters/alien-1979.json
+        "pre": [
+            "Alien (1979) (Peacock, VideoSkip Exchange skip 511 by",
+            "egm-for-16+ converted via filterfile.py parse_skp: 2 nudity",
+            "segments (level 3); source action skip changed to blank per",
+            "repo nudity convention (picture blacked out, audio keeps",
+            "playing) -- flip to skip in creator mode if preferred.",
+            "Tags: nudity. Peacock asset id from its watch URL",
+            "(runtime 1h56m). WARNING: source file was synced with None",
+            "(no service clock measured) -- timings are UNVERIFIED",
+            "against the Peacock clock; spot-check around 1:45:37",
+            "before relying on them. Content-time seconds;",
+            "content.js adds +/-1.0s PAD.",
+        ],
+        "before_segment": {},
+    },
 }
 
 HEADER = [

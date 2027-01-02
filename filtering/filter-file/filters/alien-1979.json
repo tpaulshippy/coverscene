@@ -1,0 +1,37 @@
+{
+  "format": "cleanstream-filter",
+  "version": 1,
+  "title": "Alien",
+  "segments": [
+    {
+      "start": 6337.62,
+      "end": 6398.69,
+      "category": "sex",
+      "level": 3,
+      "action": "blank",
+      "note": "",
+      "source": "videoskip",
+      "tags": [
+        "nudity"
+      ]
+    },
+    {
+      "start": 6411.25,
+      "end": 6501.46,
+      "category": "sex",
+      "level": 3,
+      "action": "blank",
+      "note": "",
+      "source": "videoskip",
+      "tags": [
+        "nudity"
+      ]
+    }
+  ],
+  "offsets": {},
+  "anchors": [],
+  "year": 1979,
+  "identifiers": {
+    "peacock": "8fd34a3f-be00-3c6e-b23b-a8b50681177b"
+  }
+}
