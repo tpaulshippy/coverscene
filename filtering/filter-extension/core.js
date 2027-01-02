@@ -565,8 +565,8 @@
   // category:'language', level, action:'mute', note, source:
   // 'caption-harvest', tags, pad}] harvested from profane caption cues.
   // Input is first cleaned via mergeCaptionCues. opts {pad=0.5,
-  // before=1.0, after=1.5}: pad sanitizes to finite 0..5 else 0.5,
-  // before/after to finite >= 0 else 1.0/1.5. Per cue, each profane word gets
+  // before=0.4, after=1.5}: pad sanitizes to finite 0..5 else 0.5,
+  // before/after to finite >= 0 else 0.4/1.5. Per cue, each profane word gets
   // a window around its estimated time (by char position within the cue),
   // clamped to the cue; one segment per cue unions those windows, with
   // tags 'profanity:<word>' (unique, encounter order), level = max word
@@ -578,7 +578,7 @@
     var pad = (typeof o.pad === 'number' && isFinite(o.pad) &&
                o.pad >= 0 && o.pad <= 5) ? o.pad : 0.5;
     var before = (typeof o.before === 'number' && isFinite(o.before) &&
-                  o.before >= 0) ? o.before : 1.0;
+                  o.before >= 0) ? o.before : 0.4;
     var after = (typeof o.after === 'number' && isFinite(o.after) &&
                  o.after >= 0) ? o.after : 1.5;
     var cleaned = mergeCaptionCues(cues);

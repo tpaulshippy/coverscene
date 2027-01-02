@@ -89,9 +89,9 @@ ecosystem (Kodi addon, CleanStream); CMN itself does not parse it.
   preserves it rounded to 3 decimals (ms) and omits it when
   invalid/absent. Absent = the global pad applies (currently ±1s).
   Caption-harvest language segments use `pad: 0.5`. Their generator
-  windows (`before: 1.0`, `after: 1.5` around the estimated word
+  windows (`before: 0.4`, `after: 1.5` around the estimated word
   position in the cue, clamped to the cue) are deliberately wide —
-  effective margins 1.5s at the head and 2.0s at the tail — because
+  effective margins 0.9s at the head and 2.0s at the tail — because
   word timing inside a cue is estimated proportionally and sung/held
   words can land later than the estimate. Not representable in
   `.skp`/`.mcf` (no field there, unlike `tags` which ride the note

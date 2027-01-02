@@ -4,7 +4,7 @@
   "title": "Hamilton",
   "segments": [
     {
-      "start": 69.805,
+      "start": 70.405,
       "end": 71.946,
       "category": "language",
       "level": 2,
@@ -17,7 +17,7 @@
       "pad": 0.5
     },
     {
-      "start": 72.2,
+      "start": 72.8,
       "end": 74.824,
       "category": "language",
       "level": 2,
@@ -30,7 +30,7 @@
       "pad": 0.5
     },
     {
-      "start": 290.088,
+      "start": 290.688,
       "end": 294.483,
       "category": "language",
       "level": 1,
@@ -56,7 +56,7 @@
       "pad": 0.5
     },
     {
-      "start": 514.166,
+      "start": 514.766,
       "end": 516.307,
       "category": "language",
       "level": 3,
@@ -69,7 +69,7 @@
       "pad": 0.5
     },
     {
-      "start": 742.075,
+      "start": 742.086,
       "end": 744.077,
       "category": "language",
       "level": 1,
@@ -82,7 +82,7 @@
       "pad": 0.5
     },
     {
-      "start": 1594.597,
+      "start": 1595.197,
       "end": 1596.054,
       "category": "language",
       "level": 3,
@@ -95,7 +95,7 @@
       "pad": 0.5
     },
     {
-      "start": 1777.386,
+      "start": 1777.986,
       "end": 1780.697,
       "category": "language",
       "level": 2,
@@ -109,7 +109,7 @@
       "pad": 0.5
     },
     {
-      "start": 2231.687,
+      "start": 2232.287,
       "end": 2233.4,
       "category": "language",
       "level": 1,
@@ -122,7 +122,7 @@
       "pad": 0.5
     },
     {
-      "start": 2458.288,
+      "start": 2458.888,
       "end": 2460.377,
       "category": "language",
       "level": 1,
@@ -135,7 +135,7 @@
       "pad": 0.5
     },
     {
-      "start": 2530.613,
+      "start": 2531.048,
       "end": 2531.865,
       "category": "language",
       "level": 3,
@@ -148,7 +148,7 @@
       "pad": 0.5
     },
     {
-      "start": 2710.502,
+      "start": 2710.665,
       "end": 2712.629,
       "category": "language",
       "level": 2,
@@ -161,7 +161,7 @@
       "pad": 0.5
     },
     {
-      "start": 2857.232,
+      "start": 2857.775,
       "end": 2859.734,
       "category": "language",
       "level": 3,
@@ -174,7 +174,7 @@
       "pad": 0.5
     },
     {
-      "start": 2879.956,
+      "start": 2880.556,
       "end": 2881.381,
       "category": "language",
       "level": 2,
@@ -187,7 +187,7 @@
       "pad": 0.5
     },
     {
-      "start": 2979.604,
+      "start": 2979.887,
       "end": 2981.481,
       "category": "language",
       "level": 1,
@@ -200,7 +200,7 @@
       "pad": 0.5
     },
     {
-      "start": 3647.772,
+      "start": 3648.052,
       "end": 3650.025,
       "category": "language",
       "level": 3,
@@ -213,7 +213,7 @@
       "pad": 0.5
     },
     {
-      "start": 4606.845,
+      "start": 4607.445,
       "end": 4609.754,
       "category": "language",
       "level": 2,
@@ -239,7 +239,7 @@
       "pad": 0.5
     },
     {
-      "start": 4632.193,
+      "start": 4632.793,
       "end": 4634.634,
       "category": "language",
       "level": 1,
@@ -252,7 +252,7 @@
       "pad": 0.5
     },
     {
-      "start": 4903.268,
+      "start": 4903.868,
       "end": 4906.018,
       "category": "language",
       "level": 1,
@@ -265,7 +265,7 @@
       "pad": 0.5
     },
     {
-      "start": 4936.261,
+      "start": 4936.861,
       "end": 4939.011,
       "category": "language",
       "level": 1,
@@ -291,7 +291,7 @@
       "pad": 0.5
     },
     {
-      "start": 4983.559,
+      "start": 4984.159,
       "end": 4984.901,
       "category": "language",
       "level": 3,
@@ -304,7 +304,7 @@
       "pad": 0.5
     },
     {
-      "start": 5107.219,
+      "start": 5107.819,
       "end": 5109.484,
       "category": "language",
       "level": 1,
@@ -317,7 +317,7 @@
       "pad": 0.5
     },
     {
-      "start": 5387.45,
+      "start": 5388.05,
       "end": 5390.295,
       "category": "language",
       "level": 2,
@@ -342,7 +342,7 @@
       ]
     },
     {
-      "start": 5453.01,
+      "start": 5453.61,
       "end": 5454.704,
       "category": "language",
       "level": 1,
@@ -355,7 +355,7 @@
       "pad": 0.5
     },
     {
-      "start": 5509.847,
+      "start": 5510.447,
       "end": 5512.512,
       "category": "language",
       "level": 2,
@@ -368,7 +368,7 @@
       "pad": 0.5
     },
     {
-      "start": 5529.404,
+      "start": 5529.753,
       "end": 5530.864,
       "category": "language",
       "level": 2,
@@ -381,7 +381,7 @@
       "pad": 0.5
     },
     {
-      "start": 5554.002,
+      "start": 5554.602,
       "end": 5555.68,
       "category": "language",
       "level": 1,
@@ -394,7 +394,7 @@
       "pad": 0.5
     },
     {
-      "start": 6077.768,
+      "start": 6078.368,
       "end": 6080.288,
       "category": "language",
       "level": 2,
@@ -421,7 +421,7 @@
       "pad": 0.5
     },
     {
-      "start": 6801.166,
+      "start": 6801.766,
       "end": 6803.428,
       "category": "language",
       "level": 2,
@@ -434,7 +434,7 @@
       "pad": 0.5
     },
     {
-      "start": 7053.554,
+      "start": 7054.154,
       "end": 7056.222,
       "category": "language",
       "level": 1,
@@ -447,7 +447,7 @@
       "pad": 0.5
     },
     {
-      "start": 7154.571,
+      "start": 7154.734,
       "end": 7155.697,
       "category": "language",
       "level": 1,
@@ -460,7 +460,7 @@
       "pad": 0.5
     },
     {
-      "start": 7160.744,
+      "start": 7161.146,
       "end": 7161.661,
       "category": "language",
       "level": 1,
@@ -473,7 +473,7 @@
       "pad": 0.5
     },
     {
-      "start": 7187.687,
+      "start": 7188.076,
       "end": 7188.772,
       "category": "language",
       "level": 1,
@@ -486,7 +486,7 @@
       "pad": 0.5
     },
     {
-      "start": 7571.889,
+      "start": 7572.489,
       "end": 7574.324,
       "category": "language",
       "level": 2,
@@ -499,7 +499,7 @@
       "pad": 0.5
     },
     {
-      "start": 7580.234,
+      "start": 7580.834,
       "end": 7582.332,
       "category": "language",
       "level": 3,
@@ -512,7 +512,7 @@
       "pad": 0.5
     },
     {
-      "start": 8262.09,
+      "start": 8262.69,
       "end": 8263.43,
       "category": "language",
       "level": 1,
@@ -525,7 +525,7 @@
       "pad": 0.5
     },
     {
-      "start": 8263.952,
+      "start": 8264.552,
       "end": 8265.432,
       "category": "language",
       "level": 1,
@@ -538,7 +538,7 @@
       "pad": 0.5
     },
     {
-      "start": 8268.518,
+      "start": 8268.978,
       "end": 8270.103,
       "category": "language",
       "level": 1,
@@ -551,7 +551,7 @@
       "pad": 0.5
     },
     {
-      "start": 8270.844,
+      "start": 8271.444,
       "end": 8272.397,
       "category": "language",
       "level": 1,
@@ -564,7 +564,7 @@
       "pad": 0.5
     },
     {
-      "start": 8320.125,
+      "start": 8320.725,
       "end": 8322.489,
       "category": "language",
       "level": 2,
@@ -578,7 +578,7 @@
       "pad": 0.5
     },
     {
-      "start": 8406.114,
+      "start": 8406.565,
       "end": 8407.157,
       "category": "language",
       "level": 1,

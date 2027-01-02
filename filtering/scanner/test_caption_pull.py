@@ -219,7 +219,7 @@ class TestCuesToLanguageSegments(unittest.TestCase):
                          ["profanity:damn", "profanity:hell"])
         self.assertEqual(segs[0]["note"], "damn, hell")
         self.assertEqual(segs[0]["level"], 1)
-        self.assertEqual(segs[0]["start"], 1.7)
+        self.assertEqual(segs[0]["start"], 2.3)
         self.assertAlmostEqual(segs[0]["end"], 5.843, places=3)
 
     def test_identical_overlapping_cues_merged_first(self):

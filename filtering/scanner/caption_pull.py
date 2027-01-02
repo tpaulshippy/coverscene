@@ -269,12 +269,12 @@ def _profanity_tag_words(seg):
     return out
 
 
-def cues_to_language_segments(cues, pad=0.5, before=1.0, after=1.5):
+def cues_to_language_segments(cues, pad=0.5, before=0.4, after=1.5):
     """Map caption cues to profanity (language/mute) segments.
 
     Mirror of core.js ``cuesToLanguageSegments``: input first passes
     :func:`merge_caption_cues`; ``pad`` sanitizes to finite 0..5 else
-    0.5, ``before``/``after`` to finite >= 0 else 1.0/1.5.  Per cue each
+    0.5, ``before``/``after`` to finite >= 0 else 0.4/1.5.  Per cue each
     profane word gets a window around its estimated time (by char
     position within the cue), clamped to the cue; one segment per cue
     unions those windows with ``category="language"``,
@@ -288,7 +288,7 @@ def cues_to_language_segments(cues, pad=0.5, before=1.0, after=1.5):
     pad_f = _finite_number(pad)
     pad = pad_f if pad_f is not None and 0 <= pad_f <= 5 else 0.5
     before_f = _finite_number(before)
-    before = before_f if before_f is not None and before_f >= 0 else 1.0
+    before = before_f if before_f is not None and before_f >= 0 else 0.4
     after_f = _finite_number(after)
     after = after_f if after_f is not None and after_f >= 0 else 1.5
 

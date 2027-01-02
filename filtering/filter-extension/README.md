@@ -43,7 +43,7 @@ converters: `filterfile.js` (this extension, pure + node-tested) and
   excluded): `{start, end, category, level, action, note, source}`,
   plus optional `pad` (seconds, 0–5) replacing the global ±1s pad
   for that segment — caption-harvested language segments use
-  `pad: 0.5`, with deliberately wide generator windows (1.0s before
+  `pad: 0.5`, with deliberately wide generator windows (0.4s before
   and 1.5s after the estimated word position, clamped to the cue)
   because sung/held words can land later than the proportional
   estimate.
@@ -155,7 +155,7 @@ marking; closing the panel resumes filtering immediately.
   captions (.vtt)** saves the harvested cue track. **Mute profanity
   from captions** scans the cues and appends `language`/`mute`
   segments to the editor: a wide window estimated around each
-  profane word's position in its cue (1.0s before / 1.5s after,
+  profane word's position in its cue (0.4s before / 1.5s after,
   clamped to the cue; per-segment `pad: 0.5`), the
   word's severity as `level` (1 mild – 3 strong), and one
   `profanity:<word>` tag per distinct word (the seam for future

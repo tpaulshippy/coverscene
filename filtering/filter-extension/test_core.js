@@ -640,9 +640,9 @@ test('cuesToLanguageSegments: clean cue skipped, default window/fields exact', (
     { start: 0, end: 2, text: 'a clean line' },
     { start: 10, end: 14, text: 'oh fuck yeah' },
   ]);
-  // fuck at index 3/12: wordT=11.667, wordDur=1.333 -> [10.667, 14.5 clamped to 14]
+  // fuck at index 3/12: wordT=11.667, wordDur=1.333 -> [11.267, 14.5 clamped to 14]
   assert.deepEqual(segs, [{
-    start: 10.667,
+    start: 11.267,
     end: 14,
     category: 'language',
     level: 3,
@@ -659,13 +659,13 @@ test('cuesToLanguageSegments: window clamped to cue start and cue end', () => {
     { start: 20, end: 22, text: 'fuck this now please' },
   ]);
   assert.equal(head.length, 1);
-  assert.equal(head[0].start, 20);   // wordT-before (19.2) clamped up to cue start
+  assert.equal(head[0].start, 20);   // wordT-before (19.8) clamped up to cue start
   assert.equal(head[0].end, 22);     // wordT+wordDur+after (22.1) clamped to cue end
   const tail = core.cuesToLanguageSegments([
     { start: 30, end: 31, text: 'please say fuck' },
   ]);
   assert.equal(tail.length, 1);
-  assert.equal(tail[0].start, 30);   // wordT-before (29.867) clamped up to cue start
+  assert.equal(tail[0].start, 30.467);   // wordT-before (30.467)
   assert.equal(tail[0].end, 31);     // wordT+wordDur+after (32.633) clamped to cue end
 });
 
@@ -732,10 +732,10 @@ test('cuesToLanguageSegments: custom opts and opt sanitization', () => {
   assert.equal(custom[0].pad, 0);
   assert.equal(custom[0].start, 11.667);
   assert.equal(custom[0].end, 13);
-  // Invalid pad (>5) -> 0.5; invalid before/after -> 1.0/1.5 (default window).
+  // Invalid pad (>5) -> 0.5; invalid before/after -> 0.4/1.5 (default window).
   const sanitized = core.cuesToLanguageSegments(cue, { pad: 99, before: -1, after: NaN });
   assert.equal(sanitized[0].pad, 0.5);
-  assert.equal(sanitized[0].start, 10.667);
+  assert.equal(sanitized[0].start, 11.267);
   assert.equal(sanitized[0].end, 14);
   // Valid extremes kept: pad 5, large before/after (clamped to cue bounds).
   const wide = core.cuesToLanguageSegments(cue, { pad: 5, before: 10, after: 10 });
@@ -745,7 +745,7 @@ test('cuesToLanguageSegments: custom opts and opt sanitization', () => {
   // Non-object opts behave like defaults.
   const noOpts = core.cuesToLanguageSegments(cue, 'nope');
   assert.equal(noOpts[0].pad, 0.5);
-  assert.equal(noOpts[0].start, 10.667);
+  assert.equal(noOpts[0].start, 11.267);
 });
 
 test('profanityTagWords: parses, lowercases, strips apostrophe, dedupes', () => {
