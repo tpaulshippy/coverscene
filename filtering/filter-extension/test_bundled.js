@@ -156,6 +156,18 @@ test('content.js: creator preview, caption upkeep, fallback seed, mute, and Jump
   assert.match(src, /data-lang-group/);
   assert.ok(refreshBlock && /'profanity:' \+ w/.test(refreshBlock[0]),
     'refreshCategoryPlaybackState must drop disabled profanity words from the caption guard');
+  // A24: creator mode LIVE mute -- no preview toggle remains; tick
+  // computes saved-interval desired ungated, then forces every
+  // desired except 'mute' to null while creatorOpen (visual actions
+  // suspended, mute always applies, unknown+creator never fail-black).
+  // The caption guard no longer forces off on creatorOpen -- only
+  // harvestOn (harvestPoll must read plain text).
+  assert.doesNotMatch(src, /creatorPreviewEffects/);
+  assert.doesNotMatch(src, /Preview effects/);
+  assert.match(src, /if \(creatorOpen && desired !== 'mute'\) desired = null;/);
+  assert.match(src, /var guardShouldBeOn = !!\(ccGuardWords && ccGuardWords\.length && videoEl && !videoEl\.ended && !harvestOn\);/);
+  assert.doesNotMatch(src, /var guardShouldBeOn = !!\(ccGuardWords && ccGuardWords\.length && !creatorOpen &&/);
+  assert.match(src, /desired = \(!creatorOpen && intervals\.length > 0\) \? 'blank' : null;/);
 });
 
 test('every bundled entry is keyed by a UUID with strictly positive segments', () => {

@@ -85,8 +85,11 @@
   var ccRedacting = false; // reentrancy guard: true while redactDomCaptions walks/writes nodes
 
   // Creator mode (manual scan + mark panel, see creator section below).
-  // creatorOpen also suspends filtering in tick() so the scene being
-  // marked stays visible.
+  // While creatorOpen, tick() suspends every visual action so the scene
+  // being marked stays visible -- EXCEPT mute, which always applies
+  // (audio muting does not hide the scene; see the tick gate). The
+  // caption guard stays armed in creator mode too, except while
+  // harvesting (harvestPoll must read plain text).
   var FF = globalThis.BLOODCLONE_FILTERFILE || null; // filterfile.js, loaded before this script
   var creatorOpen = false;
   var creatorPanel = null;
@@ -1552,7 +1555,10 @@
     // redacted and exiting the action never flashes plain.
     var guardWords = (ccGuardOn && ccGuardWords && ccGuardWords.length) ? ccGuardWords : null;
     var effectiveWords = guardWords || redactWords;
-    var useRedact = !!(action === 'mute' && effectiveWords && effectiveWords.length &&
+    // Harvesting forces visible redaction off (guard is already off
+    // then; segment-scoped words must not rewrite cue text either,
+    // or harvestPoll would record redacted words). Audio still mutes.
+    var useRedact = !!(action === 'mute' && !harvestOn && effectiveWords && effectiveWords.length &&
       CORE && typeof CORE.redactProfanity === 'function');
     try { hideTextTracks(); } catch (e) { /* ignore */ }
     if (useRedact) {
@@ -1820,8 +1826,9 @@
   // title's segments.
   // Marks always use lastContentT (mapped content time from tick()), never
   // raw video.currentTime, so ad pods / Disney+ seeding stay correct.
-  // While the panel is open tick() suspends filtering (creatorOpen), so the
-  // maker can watch the exact frames being marked. Saving writes both
+  // While the panel is open tick() suspends every visual action
+  // (skip/blank/blur/fast) so the maker can watch the exact frames
+  // being marked; mute always applies. Saving writes both
   // storage keys in one set(); the existing onChanged listener then reloads
   // intervals live. CORE helpers from the parallel core lane
   // (parseTimestamp/sortSegments/validateSegmentTimes/findOverlaps) are used
@@ -3322,7 +3329,7 @@
     body.appendChild(nowCard);
 
     body.appendChild(creatorEl('p', 'bloodclone-creator-hint',
-      'Gray overlay = a segment matches here, with its would-be action. Filtering stays off while you edit \u2014 close the panel to preview the real effect.'));
+      'Gray overlay = a segment matches here, with its would-be action. Mute segments keep muting while you edit; other actions stay suspended (gray indicator) so you can see the scene.'));
 
     var scanSection = creatorEl('div', 'bloodclone-creator-section');
     scanSection.appendChild(creatorEl('span', 'bloodclone-creator-label', 'Scan the title'));
@@ -4298,15 +4305,17 @@
       }
 
       // Title-wide caption guard transitions (see ccGuardWords):
-      // ON force-redacts title-wide once; OFF (creator open -- harvest
-      // must read plain text -- or intervals lost their tags)
-      // restores plain text and disconnects the observer. Runs here,
-      // before harvestPoll below (creator mode always reads plain)
-      // and before the action transition handling (applyActionEffects
-      // sees ccGuardOn; teardown keeps redaction while guard on).
-      // Paused still counts as ON: the frame is on screen. No-video /
-      // ended already returned above via teardown (guard ends OFF).
-      var guardShouldBeOn = !!(ccGuardWords && ccGuardWords.length && !creatorOpen && videoEl && !videoEl.ended);
+      // ON force-redacts title-wide once; OFF (harvesting -- harvest
+      // must read plain text -- or intervals lost their words)
+      // restores plain text and disconnects the observer. Creator
+      // mode no longer forces the guard off (mute testing needs the
+      // redaction visible); only harvestOn does, and this runs
+      // before harvestPoll below so harvesting always reads plain
+      // text. Runs here, before the action transition handling
+      // (applyActionEffects sees ccGuardOn; teardown keeps redaction
+      // while guard on). Paused still counts as ON: the frame is on
+      // screen. No-video / ended already returned above via teardown.
+      var guardShouldBeOn = !!(ccGuardWords && ccGuardWords.length && videoEl && !videoEl.ended && !harvestOn);
       if (guardShouldBeOn && !ccGuardOn) {
         ccGuardOn = true;
         currentRedactWords = ccGuardWords;
@@ -4346,20 +4355,23 @@
       // BLACK (a leaked frame is the failure we exist to prevent). No
       // intervals for this asset -> fail open, never black out a movie
       // we have no data for. Paused-inside-segment keeps its action
-      // applied: the still frame itself is the leak. Creator mode
-      // suspends all of it (desired null -> teardown restores) so the
-      // maker can see the exact scene being marked.
+      // applied: the still frame itself is the leak. Matched/desired
+      // always come from the SAVED intervals (activeSegmentAt);
+      // creator mode then forces every desired except 'mute' to null
+      // (visual actions suspended so the maker sees the scene; mute
+      // always applies -- it hides nothing). CreatorMode + unknown
+      // position must NOT fail-black either (desired null); the gray
+      // indicator below shows BLANK|unknown instead.
       var unknown = typeof contentT !== 'number' || !isFinite(contentT);
       var matched = null;
       var desired = null;
-      if (!creatorOpen) {
-        if (unknown) {
-          desired = intervals.length > 0 ? 'blank' : null;
-        } else {
-          matched = activeSegmentAt(contentT);
-          desired = matched ? normalizedPlaybackAction(matched.action) : null;
-        }
+      if (unknown) {
+        desired = (!creatorOpen && intervals.length > 0) ? 'blank' : null;
+      } else {
+        matched = activeSegmentAt(contentT);
+        desired = matched ? normalizedPlaybackAction(matched.action) : null;
       }
+      if (creatorOpen && desired !== 'mute') desired = null;
       var desiredKey = desired
         ? desired + '|' + (matched ? (matched.start + '|' + matched.end) : 'unknown')
         : null;
@@ -4383,13 +4395,17 @@
         maintainActionEffects(); // action upkeep, or guard-only upkeep between segments
       }
       if (creatorOpen) {
-        // Indicator runs AFTER the transition/teardown handling above.
-        // Handoff on panel close is seamless for the same reason: the
-        // frame creatorOpen flips false, desired becomes the real action,
-        // desiredKey differs from the null key, teardown resets the
-        // overlay to black and clears indicator state, and the real
-        // action applies -- all before this line is reached, and the
-        // indicator (creatorOpen-gated) never runs again that frame.
+        // Indicator runs LAST, after transition/maintain handling.
+        // In a mute segment the real mute applies AND this gray
+        // indicator shows (maker gets muted audio + would-be-action
+        // chip). Ordering is safe: applyActionEffects('mute')'s
+        // hideOverlay and maintain's mute path (muted reassert only,
+        // no overlay writes) run before this; the indicator may then
+        // own the overlay each tick. Handoff on panel close/open is
+        // seamless: desiredKey changes (mute is unaffected by the
+        // panel, visual actions are not), teardown resets the overlay
+        // to black and clears indicator state, and the real action
+        // applies -- all before this line is reached.
         updateCreatorIndicator(contentT);
       }
     } catch (e) { /* swallow: never throw into the page, no per-frame logs */ }
